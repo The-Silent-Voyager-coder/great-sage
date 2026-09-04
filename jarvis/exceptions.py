@@ -207,3 +207,19 @@ class TaskTimeoutError(TaskError):
 
 class TaskUnavailableError(TaskError):
     """Task subsystem not available."""
+
+
+class VisionError(JarvisError):
+    """The vision subsystem failed (capture, grounding, or storage)."""
+
+
+class VisionValidationError(VisionError):
+    """A vision model or request did not pass validation."""
+
+
+class VisionTimeoutError(VisionError):
+    """A capture exceeded its wall-clock limit."""
+
+
+class VisionUnavailableError(VisionError):
+    """The vision subsystem failed to start and cannot serve requests."""
