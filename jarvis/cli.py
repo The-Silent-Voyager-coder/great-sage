@@ -25,6 +25,19 @@ Commands:
     jarvis delegation list [--config PATH]     running tasks then recent results
     jarvis delegation get <task_id> [--config PATH]  snapshot of one task
     jarvis delegation cancel <task_id> [--config PATH]  cancel a running task
+    jarvis workspace scan [PATH] [--config PATH]  scan a workspace directory
+    jarvis workspace info [--id ID] [--path PATH]  show workspace info
+    jarvis workspace health [--config PATH]  workspace subsystem health
+    jarvis planning create GOAL [--config PATH]  create a deterministic plan
+    jarvis planning get <plan_id> [--config PATH]  show one plan
+    jarvis planning list [--config PATH]  list stored plans
+    jarvis planning health [--config PATH]  planning subsystem health
+    jarvis task run PLAN [--config PATH]  run a plan file or plan_id (bounded)
+    jarvis task resume <task_id> [--config PATH]  resume a paused task
+    jarvis task list [--config PATH]  list tasks
+    jarvis task get <task_id> [--config PATH]  snapshot of one task
+    jarvis task cancel <task_id> [--config PATH]  cancel a task
+    jarvis task health [--config PATH]  task subsystem health
     jarvis hud|status|dashboard [--config PATH]  read-only HUD (local-first,
             zero-cost status/dashboard over health, memory, agent,
             delegation, workspace, planning, task)
@@ -69,6 +82,8 @@ from jarvis.exceptions import (
     MemoryError,
     MemoryNotFoundError,
     MemoryValidationError,
+    PlanningUnavailableError,
+    PlanningValidationError,
     ProviderCapabilityError,
     TaskUnavailableError,
     TaskValidationError,
@@ -122,9 +137,15 @@ COMPONENT_LABELS: dict[str, str] = {
 
 def _installed_version() -> str:
     try:
-        return version("jarvis")
+        installed = version("jarvis")
     except PackageNotFoundError:
         return __version__
+    # The source tree is authoritative: a stale or unrelated installed
+    # distribution reusing the "jarvis" dist name must not mislabel the
+    # code that is actually running (e.g. `jarvis --version` in a checkout).
+    if installed != __version__:
+        return __version__
+    return installed
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -394,6 +415,30 @@ def _build_parser() -> argparse.ArgumentParser:
     task_health = task_sub.add_parser("health", help="task subsystem health")
     task_health.add_argument("--config", metavar="PATH", default=None, help="configuration file to use")  # noqa: E501
     task_health.add_argument("--json", action="store_true", help="machine-readable output")
+
+    planning_parser = subparsers.add_parser("planning", help="planning commands")
+    planning_sub = planning_parser.add_subparsers(dest="planning_command", metavar="SUBCOMMAND")  # noqa: E501
+
+    planning_create = planning_sub.add_parser("create", help="create a deterministic plan")
+    planning_create.add_argument("goal", metavar="GOAL", help="goal text to decompose into steps")  # noqa: E501
+    planning_create.add_argument("--workspace-id", dest="workspace_id", default=None, help="workspace id to attach")  # noqa: E501
+    planning_create.add_argument("--workspace-root", dest="workspace_root", default=None, help="workspace root path to attach")  # noqa: E501
+    planning_create.add_argument("--plan-id", dest="plan_id", default=None, help="explicit plan id (default: generated)")  # noqa: E501
+    planning_create.add_argument("--config", metavar="PATH", default=None, help="configuration file to use")  # noqa: E501
+    planning_create.add_argument("--json", action="store_true", help="machine-readable output")
+
+    planning_get = planning_sub.add_parser("get", help="get a plan by id")
+    planning_get.add_argument("plan_id", metavar="PLAN_ID", help="plan id")
+    planning_get.add_argument("--config", metavar="PATH", default=None, help="configuration file to use")  # noqa: E501
+    planning_get.add_argument("--json", action="store_true", help="machine-readable output")
+
+    planning_list = planning_sub.add_parser("list", help="list stored plans")
+    planning_list.add_argument("--config", metavar="PATH", default=None, help="configuration file to use")  # noqa: E501
+    planning_list.add_argument("--json", action="store_true", help="machine-readable output")
+
+    planning_health = planning_sub.add_parser("health", help="planning subsystem health")
+    planning_health.add_argument("--config", metavar="PATH", default=None, help="configuration file to use")  # noqa: E501
+    planning_health.add_argument("--json", action="store_true", help="machine-readable output")
 
     for hud_command, hud_help in (
         ("hud", "read-only HUD dashboard (all sections)"),
@@ -1468,6 +1513,132 @@ def _cmd_task_health(args: argparse.Namespace) -> int:
     return EXIT_OK if data.get("available", False) else EXIT_FAILURE
 
 
+# --- planning --------------------------------------------------------------
+
+
+def _cmd_planning_create(args: argparse.Namespace) -> int:
+    try:
+        runtime = _runtime_from_args(args)
+    except ConfigurationError as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_INVALID
+    try:
+        try:
+            workspace: dict[str, str] | None = None
+            if args.workspace_id or args.workspace_root:
+                workspace = {}
+                if args.workspace_id:
+                    workspace["id"] = args.workspace_id
+                if args.workspace_root:
+                    workspace["root"] = args.workspace_root
+            data = runtime.planning.create_plan(
+                args.goal, workspace, plan_id=args.plan_id
+            )
+        except PlanningValidationError as exc:
+            print(f"jarvis planning create: {exc}", file=sys.stderr)
+            return EXIT_INVALID
+        except PlanningUnavailableError as exc:
+            print(f"jarvis planning create: {exc}", file=sys.stderr)
+            return EXIT_FAILURE
+    finally:
+        asyncio.run(runtime.stop())
+    if args.json:
+        print(json.dumps(data, indent=2))
+        return EXIT_OK
+    print("J.A.R.V.I.S. Plan")
+    print(f"  plan_id  {data.get('id','-')}")
+    print(f"  goal     {data.get('goal','-')}")
+    print(f"  status   {data.get('status','-')}")
+    steps = data.get("steps", [])
+    print(f"  steps    {len(steps)}")
+    for st in steps[:5]:
+        print(f"    {st.get('sequence','-')}: {st.get('tool_id','-')} {st.get('description','')[:50]}")  # noqa: E501
+    return EXIT_OK
+
+
+def _cmd_planning_get(args: argparse.Namespace) -> int:
+    if not args.plan_id or not args.plan_id.strip():
+        print("jarvis planning get: plan id must not be empty", file=sys.stderr)
+        return EXIT_INVALID
+    try:
+        runtime = _runtime_from_args(args)
+    except ConfigurationError as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_INVALID
+    try:
+        try:
+            data = runtime.planning.get(args.plan_id)
+        except PlanningValidationError as exc:
+            print(f"jarvis planning get: {exc}", file=sys.stderr)
+            return EXIT_INVALID
+        except PlanningUnavailableError as exc:
+            print(f"jarvis planning get: {exc}", file=sys.stderr)
+            return EXIT_FAILURE
+        if data is None:
+            print("jarvis planning get: not found", file=sys.stderr)
+            return EXIT_FAILURE
+    finally:
+        asyncio.run(runtime.stop())
+    if args.json:
+        print(json.dumps(data, indent=2))
+        return EXIT_OK
+    print("J.A.R.V.I.S. Plan")
+    for k, v in data.items():
+        if k == "steps":
+            print(f"  steps: {len(v)} steps")
+            for st in v[:5]:
+                print(f"    {st.get('sequence','-')}: {st.get('tool_id','-')} {st.get('description','')[:50]}")  # noqa: E501
+        else:
+            print(f"  {k:<14} {v}")
+    return EXIT_OK
+
+
+def _cmd_planning_list(args: argparse.Namespace) -> int:
+    try:
+        runtime = _runtime_from_args(args)
+    except ConfigurationError as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_INVALID
+    try:
+        try:
+            items = runtime.planning.list()
+        except PlanningUnavailableError as exc:
+            print(f"jarvis planning list: {exc}", file=sys.stderr)
+            return EXIT_FAILURE
+    finally:
+        asyncio.run(runtime.stop())
+    if args.json:
+        print(json.dumps(items, indent=2))
+        return EXIT_OK
+    print("J.A.R.V.I.S. Plans")
+    if not items:
+        print("  (none)")
+    for it in items:
+        print(f"  {it.get('id','-'):<36} {it.get('status','-'):<12} {len(it.get('steps', []))} steps {it.get('goal','')[:40]}")  # noqa: E501
+    return EXIT_OK
+
+
+def _cmd_planning_health(args: argparse.Namespace) -> int:
+    try:
+        runtime = _runtime_from_args(args)
+    except ConfigurationError as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_INVALID
+    try:
+        data = runtime.planning.health()
+    finally:
+        asyncio.run(runtime.stop())
+    if args.json:
+        print(json.dumps(data, indent=2))
+        return EXIT_OK if data.get("available", False) else EXIT_FAILURE
+    print("J.A.R.V.I.S. Planning Health")
+    print(f"  status    {data.get('status','unknown')}")
+    print(f"  available {data.get('available', False)}")
+    print(f"  enabled   {data.get('enabled','-')}")
+    print(f"  detail    {data.get('detail') or ''}")
+    return EXIT_OK if data.get("available", False) else EXIT_FAILURE
+
+
 # --- hud -----------------------------------------------------------------
 
 
@@ -1832,6 +2003,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.task_command == "health":
             return _cmd_task_health(args)
         parser.error("task requires a subcommand: run, resume, list, get, cancel, health")
+    if args.command == "planning":
+        if args.planning_command == "create":
+            return _cmd_planning_create(args)
+        if args.planning_command == "get":
+            return _cmd_planning_get(args)
+        if args.planning_command == "list":
+            return _cmd_planning_list(args)
+        if args.planning_command == "health":
+            return _cmd_planning_health(args)
+        parser.error("planning requires a subcommand: create, get, list, health")
     if args.command == "hud":
         return _cmd_hud(args, compact=False)
     if args.command == "status":
