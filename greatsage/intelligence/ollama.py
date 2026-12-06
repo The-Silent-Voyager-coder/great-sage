@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import urllib.error
 from datetime import UTC, datetime
 from typing import Any
@@ -34,6 +33,7 @@ from greatsage.intelligence.provider import (
     ProviderHealth,
     ProviderState,
 )
+from greatsage.intelligence.toolargs import normalise_tool_arguments
 
 log = logging.getLogger("greatsage.intelligence.ollama")
 
@@ -62,148 +62,6 @@ def _pick_default_model(models: tuple[str, ...]) -> str | None:
     return models[0] if models else None
 
 
-_SCHEMA_KEYWORDS = frozenset(
-    {
-        "type",
-        "properties",
-        "required",
-        "additionalProperties",
-        "description",
-        "title",
-        "default",
-        "enum",
-        "items",
-        "oneOf",
-        "anyOf",
-        "allOf",
-    }
-)
-
-_INTEGER_LITERAL = re.compile(r"[+-]?\d+")
-_NUMBER_LITERAL = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
-
-
-def _schema_accepts(arguments: dict[str, Any], schema: dict[str, Any] | None) -> bool:
-    """Cheap check that arguments look like an instance, not the schema itself."""
-    if not isinstance(schema, dict):
-        return bool(arguments)
-    properties = schema.get("properties")
-    required = schema.get("required")
-    if isinstance(required, list):
-        names = [name for name in required if isinstance(name, str)]
-        if names:
-            return all(name in arguments for name in names)
-    if isinstance(properties, dict):
-        return any(name in arguments for name in properties)
-    return bool(arguments)
-
-
-def _coerce_boolean_strings(
-    arguments: dict[str, Any], schema: dict[str, Any] | None
-) -> dict[str, Any]:
-    """Repair the common `\"true\"`/`\"false\"` model output for boolean fields.
-
-    Only values whose schema explicitly declares `type: boolean` are touched;
-    every other string stays untouched. Argument validation still runs.
-    """
-    if not isinstance(schema, dict):
-        return arguments
-    properties = schema.get("properties")
-    if not isinstance(properties, dict):
-        return arguments
-    result = dict(arguments)
-    for name, spec in properties.items():
-        if name not in result or not isinstance(spec, dict):
-            continue
-        if spec.get("type") != "boolean" or not isinstance(result[name], str):
-            continue
-        value = result[name].strip().lower()
-        if value == "true":
-            result[name] = True
-        elif value == "false":
-            result[name] = False
-    return result
-
-
-def _coerce_numeric_strings(
-    arguments: dict[str, Any], schema: dict[str, Any] | None
-) -> dict[str, Any]:
-    """Repair the common `"1000"`/`"1.5"` model output for numeric fields.
-
-    Only values whose schema explicitly declares `type: integer`/`number` are
-    touched, and only plain numeric literals are converted. Bounds, enums, and
-    every other rule stay with the tool layer, so normalization cannot bypass
-    validation or the security policy.
-    """
-    if not isinstance(schema, dict):
-        return arguments
-    properties = schema.get("properties")
-    if not isinstance(properties, dict):
-        return arguments
-    result = dict(arguments)
-    for name, spec in properties.items():
-        if name not in result or not isinstance(spec, dict):
-            continue
-        value = result[name]
-        if not isinstance(value, str):
-            continue
-        text = value.strip()
-        if spec.get("type") == "integer" and _INTEGER_LITERAL.fullmatch(text):
-            result[name] = int(text)
-        elif spec.get("type") == "number" and _NUMBER_LITERAL.fullmatch(text):
-            result[name] = float(text)
-    return result
-
-
-def _normalise_tool_arguments(
-    arguments: Any, schema: dict[str, Any] | None
-) -> dict[str, Any]:
-    """Turn common model argument malformations into a flat instance object.
-
-    Small local models sometimes emit the tool schema itself, or wrap the real
-    arguments in `parameters`/`properties`/`arguments`. This only reshapes the
-    payload; the tool layer still validates it and applies the full security
-    policy, so normalization never grants an action.
-    """
-    if isinstance(arguments, str):
-        try:
-            arguments = json.loads(arguments)
-        except ValueError:
-            return {}
-    if not isinstance(arguments, dict):
-        return {}
-
-    # Explicit function-call wrapper: {type, function, parameters: {...}}.
-    parameters = arguments.get("parameters")
-    if (
-        isinstance(parameters, dict)
-        and "function" in arguments
-        and isinstance(arguments.get("function"), str)
-    ):
-        arguments = parameters
-
-    # Schema-shaped payload: {type: "object", properties: {...}, required: [...]}.
-    if not _schema_accepts(arguments, schema):
-        properties = schema.get("properties") if isinstance(schema, dict) else None
-        for key in ("parameters", "properties", "arguments"):
-            candidate = arguments.get(key)
-            if not isinstance(candidate, dict) or not _schema_accepts(candidate, schema):
-                continue
-            merged = dict(candidate)
-            if isinstance(properties, dict):
-                for name, value in arguments.items():
-                    if (
-                        name in properties
-                        and name not in merged
-                        and name not in _SCHEMA_KEYWORDS
-                    ):
-                        merged[name] = value
-            arguments = merged
-            break
-
-    return _coerce_numeric_strings(_coerce_boolean_strings(arguments, schema), schema)
-
-
 def _parse_tool_calls(
     raw: Any, schemas: dict[str, dict[str, Any]] | None = None
 ) -> list[ToolCall] | None:
@@ -218,7 +76,7 @@ def _parse_tool_calls(
         function: dict[str, Any] = raw_function if isinstance(raw_function, dict) else {}
         name = str(function.get("name") or call.get("name") or "unknown")
         schema = (schemas or {}).get(name)
-        arguments = _normalise_tool_arguments(function.get("arguments"), schema)
+        arguments = normalise_tool_arguments(function.get("arguments"), schema)
         calls.append(
             ToolCall(
                 id=str(call.get("id") or f"call_{index + 1}"),

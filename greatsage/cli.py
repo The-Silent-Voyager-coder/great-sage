@@ -3286,7 +3286,27 @@ def _cmd_chat(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _harden_console() -> None:
+    """Make stdout/stderr tolerate characters the console cannot encode.
+
+    Model text routinely contains emoji, narrow no-break spaces, and arrows.
+    A legacy Windows console (cp1252) raises ``UnicodeEncodeError`` on those,
+    which would crash the CLI after a run has already completed. Replacing
+    unrepresentable characters keeps the report readable and the exit code
+    meaningful; it never changes the text that tools or memory receive.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(errors="replace")
+        except (ValueError, OSError):  # detached or closed stream: leave it
+            continue
+
+
 def main(argv: Sequence[str] | None = None) -> int:
+    _harden_console()
     parser = _build_parser()
     args = parser.parse_args(argv)
 

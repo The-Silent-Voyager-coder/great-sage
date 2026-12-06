@@ -32,6 +32,7 @@ from greatsage.intelligence.models import (
     AIResponse,
     StreamChunk,
 )
+from greatsage.intelligence.nim import NimProvider
 from greatsage.intelligence.ollama import OllamaProvider
 from greatsage.intelligence.opencode import OpenCodeProvider
 from greatsage.intelligence.provider import ProviderHealth, ProviderState
@@ -104,6 +105,17 @@ class IntelligenceService:
                     username_env=opencode.username_env,
                     model=opencode.model,
                     timeout_seconds=opencode.timeout_seconds,
+                )
+            )
+        nim = ai.nim
+        if nim.enabled and not self.registry.has("nim"):
+            self.registry.register(
+                NimProvider(
+                    base_url=nim.base_url,
+                    api_key_env=nim.api_key_env,
+                    model=nim.model,
+                    timeout_seconds=nim.timeout_seconds,
+                    max_tokens=nim.max_tokens,
                 )
             )
 

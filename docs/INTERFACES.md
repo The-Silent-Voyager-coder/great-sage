@@ -63,6 +63,7 @@ Requirements:
 |---|---|---|
 | `LocalModelProvider` | Ollama (or equivalent local engine) | nothing hard-coded until hardware benchmarking |
 | `OpenCodeProvider` | OpenCode HTTP server (default `http://127.0.0.1:4096`) | coding/deliberate-agent tasks only; wrapped as an AIProvider so the core never depends on it directly |
+| `NimProvider` (`nim`) | NVIDIA NIM, OpenAI-compatible `https://integrate.api.nvidia.com/v1` | optional remote provider, disabled by default; key from `api_key_env`; native tool calls with wire-name translation |
 
 Future providers: registration via config (type + factory), no core changes.
 

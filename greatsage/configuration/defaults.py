@@ -48,6 +48,15 @@ DEFAULTS: dict[str, object] = {
                 "model": "",
                 "timeout_seconds": 300.0,
             },
+            "nim": {
+                "type": "nim",
+                "enabled": False,
+                "base_url": "https://integrate.api.nvidia.com/v1",
+                "api_key_env": "NVIDIA_NIM_API_KEY",
+                "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+                "timeout_seconds": 120.0,
+                "max_tokens": 1024,
+            },
         },
     },
     "memory": {
