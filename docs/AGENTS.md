@@ -106,6 +106,10 @@ the tool security pipeline remains authoritative.
 - Binary vocabulary only: `APPROVED` / `DENIED`. A denial is **never**
   auto-approved and never silently retried — it is fed back to the LLM as a
   failed tool result.
+- A request id is decided **once**: `AgentApprovalProvider` keeps the first
+  decision and ignores later ones, and `ApprovalBroker` removes a request from
+  its pending queue as soon as it is decided, so a presenter never re-prompts
+  for the same call or flips an approval into a denial.
 - No approval provider + `ASK` decision → denied (fail-closed).
 - The CLI `--interactive` path uses `ApprovalBroker`
   (`greatsage/agent/approval_broker.py`): the agent runs in a worker thread,

@@ -37,6 +37,7 @@ class AgentApprovalProvider:
         self._wait_seconds = max(0.0, wait_seconds)
         self._cancel_token = cancel_token
         self._decisions: dict[str, ApprovalOutcome] = {}
+        self._decided: set[str] = set()
         self._events: dict[str, threading.Event] = {}
         self._lock = threading.Lock()
 
@@ -86,7 +87,17 @@ class AgentApprovalProvider:
             return bool(self._decisions) or bool(self._events)
 
     def _decide(self, request_id: str, outcome: ApprovalOutcome) -> None:
+        """Record the first decision for a request; later decisions are ignored.
+
+        A request id is decided once. Without this guard, a stray second
+        decision (for example a presenter that re-prompts while the first
+        decision is still being consumed) could flip an approval into a
+        denial. Deny-by-default still applies when no decision arrives.
+        """
         with self._lock:
+            if request_id in self._decided:
+                return
+            self._decided.add(request_id)
             self._decisions[request_id] = outcome
             event = self._events.get(request_id)
         if event is not None:

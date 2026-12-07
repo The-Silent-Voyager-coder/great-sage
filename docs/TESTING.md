@@ -321,7 +321,7 @@ Coverage:
 
 ## 6h. MCP transport baseline (post-Phase 10)
 
-- **1,406 tests collected** (1,405 passed, 1 skipped); `ruff` + `mypy` clean.
+- **1,408 tests collected** (1,407 passed, 1 skipped); `ruff` + `mypy` clean.
 - New suites: `tests/unit/mcp/test_mcp_protocol.py` (JSON-RPC initialize,
   notifications, tools/list allowlist + namespacing, tools/call delegation,
   denied/unknown tool behavior, stdio parse errors) and
@@ -343,7 +343,7 @@ Coverage:
 
 ## 6i. Verified desktop-action baseline
 
-- **1,406 tests collected** (1,405 passed, 1 skipped); `ruff` + `mypy` clean.
+- **1,408 tests collected** (1,407 passed, 1 skipped); `ruff` + `mypy` clean.
 - New suites: `tests/unit/vision/test_diff.py` (top-down and bottom-up BMP
   parsing, identical/changed frames, pixel threshold, dimension changes,
   region caps, invalid input) plus additions to `test_vision_tools.py` and
