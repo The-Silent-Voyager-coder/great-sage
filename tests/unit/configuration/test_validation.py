@@ -149,6 +149,50 @@ def test_provider_missing_field() -> None:
     assert any("providers.opencode.type" in p.dotted_path for p in problems)
 
 
+def test_nim_provider_accepts_documented_fields() -> None:
+    problems = validate(
+        {
+            "ai": {
+                "providers": {
+                    "nim": {
+                        "type": "nim",
+                        "enabled": True,
+                        "base_url": "https://integrate.api.nvidia.com/v1",
+                        "api_key_env": "NVIDIA_NIM_API_KEY",
+                        "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+                        "timeout_seconds": 120,
+                        "max_tokens": 1024,
+                    }
+                }
+            }
+        }
+    )
+    assert problems == []
+
+
+def test_nim_provider_rejects_secret_fields_and_bad_tokens() -> None:
+    problems = validate(
+        {
+            "ai": {
+                "providers": {
+                    "nim": {
+                        "type": "nim",
+                        "enabled": True,
+                        "base_url": "https://integrate.api.nvidia.com/v1",
+                        "api_key_env": "NVIDIA_NIM_API_KEY",
+                        "model": "m",
+                        "timeout_seconds": 120,
+                        "max_tokens": 0,
+                        "api_key": "nvapi-should-never-be-in-config",
+                    }
+                }
+            }
+        }
+    )
+    assert any(p.dotted_path.endswith(".max_tokens") for p in problems)
+    assert any(p.field == "api_key" for p in problems)
+
+
 def test_unknown_top_level_section() -> None:
     problems = validate({"futuristic_hud": {}})
     assert problems[0].section == ""

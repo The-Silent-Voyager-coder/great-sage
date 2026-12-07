@@ -23,6 +23,7 @@ from greatsage.configuration.model import (
     LoggingConfig,
     McpConfig,
     MemoryConfig,
+    NimProviderConfig,
     OpenCodeProviderConfig,
     PlanningConfig,
     RiskLevel,
@@ -44,7 +45,7 @@ from greatsage.configuration.model import (
 )
 
 LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
-PROVIDER_NAMES = frozenset({"local", "opencode"})
+PROVIDER_NAMES = frozenset({"local", "opencode", "nim"})
 
 Kind = Literal[
     "str", "nonempty_str", "path", "path_list", "int", "positive_int", "nonneg_int",
@@ -264,6 +265,15 @@ PROVIDER_FIELDS: dict[str, dict[str, Field]] = {
         "username_env": Field("str", _describe("str")),
         "model": Field("str", _describe("str")),
         "timeout_seconds": Field("positive_number", _describe("positive_number")),
+    },
+    "nim": {
+        "type": Field("enum", "provider type in ['nim']", frozenset({"nim"})),
+        "enabled": Field("bool", _describe("bool")),
+        "base_url": Field("url", _describe("url")),
+        "api_key_env": Field("str", _describe("str")),
+        "model": Field("str", _describe("str")),
+        "timeout_seconds": Field("positive_number", _describe("positive_number")),
+        "max_tokens": Field("positive_int", _describe("positive_int")),
     },
 }
 
@@ -799,6 +809,7 @@ def build_config(raw: dict[str, Any]) -> SageConfig:
 
     local_data = raw["ai"]["providers"]["local"]
     opencode_data = raw["ai"]["providers"]["opencode"]
+    nim_data = raw["ai"]["providers"]["nim"]
     ai = AIConfig(
         default_provider=str(raw["ai"]["default_provider"]),
         local=LocalProviderConfig(
@@ -817,6 +828,15 @@ def build_config(raw: dict[str, Any]) -> SageConfig:
             username_env=str(opencode_data.get("username_env", "")),
             model=str(opencode_data.get("model", "")),
             timeout_seconds=float(opencode_data["timeout_seconds"]),
+        ),
+        nim=NimProviderConfig(
+            type=str(nim_data["type"]),
+            enabled=bool(nim_data["enabled"]),
+            base_url=str(nim_data["base_url"]),
+            api_key_env=str(nim_data["api_key_env"]),
+            model=str(nim_data["model"]),
+            timeout_seconds=float(nim_data["timeout_seconds"]),
+            max_tokens=int(nim_data["max_tokens"]),
         ),
     )
 

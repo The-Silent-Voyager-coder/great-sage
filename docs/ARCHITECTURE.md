@@ -195,6 +195,10 @@ greatsage/intelligence/
 ├── opencode.py    OpenCodeProvider (remote, server v2 API under /api) -
 │                  /api/info, /openapi.json, session prompt+poll - see
 │                  docs/OPENCODE_INTEGRATION.md
+├── nim.py         NimProvider (remote, OpenAI-compatible chat completions) -
+│                  /models health, native tool calls, wire-name translation
+├── toolargs.py    shared schema-aware repair of small-model tool arguments
+│                  (schema-shaped payloads, wrappers, boolean/numeric strings)
 ├── mock.py        MockProvider - deterministic, born READY, configurable
 │                  failure/latency/capabilities, used heavily in tests
 ├── benchmark.py   read-only hardware diagnostics (CPU/RAM/GPU/VRAM/Ollama)
@@ -288,6 +292,14 @@ events + states; they never crash the runtime, the bus, or other providers.
   from the environment variable named by `api_key_env` (username from
   `username_env`, default `opencode`) for HTTP Basic auth, never from
   source.
+- **NimProvider** (`nim`, optional/remote): NVIDIA NIM's OpenAI-compatible
+  `POST /chat/completions` with native tool calls. Health is `GET /models`;
+  the key comes from `api_key_env` (default `NVIDIA_NIM_API_KEY`) and is never
+  logged. Function names are restricted to `[A-Za-z0-9_-]+` on that wire, so
+  the adapter translates tool ids outbound and back (unknown names stay
+  literal and the tool service rejects them). Disabled by default; enabling
+  it sends prompts off the machine. STREAMING is not advertised — a streaming
+  request is an explicit capability error.
 
 ## 5.2 Memory Layer (Phase 3)
 

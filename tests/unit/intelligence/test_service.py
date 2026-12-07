@@ -96,6 +96,33 @@ def test_generate_validation_rejected(service: IntelligenceService) -> None:
         service.generate(AIRequest(messages=[]))
 
 
+def test_nim_provider_registers_from_config(tmp_path: Path, monkeypatch) -> None:
+    """A configured NIM provider is registered and a missing key degrades, never crashes."""
+    monkeypatch.delenv("NIM_TEST_KEY", raising=False)
+    config_path = tmp_path / "nim.yaml"
+    config_path.write_text(
+        _config_yaml(tmp_path)
+        + '    nim:\n'
+        + '      type: "nim"\n'
+        + "      enabled: true\n"
+        + '      base_url: "https://nim.invalid/v1"\n'
+        + '      api_key_env: "NIM_TEST_KEY"\n'
+        + '      model: "nvidia/nemotron-3.5-lightning-30b-a3b"\n'
+        + "      timeout_seconds: 2\n"
+        + "      max_tokens: 256\n",
+        encoding="utf-8",
+    )
+    service = IntelligenceService()
+    service.start(load_config(config_path).config)
+    try:
+        assert service.registry.has("nim")
+        health = service.health()
+        assert health["nim"].ok is False
+        assert "NIM_TEST_KEY" in (health["nim"].detail or "")
+    finally:
+        service.shutdown()
+
+
 def test_unavailable_provider_emits_event(tmp_path: Path) -> None:
     """An unreachable configured provider publishes AIProviderUnavailable at
     startup without crashing the service."""

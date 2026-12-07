@@ -82,6 +82,11 @@ lines become redacted `raw` records rather than crashing the view.
   where possible, no admin token).
 - Secrets management: in-memory only, sourced from env; never logged or
   serialized.
+- Remote model providers (`nim`) are an explicit operator opt-in. When one is
+  enabled, prompts and tool results leave the machine; config validation
+  refuses a literal key field, the key is read from the named environment
+  variable per request, and provider errors carry HTTP status only — never
+  response bodies (which can echo prompt text).
 - Destructive-action confirmations: structured UI prompt (not plain
   "ok?"), showing exact command/paths.
 

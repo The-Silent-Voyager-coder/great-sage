@@ -1,0 +1,398 @@
+"""NVIDIA NIM adapter tests against an in-process fake HTTP server.
+
+Covers: health (ready, missing key, rejected key, unreachable, malformed),
+generation (text, usage, tool calls, name translation, error mapping),
+capability gating, and the tool-name wire map. No internet, no real NIM.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import pytest
+
+from greatsage.exceptions import (
+    ProviderCapabilityError,
+    ProviderError,
+    ProviderUnavailableError,
+)
+from greatsage.intelligence.models import (
+    AIRequest,
+    Message,
+    Role,
+    ToolCallPart,
+    ToolDefinition,
+)
+from greatsage.intelligence.nim import NimProvider, ToolNameMap
+from greatsage.intelligence.provider import Capability, ProviderState
+
+MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
+MODELS_BODY = {"data": [{"id": MODEL}, {"id": "meta/other-model"}]}
+
+READ_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "path": {"type": "string"},
+        "start_line": {"type": "integer"},
+    },
+    "required": ["path"],
+}
+
+
+@pytest.fixture(autouse=True)
+def nim_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NIM_TEST_KEY", "test-key")
+
+
+def make_provider(fake_server: Any, **overrides: Any) -> NimProvider:
+    kwargs: dict[str, Any] = {
+        "base_url": fake_server.url,
+        "model": MODEL,
+        "api_key_env": "NIM_TEST_KEY",
+        "timeout_seconds": 5.0,
+    }
+    kwargs.update(overrides)
+    return NimProvider(**kwargs)
+
+
+def chat_response(
+    *,
+    content: str | None = "hello",
+    tool_calls: list[dict[str, Any]] | None = None,
+    finish_reason: str = "stop",
+    usage: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    message: dict[str, Any] = {"role": "assistant", "content": content}
+    if tool_calls is not None:
+        message["tool_calls"] = tool_calls
+    return {
+        "model": MODEL,
+        "choices": [{"index": 0, "message": message, "finish_reason": finish_reason}],
+        "usage": usage
+        or {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+    }
+
+
+# --- health -------------------------------------------------------------
+
+
+def test_init_ready_when_models_are_listed(fake_server) -> None:
+    fake_server.route("GET", "/models", 200, MODELS_BODY)
+    provider = make_provider(fake_server)
+    provider.init()
+    assert provider.state is ProviderState.READY
+    capabilities = provider.capabilities()
+    assert capabilities.supports(Capability.TEXT_GENERATION)
+    assert capabilities.supports(Capability.TOOL_CALLING)
+    assert capabilities.supports(Capability.REMOTE)
+    assert MODEL in capabilities.model_ids
+
+    request = fake_server.requests[0]
+    assert request["headers"]["Authorization"] == "Bearer test-key"
+
+
+def test_init_unavailable_without_key(fake_server, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("NIM_TEST_KEY")
+    provider = make_provider(fake_server)
+    provider.init()
+    assert provider.state is ProviderState.UNAVAILABLE
+    assert "NIM_TEST_KEY" in (provider.detail or "")
+    assert fake_server.requests == []
+
+
+def test_init_unavailable_when_key_is_rejected(fake_server) -> None:
+    fake_server.route("GET", "/models", 401, {"message": "unauthorized"})
+    provider = make_provider(fake_server)
+    provider.init()
+    assert provider.state is ProviderState.UNAVAILABLE
+    assert "401" in (provider.detail or "")
+    assert "test-key" not in (provider.detail or "")
+
+
+def test_init_unavailable_when_unreachable() -> None:
+    provider = NimProvider(
+        base_url="http://127.0.0.1:9",
+        model=MODEL,
+        api_key_env="NIM_TEST_KEY",
+        timeout_seconds=1.0,
+    )
+    provider.init()
+    assert provider.state is ProviderState.UNAVAILABLE
+
+
+def test_init_degraded_when_models_are_empty(fake_server) -> None:
+    fake_server.route("GET", "/models", 200, {"data": []})
+    provider = make_provider(fake_server)
+    provider.init()
+    assert provider.state is ProviderState.DEGRADED
+
+
+def test_init_degraded_when_models_are_malformed(fake_server) -> None:
+    fake_server.route("GET", "/models", 200, "not json")
+    provider = make_provider(fake_server)
+    provider.init()
+    assert provider.state is ProviderState.DEGRADED
+
+
+# --- generation ---------------------------------------------------------
+
+
+def _ready(fake_server: Any, **overrides: Any) -> NimProvider:
+    fake_server.route("GET", "/models", 200, MODELS_BODY)
+    provider = make_provider(fake_server, **overrides)
+    provider.init()
+    return provider
+
+
+def test_generate_returns_text_and_usage(fake_server) -> None:
+    provider = _ready(fake_server)
+    fake_server.route("POST", "/chat/completions", 200, chat_response())
+    response = provider.generate(AIRequest(messages=[Message.user("hi")]))
+    assert response.content == "hello"
+    assert response.provider == "nim"
+    assert response.model == MODEL
+    assert response.usage is not None
+    assert response.usage.prompt_tokens == 10
+    assert response.usage.completion_tokens == 5
+    assert response.usage.total_tokens == 15
+
+    body = json.loads(fake_server.requests[-1]["body"])
+    assert body["model"] == MODEL
+    assert body["max_tokens"] == 1024
+    assert body["stream"] is False
+    assert "tools" not in body
+    assert "temperature" not in body
+
+
+def test_generate_respects_request_overrides(fake_server) -> None:
+    provider = _ready(fake_server, max_tokens=512)
+    fake_server.route("POST", "/chat/completions", 200, chat_response())
+    provider.generate(
+        AIRequest(
+            messages=[Message.user("hi")],
+            system_prompt="be brief",
+            temperature=0.3,
+            max_tokens=64,
+        )
+    )
+    body = json.loads(fake_server.requests[-1]["body"])
+    assert body["max_tokens"] == 64
+    assert body["temperature"] == 0.3
+    assert body["messages"][0] == {"role": "system", "content": "be brief"}
+
+
+def test_generate_translates_tool_names_both_ways(fake_server) -> None:
+    provider = _ready(fake_server)
+    fake_server.route(
+        "POST",
+        "/chat/completions",
+        200,
+        chat_response(
+            content=None,
+            finish_reason="tool_calls",
+            tool_calls=[
+                {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {
+                        "name": "filesystem_read",
+                        "arguments": '{"path": "notes.txt", "start_line": "3"}',
+                    },
+                }
+            ],
+        ),
+    )
+    request = AIRequest(
+        messages=[Message.user("read notes.txt")],
+        tools=[
+            ToolDefinition(
+                name="filesystem.read", description="read", input_schema=READ_SCHEMA
+            )
+        ],
+    )
+    response = provider.generate(request)
+    assert response.tool_calls is not None
+    call = response.tool_calls[0]
+    assert call.name == "filesystem.read"
+    assert call.arguments == {"path": "notes.txt", "start_line": 3}
+    assert response.finish_reason.value == "tool_call"
+
+    body = json.loads(fake_server.requests[-1]["body"])
+    assert body["tools"][0]["function"]["name"] == "filesystem_read"
+    assert body["tool_choice"] == "auto"
+
+
+def test_generate_leaves_unknown_tool_names_for_the_pipeline(fake_server) -> None:
+    provider = _ready(fake_server)
+    fake_server.route(
+        "POST",
+        "/chat/completions",
+        200,
+        chat_response(
+            content=None,
+            finish_reason="tool_calls",
+            tool_calls=[
+                {
+                    "id": "call_1",
+                    "function": {"name": "filesystem_delete", "arguments": "{}"},
+                }
+            ],
+        ),
+    )
+    response = provider.generate(
+        AIRequest(
+            messages=[Message.user("delete it")],
+            tools=[
+                ToolDefinition(
+                    name="filesystem.read", description="read", input_schema=READ_SCHEMA
+                )
+            ],
+        )
+    )
+    assert response.tool_calls is not None
+    # Wire-safe name, not a Great Sage id: the tool service rejects it as unknown.
+    assert response.tool_calls[0].name == "filesystem_delete"
+
+
+def test_generate_renders_assistant_tool_calls_and_results(fake_server) -> None:
+    provider = _ready(fake_server)
+    fake_server.route("POST", "/chat/completions", 200, chat_response(content="done"))
+    provider.generate(
+        AIRequest(
+            messages=[
+                Message.user("read it"),
+                Message(
+                    role=Role.ASSISTANT,
+                    content=[
+                        ToolCallPart(
+                            id="call_1", name="filesystem.read", arguments={"path": "a.txt"}
+                        )
+                    ],
+                ),
+                Message.tool("call_1", '{"success": true}'),
+            ]
+        )
+    )
+    body = json.loads(fake_server.requests[-1]["body"])
+    assistant = body["messages"][1]
+    assert assistant["tool_calls"][0]["function"]["name"] == "filesystem_read"
+    assert json.loads(assistant["tool_calls"][0]["function"]["arguments"]) == {
+        "path": "a.txt"
+    }
+    assert body["messages"][2]["tool_call_id"] == "call_1"
+
+
+def test_generate_requires_ready(fake_server) -> None:
+    provider = make_provider(fake_server)
+    with pytest.raises(ProviderUnavailableError):
+        provider.generate(AIRequest(messages=[Message.user("hi")]))
+
+
+def test_generate_reports_rejected_key_and_degrades(fake_server) -> None:
+    provider = _ready(fake_server)
+    fake_server.route("POST", "/chat/completions", 401, {"message": "unauthorized"})
+    with pytest.raises(ProviderUnavailableError):
+        provider.generate(AIRequest(messages=[Message.user("hi")]))
+    assert provider.state is ProviderState.UNAVAILABLE
+
+
+def test_generate_reports_rate_limit(fake_server) -> None:
+    provider = _ready(fake_server)
+    fake_server.route("POST", "/chat/completions", 429, {"message": "slow down"})
+    with pytest.raises(ProviderError) as excinfo:
+        provider.generate(AIRequest(messages=[Message.user("hi")]))
+    assert "rate limit" in str(excinfo.value)
+
+
+def test_generate_reports_server_errors_without_body_text(fake_server) -> None:
+    provider = _ready(fake_server)
+    fake_server.route("POST", "/chat/completions", 500, {"message": "secret prompt echo"})
+    with pytest.raises(ProviderError) as excinfo:
+        provider.generate(AIRequest(messages=[Message.user("hi")]))
+    assert "500" in str(excinfo.value)
+    assert "secret prompt echo" not in str(excinfo.value)
+
+
+def test_generate_records_reasoning_tokens(fake_server) -> None:
+    provider = _ready(fake_server)
+    payload = chat_response()
+    payload["usage"]["completion_tokens_details"] = {"reasoning_tokens": 42}
+    fake_server.route("POST", "/chat/completions", 200, payload)
+    response = provider.generate(AIRequest(messages=[Message.user("hi")]))
+    assert response.metadata.get("reasoning_tokens") == 42
+
+
+def test_generate_rejects_missing_choices(fake_server) -> None:
+    provider = _ready(fake_server)
+    fake_server.route("POST", "/chat/completions", 200, {"model": MODEL, "choices": []})
+    with pytest.raises(ProviderError) as excinfo:
+        provider.generate(AIRequest(messages=[Message.user("hi")]))
+    assert "no choices" in str(excinfo.value)
+
+
+def test_generate_tolerates_non_dict_usage_and_null_content(fake_server) -> None:
+    provider = _ready(fake_server)
+    payload = chat_response(content=None)
+    payload["usage"] = ["not", "a", "dict"]
+    fake_server.route("POST", "/chat/completions", 200, payload)
+    response = provider.generate(AIRequest(messages=[Message.user("hi")]))
+    assert response.content == ""
+    assert response.usage is None
+    assert response.finish_reason.value == "stop"
+
+
+def test_generate_skips_malformed_tool_call_entries(fake_server) -> None:
+    provider = _ready(fake_server)
+    fake_server.route(
+        "POST",
+        "/chat/completions",
+        200,
+        chat_response(
+            content=None,
+            finish_reason="tool_calls",
+            tool_calls=[
+                "junk",
+                {"function": {"name": "filesystem_read", "arguments": "{}"}},
+            ],
+        ),
+    )
+    response = provider.generate(
+        AIRequest(
+            messages=[Message.user("read")],
+            tools=[
+                ToolDefinition(
+                    name="filesystem.read", description="read", input_schema=READ_SCHEMA
+                )
+            ],
+        )
+    )
+    assert response.tool_calls is not None
+    assert len(response.tool_calls) == 1
+    assert response.tool_calls[0].name == "filesystem.read"
+    assert response.tool_calls[0].arguments == {}
+
+
+def test_stream_is_capability_gated(fake_server) -> None:
+    provider = _ready(fake_server)
+    with pytest.raises(ProviderCapabilityError):
+        provider.stream(AIRequest(messages=[Message.user("hi")]))
+
+
+# --- wire-name map ------------------------------------------------------
+
+
+def test_tool_name_map_resolves_collisions() -> None:
+    names = ToolNameMap(
+        [
+            ToolDefinition(name="a.b", description="x"),
+            ToolDefinition(name="a_b", description="x"),
+        ]
+    )
+    first = names.wire("a.b")
+    second = names.wire("a_b")
+    assert first == "a_b"
+    assert second == "a_b_2"
+    assert names.resolve(first) == "a.b"
+    assert names.resolve(second) == "a_b"
+    assert names.wire("unknown.id") == "unknown_id"

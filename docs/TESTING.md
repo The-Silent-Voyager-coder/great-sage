@@ -321,7 +321,7 @@ Coverage:
 
 ## 6h. MCP transport baseline (post-Phase 10)
 
-- **1,373 tests collected** (1,372 passed, 1 skipped); `ruff` + `mypy` clean.
+- **1,406 tests collected** (1,405 passed, 1 skipped); `ruff` + `mypy` clean.
 - New suites: `tests/unit/mcp/test_mcp_protocol.py` (JSON-RPC initialize,
   notifications, tools/list allowlist + namespacing, tools/call delegation,
   denied/unknown tool behavior, stdio parse errors) and
@@ -343,7 +343,7 @@ Coverage:
 
 ## 6i. Verified desktop-action baseline
 
-- **1,373 tests collected** (1,372 passed, 1 skipped); `ruff` + `mypy` clean.
+- **1,406 tests collected** (1,405 passed, 1 skipped); `ruff` + `mypy` clean.
 - New suites: `tests/unit/vision/test_diff.py` (top-down and bottom-up BMP
   parsing, identical/changed frames, pixel threshold, dimension changes,
   region caps, invalid input) plus additions to `test_vision_tools.py` and
@@ -379,3 +379,22 @@ Coverage:
   `AIRequest.tools=None` with a "no tools are available" system note, and that
   a scripted stray `gui.click` proposal is never executed, leaves the run
   `completed` with zero tool calls, and appends a skip note to the answer.
+
+## 6l. NVIDIA NIM provider baseline
+
+- `tests/unit/intelligence/test_nim.py` runs the adapter against the shared
+  in-process `FakeHttpServer`: health (ready, missing key, 401, unreachable,
+  empty and malformed catalogs), text generation with usage, request
+  overrides, tool-call parsing with wire-name translation both ways, assistant
+  tool-call rendering, unknown tool names left for the pipeline to reject,
+  401/429/500 error mapping without response bodies, reasoning-token capture,
+  capability-gated streaming, and the name-collision map.
+- `tests/unit/intelligence/test_toolargs.py` covers the shared argument repair
+  moved out of the Ollama adapter (JSON text, wrappers, schema-shaped payloads,
+  boolean/numeric strings, required-key acceptance).
+- Config tests accept the documented `nim` block and reject a literal
+  `api_key` field and a zero `max_tokens`; the service test registers `nim`
+  from config and proves a missing key degrades to `unavailable` without
+  crashing startup.
+- `tests/unit/interface/test_cli_console.py` proves model text the console
+  cannot encode is replaced instead of crashing the report.

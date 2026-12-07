@@ -127,8 +127,9 @@ ai:
 
 Semantics:
 
-- `providers.<name>.type` is an enum: `local` (Ollama adapter) or `opencode`
-  (remote). Unknown or disabled types are not registered.
+- `providers.<name>.type` is an enum: `local` (Ollama adapter), `opencode`
+  (remote), or `nim` (NVIDIA NIM, OpenAI-compatible). Unknown or disabled
+  types are not registered.
 - `base_url` must be a valid http(s) URL (validated with port range).
 - `num_gpu` is passed to Ollama as `options.num_gpu`: `-1` leaves the Ollama
   default unchanged, `0` forces CPU-only (useful for models that fail local
@@ -148,6 +149,44 @@ Semantics:
 - `default_provider` is a fallback, not a pin: explicit request metadata
   (`metadata.provider`) wins, and an explicitly selected provider that is
   unhealthy is a routing error — never a silent switch to another provider.
+
+### NVIDIA NIM (`ai.providers.nim`)
+
+```yaml
+ai:
+  providers:
+    nim:
+      type: "nim"
+      enabled: false                         # explicit opt-in
+      base_url: "https://integrate.api.nvidia.com/v1"
+      api_key_env: "NVIDIA_NIM_API_KEY"      # key lives in the environment
+      model: "nvidia/nemotron-3.5-lightning-30b-a3b"
+      timeout_seconds: 120
+      max_tokens: 1024
+```
+
+Semantics:
+
+- NIM is a **remote** provider: enabling it sends prompts to NVIDIA's hosted
+  endpoint. That is an operator decision, disabled by default in the example
+  config and in `configuration/defaults.py`.
+- The key is read from the named environment variable at request time. It is
+  never written to config, events, logs, or error messages, and a missing key
+  leaves the provider `unavailable` with a detail naming the variable — the
+  runtime and other providers keep working.
+- Function names on the wire are restricted to `[A-Za-z0-9_-]+`, so the
+  adapter translates Great Sage tool ids (`filesystem.read`) to wire names
+  (`filesystem_read`) and back. Only advertised names resolve to real tool
+  ids; an unknown name stays literal and is rejected by the tool service.
+- `max_tokens` is the default completion budget. Reasoning-capable models
+  (the default Nemotron does this) spend part of it on internal reasoning, so
+  a value that is too small returns empty content with `finish_reason=length`.
+  1024 is the tested floor for the default model.
+- Health probes `GET /models`; 401/403 marks the provider `unavailable`, an
+  empty catalog is `degraded`, and a network failure never raises.
+- Streaming is not advertised (`STREAMING` is absent from its capabilities);
+  a streaming request is an explicit capability error, never a silent
+  fallback.
 
 CLI: `greatsage ai health|providers|benchmark [--config PATH] [--json]`.
 `ai health` exits `1` when any provider is unhealthy (or both are

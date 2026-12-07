@@ -93,10 +93,22 @@ class OpenCodeProviderConfig:
 
 
 @dataclass(frozen=True)
+class NimProviderConfig:
+    type: str
+    enabled: bool
+    base_url: str
+    api_key_env: str
+    model: str
+    timeout_seconds: float
+    max_tokens: int = 1024
+
+
+@dataclass(frozen=True)
 class AIConfig:
     default_provider: str
     local: LocalProviderConfig
     opencode: OpenCodeProviderConfig
+    nim: NimProviderConfig
 
     @property
     def provider_names(self) -> tuple[str, ...]:

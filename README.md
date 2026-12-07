@@ -39,7 +39,11 @@ human control surface around it:
   `mcp.allowed_tools` (read-only by default) through the normal
   `ToolService` policy/approval/audit pipeline; normal `greatsage chat`
   remains tool-free.
-- Full suite: **1,373 tests collected** (1,372 passed, 1 skipped); `ruff` and
+- Optional NVIDIA NIM provider (`ai.providers.nim`): OpenAI-compatible chat
+  completions with native tool calls, key from the environment, disabled by
+  default; measured at ~1–4 s per agent run with the default
+  `nvidia/nemotron-3.5-lightning-30b-a3b`.
+- Full suite: **1,406 tests collected** (1,405 passed, 1 skipped); `ruff` and
   `mypy` clean.
 
 ## Phase 4 — Tool System
