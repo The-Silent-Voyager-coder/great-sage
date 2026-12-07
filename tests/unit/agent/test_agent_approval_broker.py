@@ -82,6 +82,26 @@ def test_broker_redacts_arguments_preview() -> None:
     thread.join(timeout=5.0)
 
 
+def test_decided_request_is_not_presented_again() -> None:
+    broker = ApprovalBroker(wait_seconds=5.0)
+    outcomes: list[ApprovalOutcome] = []
+    thread = threading.Thread(
+        target=lambda: outcomes.append(
+            broker.request_approval(_request(), None, "medium risk write")
+        )
+    )
+    thread.start()
+    pending = broker.wait_for_pending(timeout=2.0)
+    assert pending is not None
+    assert broker.approve(pending.request_id) is True
+    # The decision is consumed once: no second prompt, no flip on a stray reject.
+    assert broker.pending() == ()
+    assert broker.wait_for_pending(timeout=0.05) is None
+    assert broker.reject(pending.request_id) is False
+    thread.join(timeout=5.0)
+    assert outcomes == [ApprovalOutcome.APPROVED]
+
+
 def test_stale_decision_is_not_accepted() -> None:
     broker = ApprovalBroker(wait_seconds=0.05)
     assert broker.approve("missing") is False

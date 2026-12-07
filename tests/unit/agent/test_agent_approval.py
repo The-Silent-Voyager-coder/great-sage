@@ -28,6 +28,13 @@ def test_recorded_reject_is_used() -> None:
     assert provider.request_approval(_request("r1"), None, "ask") is ApprovalOutcome.DENIED
 
 
+def test_first_decision_wins_over_a_later_one() -> None:
+    provider = AgentApprovalProvider()
+    provider.approve("r1")
+    provider.reject("r1")  # a stray second decision must not flip the approval
+    assert provider.request_approval(_request("r1"), None, "ask") is ApprovalOutcome.APPROVED
+
+
 def test_waiting_decision_from_other_thread() -> None:
     provider = AgentApprovalProvider(wait_seconds=5.0)
     decided: list[str] = []

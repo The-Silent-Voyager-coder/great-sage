@@ -118,16 +118,20 @@ class ApprovalBroker:
         with self._condition:
             if request_id not in self._pending:
                 return False
-            self._provider.approve(request_id)
-            return True
+            self._pending.pop(request_id, None)
+            self._condition.notify_all()
+        self._provider.approve(request_id)
+        return True
 
     def reject(self, request_id: str) -> bool:
         """Reject one pending request; false when it is no longer pending."""
         with self._condition:
             if request_id not in self._pending:
                 return False
-            self._provider.reject(request_id)
-            return True
+            self._pending.pop(request_id, None)
+            self._condition.notify_all()
+        self._provider.reject(request_id)
+        return True
 
     def reject_all(self) -> int:
         """Reject every outstanding request (used on CLI cancellation)."""
