@@ -43,7 +43,7 @@ human control surface around it:
   completions with native tool calls, key from the environment, disabled by
   default; measured at ~1–4 s per agent run with the default
   `nvidia/nemotron-3.5-lightning-30b-a3b`.
-- Full suite: **1,408 tests collected** (1,407 passed, 1 skipped); `ruff` and
+- Full suite: **1,413 tests collected** (1,412 passed, 1 skipped); `ruff` and
   `mypy` clean.
 
 ## Phase 4 — Tool System
