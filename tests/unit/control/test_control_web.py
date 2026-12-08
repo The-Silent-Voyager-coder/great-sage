@@ -1,0 +1,40 @@
+"""Dashboard template: subsystem health, error surfacing, and failure summaries."""
+
+from __future__ import annotations
+
+from greatsage.control.web import INDEX_HTML
+
+
+def test_dashboard_renders_subsystem_health_and_pending_badge() -> None:
+    assert 'id="subsystems"' in INDEX_HTML
+    assert 'id="approvals-count"' in INDEX_HTML
+    assert "renderSubsystems(state);" in INDEX_HTML
+    assert '"agent", "planning", "task"' in INDEX_HTML
+    assert "approvalsBadge.hidden = pending === 0" in INDEX_HTML
+
+
+def test_dashboard_errors_are_transient_and_do_not_stick() -> None:
+    assert "function showError(message)" in INDEX_HTML
+    assert "clearTimeout(errorTimer)" in INDEX_HTML
+    assert "}, 8000);" in INDEX_HTML
+    assert '$("run-error").textContent = err.message' not in INDEX_HTML
+    assert 'if (run.error) $("run-error").textContent = run.error;' not in INDEX_HTML
+    assert "renderResult(run.result, run.kind, run.error);" in INDEX_HTML
+
+
+def test_dashboard_empty_lists_explain_unavailable_subsystems() -> None:
+    assert "Agent history unavailable." in INDEX_HTML
+    assert "Planning unavailable." in INDEX_HTML
+    assert "Task subsystem unavailable." in INDEX_HTML
+
+
+def test_dashboard_lists_show_failure_summaries() -> None:
+    assert "if (run.error) {" in INDEX_HTML
+    assert "String(run.error).slice(0, 160)" in INDEX_HTML
+    assert "String(task.error).slice(0, 160)" in INDEX_HTML
+    assert '" steps | failed " + (task.failed_steps || 0)' in INDEX_HTML
+
+
+def test_dashboard_result_panel_surfaces_execution_errors() -> None:
+    assert "function renderResult(result, kind, error)" in INDEX_HTML
+    assert "if (error && error !== result.error)" in INDEX_HTML

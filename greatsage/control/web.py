@@ -104,11 +104,13 @@ INDEX_HTML = """<!doctype html>
     .component {
       display: flex;
       justify-content: space-between;
+      align-items: baseline;
       gap: 12px;
       padding: 7px 0;
       border-bottom: 1px solid var(--line);
     }
     .component:last-child { border-bottom: 0; }
+    .component-note { color: var(--muted); font-size: 12px; margin-top: 2px; }
     .approval {
       border: 1px solid var(--line);
       border-radius: 8px;
@@ -171,6 +173,7 @@ INDEX_HTML = """<!doctype html>
     </div>
     <div style="margin-left:auto; text-align:right;">
       <span id="overall" class="badge unknown">checking</span>
+      <span id="approvals-count" class="badge degraded" style="margin-left:6px" hidden></span>
       <div id="version" class="sub"></div>
     </div>
   </header>
@@ -248,6 +251,10 @@ INDEX_HTML = """<!doctype html>
         <div id="components" class="empty">Loading...</div>
       </section>
       <section class="panel">
+        <h2>Subsystems</h2>
+        <div id="subsystems" class="empty">Loading...</div>
+      </section>
+      <section class="panel">
         <h2>Safety</h2>
         <div class="muted">
           The dashboard answers only currently pending approvals, starts bounded
@@ -266,6 +273,14 @@ INDEX_HTML = """<!doctype html>
     let openPlanId = null;
     let openTaskId = null;
     let runActive = false;
+    let errorTimer = null;
+
+    function showError(message) {
+      const node = $("run-error");
+      node.textContent = message || "";
+      if (errorTimer) clearTimeout(errorTimer);
+      if (message) errorTimer = setTimeout(() => { node.textContent = ""; }, 8000);
+    }
 
     async function api(path, options = {}) {
       const headers = Object.assign(
@@ -293,18 +308,20 @@ INDEX_HTML = """<!doctype html>
     function badgeClass(status) {
       const value = String(status || "").toLowerCase();
       if (["ready", "completed", "healthy"].includes(value)) return "healthy";
-      if (["draft", "paused", "pending", "running", "degraded"].includes(value)) {
+      if (["draft", "paused", "pending", "running", "degraded", "disabled"].includes(value)) {
         return "degraded";
       }
       return "unhealthy";
     }
 
-    function renderRuns(items) {
+    function renderRuns(items, health) {
       const root = $("runs");
       root.replaceChildren();
       if (!items || items.length === 0) {
         root.className = "empty";
-        root.textContent = "No runs recorded.";
+        root.textContent = health && health.available === false
+          ? (health.detail || "Agent history unavailable.")
+          : "No runs recorded.";
         return;
       }
       root.className = "";
@@ -326,6 +343,9 @@ INDEX_HTML = """<!doctype html>
             "muted"
           )
         );
+        if (run.error) {
+          item.appendChild(text("div", String(run.error).slice(0, 160), "error"));
+        }
         item.addEventListener("click", () => showRun(run.task_id));
         root.appendChild(item);
       }
@@ -390,12 +410,14 @@ INDEX_HTML = """<!doctype html>
       );
     }
 
-    function renderPlans(items) {
+    function renderPlans(items, health) {
       const root = $("plans");
       root.replaceChildren();
       if (!items || items.length === 0) {
         root.className = "empty";
-        root.textContent = "No plans.";
+        root.textContent = health && health.available === false
+          ? (health.detail || "Planning unavailable.")
+          : "No plans.";
         return;
       }
       root.className = "";
@@ -505,7 +527,7 @@ INDEX_HTML = """<!doctype html>
         );
         await refresh();
       } catch (err) {
-        $("run-error").textContent = err.message;
+        showError(err.message);
       }
     }
 
@@ -519,16 +541,18 @@ INDEX_HTML = """<!doctype html>
         );
         await refresh();
       } catch (err) {
-        $("run-error").textContent = err.message;
+        showError(err.message);
       }
     }
 
-    function renderTasks(items) {
+    function renderTasks(items, health) {
       const root = $("tasks");
       root.replaceChildren();
       if (!items || items.length === 0) {
         root.className = "empty";
-        root.textContent = "No tasks.";
+        root.textContent = health && health.available === false
+          ? (health.detail || "Task subsystem unavailable.")
+          : "No tasks.";
         return;
       }
       root.className = "";
@@ -544,10 +568,13 @@ INDEX_HTML = """<!doctype html>
           text(
             "div",
             (task.completed_steps || 0) + "/" + (task.total_steps || 0) +
-              " steps | " + task.id,
+              " steps | failed " + (task.failed_steps || 0) + " | " + task.id,
             "muted"
           )
         );
+        if (task.error) {
+          item.appendChild(text("div", String(task.error).slice(0, 160), "error"));
+        }
         item.addEventListener("click", () => showTask(task.id));
         root.appendChild(item);
       }
@@ -635,7 +662,7 @@ INDEX_HTML = """<!doctype html>
         );
         await refresh();
       } catch (err) {
-        $("run-error").textContent = err.message;
+        showError(err.message);
       }
     }
 
@@ -647,7 +674,7 @@ INDEX_HTML = """<!doctype html>
         );
         await refresh();
       } catch (err) {
-        $("run-error").textContent = err.message;
+        showError(err.message);
       }
     }
 
@@ -690,14 +717,47 @@ INDEX_HTML = """<!doctype html>
         await api(path, {method: "POST"});
         await refresh();
       } catch (err) {
-        $("run-error").textContent = err.message;
+        showError(err.message);
       }
     }
 
-    function renderResult(result, kind) {
+    function subsystemStatus(health) {
+      if (!health || Object.keys(health).length === 0) return "unknown";
+      if (health.available === false) return "unavailable";
+      if (health.enabled === false) return "disabled";
+      return health.status || "unknown";
+    }
+
+    function renderSubsystems(state) {
+      const root = $("subsystems");
+      root.replaceChildren();
+      root.className = "";
+      for (const name of ["agent", "planning", "task"]) {
+        const health = state[name] || {};
+        const status = subsystemStatus(health);
+        const row = text("div", null, "component");
+        const label = document.createElement("div");
+        label.appendChild(text("span", name));
+        if (health.detail) {
+          label.appendChild(text("div", health.detail, "component-note"));
+        } else if (health.enabled === false) {
+          label.appendChild(text("div", "disabled by configuration", "component-note"));
+        }
+        row.appendChild(label);
+        row.appendChild(text("span", status.toUpperCase(), "badge " + badgeClass(status)));
+        root.appendChild(row);
+      }
+    }
+
+    function renderResult(result, kind, error) {
       const root = $("result");
       root.replaceChildren();
       if (!result) {
+        if (error) {
+          root.className = "";
+          root.appendChild(text("div", error, "error"));
+          return;
+        }
         root.className = "empty";
         root.textContent = "No execution yet.";
         return;
@@ -734,6 +794,9 @@ INDEX_HTML = """<!doctype html>
       }
       if (result.final_text) root.appendChild(text("pre", result.final_text, "mono"));
       if (result.error) root.appendChild(text("div", result.error, "error"));
+      if (error && error !== result.error) {
+        root.appendChild(text("div", error, "error"));
+      }
     }
 
     function render(state) {
@@ -761,6 +824,10 @@ INDEX_HTML = """<!doctype html>
       runActive = !!run.active;
       $("run").disabled = runActive;
       $("cancel").disabled = !runActive;
+      const pending = (run.approvals || []).length;
+      const approvalsBadge = $("approvals-count");
+      approvalsBadge.hidden = pending === 0;
+      approvalsBadge.textContent = pending + (pending === 1 ? " approval" : " approvals");
       const current = (state.agent && state.agent.current) || {};
       if (run.active && run.kind === "task") {
         $("run-state").textContent = "running task | plan " +
@@ -776,12 +843,12 @@ INDEX_HTML = """<!doctype html>
       } else {
         $("run-state").textContent = "idle";
       }
-      renderRuns(state.runs || []);
-      renderPlans(state.plans || []);
-      renderTasks(state.tasks || []);
+      renderRuns(state.runs || [], state.agent || {});
+      renderPlans(state.plans || [], state.planning || {});
+      renderTasks(state.tasks || [], state.task || {});
+      renderSubsystems(state);
       renderApprovals(run.approvals || []);
-      renderResult(run.result, run.kind);
-      if (run.error) $("run-error").textContent = run.error;
+      renderResult(run.result, run.kind, run.error);
       if (openRunId) showRun(openRunId);
       if (openPlanId) showPlan(openPlanId);
       if (openTaskId) showTask(openTaskId);
@@ -793,7 +860,7 @@ INDEX_HTML = """<!doctype html>
       try {
         render(await api("/api/state"));
       } catch (err) {
-        $("run-error").textContent = err.message;
+        showError(err.message);
       } finally {
         refreshing = false;
       }
@@ -801,10 +868,10 @@ INDEX_HTML = """<!doctype html>
 
     $("run-form").addEventListener("submit", async (event) => {
       event.preventDefault();
-      $("run-error").textContent = "";
+      showError("");
       const prompt = $("prompt").value.trim();
       if (!prompt) {
-        $("run-error").textContent = "Prompt must not be empty.";
+        showError("Prompt must not be empty.");
         return;
       }
       const payload = {prompt};
@@ -824,7 +891,7 @@ INDEX_HTML = """<!doctype html>
         await api("/api/agent", {method: "POST", body: JSON.stringify(payload)});
         await refresh();
       } catch (err) {
-        $("run-error").textContent = err.message;
+        showError(err.message);
         $("run").disabled = false;
       }
     });
@@ -834,7 +901,7 @@ INDEX_HTML = """<!doctype html>
         await api("/api/run/cancel", {method: "POST", body: "{}"});
         await refresh();
       } catch (err) {
-        $("run-error").textContent = err.message;
+        showError(err.message);
       }
     });
 
