@@ -36,12 +36,45 @@ def test_process_info_current_pid_running(tmp_path: Path) -> None:
     assert result.success
     assert result.output["running"] is True
     assert result.output["pid"] == os.getpid()
+    assert result.output["name"]
+    assert result.output["status"]
+    assert result.output["cpu_time"]
+    assert "session_name" in result.output
+    assert "session_number" in result.output
 
 
 def test_process_info_unknown_pid_not_running(tmp_path: Path) -> None:
     result = ProcessInfoTool().execute({"pid": 999999999}, make_context(tmp_path))
     assert result.success
     assert result.output["running"] is False
+    assert result.output["status"] is None
+    assert result.output["cpu_time"] is None
+
+
+def test_verbose_parser_hides_user_and_window_title() -> None:
+    from greatsage.tools.process_tools import _parse_tasklist_verbose_item
+
+    row = [
+        "proc.exe",
+        "123",
+        "Console",
+        "1",
+        "10,000 K",
+        "Running",
+        "DOMAIN\\user",
+        "0:01:02",
+        "Secret Window Title",
+    ]
+    item = _parse_tasklist_verbose_item(row)
+    assert item is not None
+    assert item["pid"] == 123
+    assert item["memory_bytes"] == 10_000 * 1024
+    assert item["status"] == "Running"
+    assert item["cpu_time"] == "0:01:02"
+    assert item["session_name"] == "Console"
+    assert item["session_number"] == 1
+    assert "user" not in " ".join(item.keys())
+    assert "window" not in " ".join(item.keys())
 
 
 def test_process_info_negative_pid_rejected(tmp_path: Path) -> None:
