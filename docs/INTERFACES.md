@@ -811,6 +811,13 @@ greatsage serve stop [--config PATH]
   can run. `critical` tools remain denied in every mode.
 - Prompt/body limits are enforced locally; `max_steps` is bounded to 25.
 
+The dashboard renders component and subsystem health (agent/planning/task
+status with the service's own detail text), shows the latest execution error
+in both the run list and the Last execution panel, and clears transient
+action errors after 8 seconds instead of leaving them pinned. Empty
+runs/plans/tasks lists explain an unavailable subsystem rather than claiming
+there is simply no data.
+
 The read-only `interface` HUD remains unchanged; `control/` is the separate,
 interactive module.
 
