@@ -69,8 +69,53 @@ def test_stat_existing_and_missing(tmp_path: Path) -> None:
     assert result.output["exists"] is True
     assert result.output["is_file"] is True
     assert result.output["size_bytes"] == 5
+    assert result.output["is_symlink"] is False
+    assert result.output["link_target"] is None
     result = stat.execute({"path": str(tmp_path / "missing")}, make_context(tmp_path))
     assert result.output["exists"] is False
+
+
+def _make_symlink_or_skip(link: Path, target: Path) -> None:
+    try:
+        link.symlink_to(target)
+    except OSError as exc:  # pragma: no cover - depends on Windows privileges
+        pytest.skip(f"symlink creation unavailable: {exc}")
+
+
+def test_link_target_display_strips_windows_prefixes() -> None:
+    from greatsage.tools.filesystem_tools import _display_link_target
+
+    assert _display_link_target("\\\\?\\C:\\work\\file.txt") == "C:\\work\\file.txt"
+    assert (
+        _display_link_target("\\\\?\\UNC\\server\\share\\file.txt")
+        == "\\\\server\\share\\file.txt"
+    )
+    assert _display_link_target("\\??\\C:\\work\\file.txt") == "C:\\work\\file.txt"
+    assert _display_link_target("/home/user/file.txt") == "/home/user/file.txt"
+
+
+def test_stat_reports_symlink_target(tmp_path: Path) -> None:
+    target = tmp_path / "real.txt"
+    target.write_text("hello")
+    link = tmp_path / "link.txt"
+    _make_symlink_or_skip(link, target)
+    result = FilesystemStatTool().execute({"path": str(link)}, make_context(tmp_path))
+    assert result.output["exists"] is True
+    assert result.output["is_symlink"] is True
+    assert result.output["link_target"]
+    assert Path(result.output["link_target"]) == target
+    assert result.output["target_exists"] is True
+    assert result.output["size_bytes"] == 5
+
+
+def test_stat_reports_broken_symlink(tmp_path: Path) -> None:
+    link = tmp_path / "broken.txt"
+    _make_symlink_or_skip(link, tmp_path / "missing.txt")
+    result = FilesystemStatTool().execute({"path": str(link)}, make_context(tmp_path))
+    assert result.output["exists"] is False
+    assert result.output["is_symlink"] is True
+    assert result.output["link_target"]
+    assert result.output["target_exists"] is False
 
 
 def test_read_text_file(tmp_path: Path) -> None:
@@ -313,6 +358,43 @@ def test_search_single_file_and_missing_path(tmp_path: Path) -> None:
     assert len(result.output["matches"]) == 1
     with pytest.raises(ToolExecutionError, match="does not exist"):
         tool.execute({"path": str(tmp_path / "missing"), "query": "x"}, make_context(tmp_path))
+
+
+def test_search_path_glob_filters_files(tmp_path: Path) -> None:
+    (tmp_path / "code.py").write_text("needle\n", encoding="utf-8")
+    (tmp_path / "notes.txt").write_text("needle\n", encoding="utf-8")
+    result = FilesystemSearchTool().execute(
+        {"path": str(tmp_path), "query": "needle", "path_glob": "*.py"},
+        make_context(tmp_path),
+    )
+    assert result.output["path_glob"] == "*.py"
+    assert [Path(m["path"]).name for m in result.output["matches"]] == ["code.py"]
+    assert result.output["files_scanned"] == 1
+
+
+def test_search_path_glob_on_single_file_mismatch(tmp_path: Path) -> None:
+    target = tmp_path / "notes.txt"
+    target.write_text("needle\n", encoding="utf-8")
+    result = FilesystemSearchTool().execute(
+        {"path": str(target), "query": "needle", "path_glob": "*.py"},
+        make_context(tmp_path),
+    )
+    assert result.output["matches"] == []
+    assert result.output["files_scanned"] == 0
+
+
+def test_search_path_glob_validation(tmp_path: Path) -> None:
+    (tmp_path / "a.txt").write_text("needle", encoding="utf-8")
+    with pytest.raises(ToolExecutionError, match="path_glob"):
+        FilesystemSearchTool().execute(
+            {"path": str(tmp_path), "query": "needle", "path_glob": ""},
+            make_context(tmp_path),
+        )
+    with pytest.raises(ToolExecutionError, match="path_glob"):
+        FilesystemSearchTool().execute(
+            {"path": str(tmp_path), "query": "needle", "path_glob": "x" * 201},
+            make_context(tmp_path),
+        )
 
 
 def test_search_risk_is_low() -> None:

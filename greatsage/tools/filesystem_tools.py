@@ -8,6 +8,7 @@ reaching these tools.
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import re
 import time
@@ -52,12 +53,50 @@ def _iso(mtime: float | None) -> str | None:
     return datetime.fromtimestamp(mtime, tz=UTC).isoformat()
 
 
+_EXTENDED_PREFIX = "\\\\?\\"
+_EXTENDED_UNC_PREFIX = "\\\\?\\UNC\\"
+_NT_PREFIX = "\\??\\"
+
+
+def _display_link_target(raw: str) -> str:
+    """Strip Windows extended-length / NT prefixes from a readlink target.
+
+    Link targets created through the Win32 API are commonly stored as
+    ``\\\\?\\C:\\path`` (or ``\\??\\C:\\path``); reporting that raw form is
+    both unreadable and unequal to the path the user supplied.
+    """
+    if raw.startswith(_EXTENDED_UNC_PREFIX):
+        return "\\\\" + raw[len(_EXTENDED_UNC_PREFIX) :]
+    if raw.startswith(_EXTENDED_PREFIX):
+        return raw[len(_EXTENDED_PREFIX) :]
+    if raw.startswith(_NT_PREFIX):
+        return raw[len(_NT_PREFIX) :]
+    return raw
+
+
 def _resolve(arguments: dict[str, Any], context: ToolContext) -> Path:
     raw = str(arguments["path"])
     candidate = Path(raw).expanduser()
     if not candidate.is_absolute():
         candidate = context.working_directory / candidate
     return candidate.resolve()
+
+
+def _resolve_entry(arguments: dict[str, Any], context: ToolContext) -> Path:
+    """Resolve the parent while keeping the final entry itself unresolved.
+
+    ``Path.resolve()`` follows a symlink, which would make it impossible to
+    report that the argument *is* a link. The security policy already resolves
+    the raw argument before evaluating roots, so the target has been checked;
+    this only preserves the link for reporting.
+    """
+    raw = str(arguments["path"])
+    candidate = Path(raw).expanduser()
+    if not candidate.is_absolute():
+        candidate = context.working_directory / candidate
+    if candidate.name in ("", ".", ".."):
+        return candidate.resolve()
+    return candidate.parent.resolve() / candidate.name
 
 
 def _entry(path: Path, is_dir: bool) -> dict[str, Any]:
@@ -138,8 +177,11 @@ class FilesystemListTool(BaseTool):
 class FilesystemStatTool(BaseTool):
     id = "filesystem.stat"
     name = "File metadata"
-    description = "Report existence and metadata for a file or directory."
-    version = "1.0.0"
+    description = (
+        "Report existence and metadata for a file or directory, including "
+        "symlink target information."
+    )
+    version = "1.1.0"
     risk_level = ToolRisk.SAFE
     capabilities = ("read_metadata",)
     PATH_ARGUMENTS = ("path",)
@@ -155,6 +197,9 @@ class FilesystemStatTool(BaseTool):
         "properties": {
             "path": {"type": "string"},
             "exists": {"type": "boolean"},
+            "is_symlink": {"type": "boolean"},
+            "link_target": {"type": "string"},
+            "target_exists": {"type": "boolean"},
         },
         "required": ["path", "exists"],
     }
@@ -162,7 +207,20 @@ class FilesystemStatTool(BaseTool):
     def execute(
         self, arguments: dict[str, Any], context: ToolContext
     ) -> ToolResult:
-        path = _resolve(arguments, context)
+        path = _resolve_entry(arguments, context)
+        is_symlink = path.is_symlink()
+        link_target: str | None = None
+        target_exists: bool | None = None
+        if is_symlink:
+            try:
+                link_target = _display_link_target(os.readlink(path))
+            except OSError:
+                link_target = None
+            if link_target is not None:
+                target = Path(link_target)
+                if not target.is_absolute():
+                    target = path.parent / target
+                target_exists = target.exists()
         if not path.exists():
             return ToolResult(
                 request_id="",
@@ -173,6 +231,9 @@ class FilesystemStatTool(BaseTool):
                     "exists": False,
                     "is_dir": False,
                     "is_file": False,
+                    "is_symlink": is_symlink,
+                    "link_target": link_target,
+                    "target_exists": target_exists,
                     "size_bytes": None,
                     "modified_at": None,
                 },
@@ -187,7 +248,9 @@ class FilesystemStatTool(BaseTool):
                 "exists": True,
                 "is_dir": path.is_dir(),
                 "is_file": path.is_file(),
-                "is_symlink": path.is_symlink(),
+                "is_symlink": is_symlink,
+                "link_target": link_target,
+                "target_exists": target_exists,
                 "size_bytes": stat.st_size if path.is_file() else None,
                 "modified_at": _iso(stat.st_mtime),
                 "created_at": _iso(getattr(stat, "st_ctime", None)),
@@ -344,9 +407,10 @@ class FilesystemSearchTool(BaseTool):
     name = "Search file contents"
     description = (
         "Search text files under a path for a literal or regex query "
-        "(bounded; skips hidden, binary, and protected files)."
+        "(bounded; optional file-name glob; skips hidden, binary, and "
+        "protected files)."
     )
-    version = "1.0.0"
+    version = "1.1.0"
     risk_level = ToolRisk.LOW
     capabilities = ("read", "search")
     PATH_ARGUMENTS = ("path",)
@@ -359,6 +423,10 @@ class FilesystemSearchTool(BaseTool):
             "case_sensitive": {"type": "boolean"},
             "max_results": {"type": "integer"},
             "max_files": {"type": "integer"},
+            "path_glob": {
+                "type": "string",
+                "description": "optional file-name glob filter, e.g. '*.py'",
+            },
         },
         "required": ["path", "query"],
     }
@@ -367,6 +435,7 @@ class FilesystemSearchTool(BaseTool):
         "properties": {
             "path": {"type": "string"},
             "query": {"type": "string"},
+            "path_glob": {"type": "string"},
             "matches": {"type": "array"},
             "files_scanned": {"type": "integer"},
             "truncated": {"type": "boolean"},
@@ -410,6 +479,17 @@ class FilesystemSearchTool(BaseTool):
             raise ToolExecutionError(
                 f"max_files must be an integer in 1..{MAX_SEARCH_FILES}"
             )
+        raw_glob = arguments.get("path_glob")
+        path_glob: str | None = None
+        if raw_glob is not None:
+            if not isinstance(raw_glob, str) or not raw_glob.strip():
+                raise ToolExecutionError("path_glob must be a non-empty string")
+            path_glob = raw_glob.strip()
+            if len(path_glob) > 200:
+                raise ToolExecutionError("path_glob is capped at 200 characters")
+
+        def matches_glob(name: str) -> bool:
+            return path_glob is None or fnmatch.fnmatch(name, path_glob)
 
         pattern: re.Pattern[str] | None = None
         if mode == "regex":
@@ -425,7 +505,8 @@ class FilesystemSearchTool(BaseTool):
         candidates: list[Path] = []
         truncated = False
         if path.is_file():
-            candidates.append(path)
+            if matches_glob(path.name):
+                candidates.append(path)
         else:
             for current, dirs, files in os.walk(path, followlinks=False):
                 dirs[:] = sorted(
@@ -434,7 +515,7 @@ class FilesystemSearchTool(BaseTool):
                     if not name.startswith(".") and name not in _SEARCH_SKIP_DIRS
                 )
                 for name in sorted(files):
-                    if name.startswith("."):
+                    if name.startswith(".") or not matches_glob(name):
                         continue
                     candidates.append(Path(current) / name)
                     if len(candidates) >= max_files:
@@ -495,6 +576,7 @@ class FilesystemSearchTool(BaseTool):
             output={
                 "path": str(root),
                 "query": query,
+                "path_glob": path_glob,
                 "matches": matches,
                 "files_scanned": files_scanned,
                 "truncated": truncated,
@@ -503,6 +585,7 @@ class FilesystemSearchTool(BaseTool):
                 "truncated": truncated,
                 "files_scanned": files_scanned,
                 "bytes_scanned": bytes_scanned,
+                "path_glob": path_glob,
             },
         )
 

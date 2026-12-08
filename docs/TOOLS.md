@@ -155,13 +155,13 @@ the request is denied — a fail-closed default.
 | Tool | Risk | Purpose |
 |---|---|---|
 | `filesystem.list` | safe | list directory entries (optionally recursive, bounded) |
-| `filesystem.stat` | safe | file/directory metadata |
+| `filesystem.stat` | safe | file/directory metadata, including symlink target and target existence |
 | `filesystem.read` | low | read a text file, bounded by output limit; optional 1-based `start_line`/`end_line` range |
-| `filesystem.search` | low | bounded literal/regex content search; skips hidden, binary, and protected files |
+| `filesystem.search` | low | bounded literal/regex content search; optional file-name `path_glob`; skips hidden, binary, and protected files |
 | `filesystem.mkdir` | low | create a directory tree (idempotent, never removes) |
 | `filesystem.write` | medium | atomic write (or non-atomic with `atomic=false`), content capped, parent required |
 | `process.list` | safe | running processes via `tasklist` |
-| `process.info` | safe | single-process state by pid (read-only) |
+| `process.info` | safe | single-process state by pid: name, memory, session, status, CPU time (read-only) |
 | `system.info` | safe | OS/CPU/RAM/storage/GPU/Great Sage version (read-only) |
 | `shell.execute` | high* | run a command with explicit argv; `*` final risk after classifier |
 
@@ -185,7 +185,20 @@ protected files, hidden names, binary data, and common vendor/cache
 directories. It caps results (default 50, max 200), files (default 500, max
 2000), per-file bytes (256 KiB), total bytes (8 MiB), and wall time (10 s),
 and reports `truncated` plus scanned counts. Matched lines are secret-redacted
-and capped at 300 characters.
+and capped at 300 characters. An optional `path_glob` (for example `*.py`)
+filters candidates by file name before any content is read; a single-file
+root that does not match the glob yields no matches.
+
+`filesystem.stat` keeps the final path component unresolved so a symlink is
+reported as such: `is_symlink`, `link_target`, and `target_exists` are
+returned, and a broken link still reports `is_symlink: true` with
+`exists: false`. The security policy still resolves the raw argument before
+root checks, so a link whose target escapes the allowed roots is denied.
+
+`process.info` reads one process with `tasklist /V` and reports `status`,
+`cpu_time`, `session_name`, and `session_number` in addition to name and
+memory. The user name and window title from `tasklist` are deliberately not
+exposed — both can carry personal data or secrets.
 
 `filesystem.read` accepts optional 1-based `start_line` and inclusive
 `end_line` arguments. Ranged reads stream lines, cap a single line at 1 MiB,
