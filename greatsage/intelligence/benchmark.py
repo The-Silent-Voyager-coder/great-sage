@@ -13,6 +13,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -103,32 +104,70 @@ def collect_memory() -> dict[str, Any]:
     return info
 
 
+@dataclass(frozen=True)
+class _ProbeResult:
+    returncode: int | None
+    stdout: str
+    timed_out: bool = False
+    error: str | None = None
+
+
+def _run_probe(argv: list[str], timeout: float) -> _ProbeResult:
+    """Run a read-only probe with a hard wall-clock bound.
+
+    Output goes to a temporary file instead of a pipe. On Windows a child (or
+    an auto-started grandchild, as ``ollama list`` does) can inherit a pipe
+    handle and keep ``communicate()`` blocked long after the timeout killed the
+    direct child. A file has no reader to wait for, so the timeout is the real
+    bound.
+    """
+    with tempfile.TemporaryFile() as sink:
+        try:
+            proc = subprocess.Popen(  # noqa: S603
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=sink,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+            )
+        except OSError as exc:
+            return _ProbeResult(None, "", error=f"could not run {argv[0]}: {exc}")
+        try:
+            code = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                proc.kill()
+                proc.wait(timeout=5.0)
+            except (OSError, subprocess.TimeoutExpired):  # pragma: no cover - defensive
+                pass
+            return _ProbeResult(None, "", timed_out=True)
+        sink.seek(0)
+        text = sink.read().decode("utf-8", errors="replace")
+        return _ProbeResult(code, text)
+
+
 def _read_ollama_models() -> dict[str, Any]:
     """List locally available Ollama models via `ollama list` if the CLI exists.
 
     Never pulls or downloads anything; absence of the CLI is reported as
-    UNAVAILABLE rather than an error.
+    UNAVAILABLE rather than an error. The probe is hard-bounded so an app that
+    auto-starts behind the CLI cannot hang the benchmark.
     """
     exe = shutil.which("ollama")
     if exe is None:
         return {"available": False, "detail": "ollama CLI not found"}
-    try:
-        result = subprocess.run(  # noqa: S603
-            [exe, "list"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return {"available": False, "detail": f"could not run ollama list: {exc}"}
-    if result.returncode != 0:
+    probe = _run_probe([exe, "list"], 10.0)
+    if probe.timed_out:
+        return {"available": False, "detail": "ollama list timed out (bounded probe)"}
+    if probe.error is not None:
+        return {"available": False, "detail": probe.error}
+    if probe.returncode != 0:
         return {
             "available": False,
             "detail": "ollama daemon not reachable",
-            "exit_code": result.returncode,
+            "exit_code": probe.returncode,
         }
-    lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    lines = [line.strip() for line in probe.stdout.splitlines() if line.strip()]
     headers = lines[0] if lines else ""
     models: list[str] = []
     for line in lines[1:]:
@@ -147,21 +186,20 @@ def collect_gpu() -> list[dict[str, Any]]:
     exe = shutil.which("nvidia-smi")
     if exe is None:
         return []
-    try:
-        result = subprocess.run(  # noqa: S603
-            [exe, "--query-gpu=name,memory.total,memory.used,driver_version",
-             "--format=csv,noheader,nounits"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
+    probe = _run_probe(
+        [
+            exe,
+            "--query-gpu=name,memory.total,memory.used,driver_version",
+            "--format=csv,noheader,nounits",
+        ],
+        10.0,
+    )
+    if probe.timed_out or probe.error is not None or probe.returncode != 0:
         return []
-    if result.returncode != 0 or not result.stdout.strip():
+    if not probe.stdout.strip():
         return []
     gpus: list[dict[str, Any]] = []
-    for line in result.stdout.splitlines():
+    for line in probe.stdout.splitlines():
         parts = [part.strip() for part in line.split(",")]
         if len(parts) >= 3:
             try:
