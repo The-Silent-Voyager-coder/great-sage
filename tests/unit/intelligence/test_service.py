@@ -123,6 +123,30 @@ def test_nim_provider_registers_from_config(tmp_path: Path, monkeypatch) -> None
         service.shutdown()
 
 
+def test_configured_fallback_routes_when_default_unavailable(
+    tmp_path: Path,
+) -> None:
+    config_path = tmp_path / "fallback.yaml"
+    config_path.write_text(
+        _config_yaml(tmp_path).replace(
+            '  default_provider: "local"\n',
+            '  default_provider: "local"\n  fallback_provider: "nim"\n',
+        ),
+        encoding="utf-8",
+    )
+    service = IntelligenceService()
+    # Register a deterministic stand-in under the configured fallback id; the
+    # real NIM adapter stays disabled in this config.
+    service.register_mock(provider_id="nim")
+    service.start(load_config(config_path).config)
+    try:
+        response = service.generate(AIRequest(messages=[Message.user("hi")]))
+        assert response.provider == "nim"
+        assert response.content == "mock:hi"
+    finally:
+        service.shutdown()
+
+
 def test_unavailable_provider_emits_event(tmp_path: Path) -> None:
     """An unreachable configured provider publishes AIProviderUnavailable at
     startup without crashing the service."""

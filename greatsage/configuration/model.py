@@ -106,6 +106,7 @@ class NimProviderConfig:
 @dataclass(frozen=True)
 class AIConfig:
     default_provider: str
+    fallback_provider: str
     local: LocalProviderConfig
     opencode: OpenCodeProviderConfig
     nim: NimProviderConfig

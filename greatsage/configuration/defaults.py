@@ -30,6 +30,7 @@ DEFAULTS: dict[str, object] = {
     },
     "ai": {
         "default_provider": "local",
+        "fallback_provider": "",
         "providers": {
             "local": {
                 "type": "local",
