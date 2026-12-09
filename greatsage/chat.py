@@ -1,6 +1,6 @@
 """Conversational chat loop — voice, text, or always-on mode.
 
-Voice mode:        record from mic -> transcribe (Vosk) -> generate (LLM) ->
+Voice mode:        record from mic -> transcribe (Whisper) -> generate (LLM) ->
                    speak (Piper) -> play audio -> repeat.
 Always-on mode:    wake-gated conversation loop with barge-in
                    (`greatsage/voice/always_on.py`): idle in wake mode,
@@ -45,7 +45,7 @@ SYSTEM_PROMPT = (
     "running locally on their machine — no cloud, no corporation, just you and them."
 )
 
-# Audio recording parameters (matches Vosk expectations)
+# Audio recording parameters (matches 16 kHz STT expectations)
 SAMPLE_RATE = 16000
 CHANNELS = 1
 SAMPLE_WIDTH = 2  # 16-bit
@@ -189,7 +189,7 @@ def record_from_mic(device: int | None = None) -> bytes | None:
 
     Uses a single persistent InputStream at the device's native rate
     (open/close churn returns zeros on some drivers), then resamples
-    to 16kHz mono for Vosk.
+    to 16kHz mono for Whisper.
     """
     import sounddevice as sd
 
@@ -314,7 +314,7 @@ def play_audio(audio: bytes) -> None:
 
 
 def _amplify_wav(wav: bytes) -> bytes:
-    """Amplify quiet WAV audio so Vosk can actually understand it.
+    """Amplify quiet WAV audio so Whisper can actually understand it.
 
     Finds the peak sample and scales up to target peak (~8000).
     Clipping is avoided; silence is left alone.
@@ -432,7 +432,7 @@ class ChatSession:
         if wav_bytes is None:
             return True
 
-        # Amplify weak audio before sending to Vosk
+        # Amplify weak audio before sending to Whisper
         wav_bytes = _amplify_wav(wav_bytes)
 
         try:

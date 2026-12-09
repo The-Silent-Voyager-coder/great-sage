@@ -1,8 +1,8 @@
-"""Real voice backend tests (Vosk STT, Piper TTS, fuzzy wake-word).
+"""Real voice backend tests (Piper TTS, fuzzy wake-word, WAV parsing).
 
-Vosk/Piper tests need the optional packages + local model files
+Piper tests need the optional package + local voice files
 (`C:/GREATSAGE/models/...`); they skip cleanly without them (CI-safe).
-The fuzzy matcher is stdlib and always runs.
+The fuzzy matcher and WAV parser are stdlib and always run.
 """
 
 from __future__ import annotations
@@ -13,27 +13,17 @@ from pathlib import Path
 import pytest
 
 from greatsage.exceptions import VoiceValidationError
-from greatsage.voice.backends import piper_voice_paths, vosk_model_dir
-from greatsage.voice.stt import VoskSTTBackend, parse_wav_pcm
+from greatsage.voice.backends import piper_voice_paths
+from greatsage.voice.stt import parse_wav_pcm
 from greatsage.voice.tts import PiperTTSBackend
 from greatsage.voice.wakeword import FuzzyWakeDetector
 
 MODELS_DIR = Path("C:/GREATSAGE/models")
 
 
-def _vosk_backend() -> VoskSTTBackend:
-    return VoskSTTBackend(vosk_model_dir(MODELS_DIR, "small"))
-
-
 def _piper_backend() -> PiperTTSBackend:
     onnx, config = piper_voice_paths(MODELS_DIR, "en_GB-alan-medium")
     return PiperTTSBackend(onnx, config)
-
-
-def _needs_vosk() -> pytest.MarkDecorator:
-    return pytest.mark.skipif(
-        not _vosk_backend().is_available(), reason="vosk package/model missing"
-    )
 
 
 def _needs_piper() -> pytest.MarkDecorator:
@@ -74,32 +64,6 @@ def test_fuzzy_exact_and_alias() -> None:
     assert detector.check("what time is it").detected is False
     with pytest.raises(VoiceValidationError):
         detector.check("   ")
-
-
-@_needs_vosk()
-def test_vosk_silence_yields_no_speech() -> None:
-    backend = _vosk_backend()
-    with pytest.raises(VoiceValidationError, match="no speech"):
-        backend.transcribe_audio(_silent_wav_16k_mono())
-
-
-@_needs_vosk()
-def test_vosk_rejects_wrong_format() -> None:
-    backend = _vosk_backend()
-    with pytest.raises(VoiceValidationError, match="16 kHz mono"):
-        backend.transcribe_audio(_make_8k_wav())
-    with pytest.raises(VoiceValidationError, match="not text"):
-        backend.transcribe_text("hello")
-
-
-def _make_8k_wav() -> bytes:
-    pcm = b"\x00\x00" * 8000
-    header = struct.pack(
-        "<4sI4s4sIHHIIHH4sI",
-        b"RIFF", 36 + len(pcm), b"WAVE", b"fmt ", 16, 1, 1,
-        8000, 16000, 2, 16, b"data", len(pcm),
-    )
-    return header + pcm
 
 
 @_needs_piper()
@@ -155,7 +119,7 @@ def test_factories_build_known_engines() -> None:
         f"""
 voice:
   wake_word: {{enabled: false, model: "fuzzy"}}
-  stt: {{engine: "vosk", model: "small", language: "en"}}
+  stt: {{engine: "faster-whisper", model: "base.en", language: "en"}}
   tts: {{engine: "piper", voice: "en_GB-alan-medium"}}
 core:
   data_dir: "{d}/data"
@@ -164,6 +128,6 @@ core:
     )
     config = load_config(path).config
     limits = default_limits()
-    assert build_stt_manager(config, limits).backend_name == "vosk"
+    assert build_stt_manager(config, limits).backend_name == "faster-whisper"
     assert build_tts_manager(config, limits).backend_name == "piper"
     assert build_wake_detector(config, limits).name == "fuzzy"

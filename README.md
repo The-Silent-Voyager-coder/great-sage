@@ -80,8 +80,8 @@ foundation; Phase 4 adds the permissioned tool system on top of all three:
   to `unavailable` while the rest of the runtime keeps working
 - **CLI**: `greatsage tools list|info|health|execute [--json] [--approve]`
 - **Minimal dependencies**: Phase 4 core is stdlib-only + PyYAML; roadmap
-  voice/chat adds justified local-only deps (vosk, piper-tts, sounddevice,
-  numpy — see `docs/DEPENDENCY_POLICY.md` §5)
+  voice/chat adds justified local-only deps (faster-whisper, piper-tts,
+  sounddevice, numpy — see `docs/DEPENDENCY_POLICY.md` §5)
 
 ## Phase 5A — Agent Loop
 
@@ -114,7 +114,7 @@ Phase 5A adds the bounded, auditable AI↔tool loop on top of all four layers:
 
 **Shipped since**: autonomy task-graph + verification gate (Phase 7),
 security hardening — secret redaction + policy tightening (Phase 9) —
-voice pipeline with real local engines (Vosk/Piper, mock fallback), no model downloads (Phase 6), vision
+voice pipeline with real local engines (Whisper/Piper, mock fallback), no model downloads (Phase 6), vision
 with real Windows GDI capture and local VLM grounding (stub fallbacks) (Phase 8), read-only HUD status/dashboard
 (Phase 10), and OpenCode delegation (Phase 5B). Semantic-memory ingestion
 remains future work.

@@ -20,10 +20,12 @@ classifiers = [
 # Every future addition requires written justification (§5 table).
 dependencies = [
     "PyYAML>=6.0",
-    # Roadmap Phase A (real local voice): Vosk offline STT + Piper neural TTS.
+    # Roadmap Phase A (real local voice): Whisper offline STT + Piper neural TTS.
     # Both run fully offline on Windows with model files under C:/GREATSAGE/models.
-    "vosk>=0.3.45",
     "piper-tts>=1.8.0",
+    # Higher-accuracy offline STT for accented English and proper nouns.
+    # Models are downloaded once into {models_dir}/whisper/ and run on CPU.
+    "faster-whisper>=1.2.1",
     # Chat voice loop: sounddevice for mic capture/playback, numpy for
     # PCM resampling/amplification (chat.py imports both directly).
     "sounddevice>=0.4.6",
@@ -71,7 +73,7 @@ check_untyped_defs = true
 # Third-party voice/ML stubs target newer Pythons than our 3.11 floor
 # (or ship none at all); our code is unaffected, so skip them.
 [[tool.mypy.overrides]]
-module = ["vosk", "piper.*", "numpy", "numpy.*", "onnxruntime.*", "google.protobuf.*", "sounddevice"]
+module = ["piper.*", "faster_whisper", "faster_whisper.*", "numpy", "numpy.*", "onnxruntime.*", "google.protobuf.*", "sounddevice"]
 ignore_errors = true
 ignore_missing_imports = true
 follow_imports = "skip"
