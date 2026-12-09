@@ -356,6 +356,11 @@ the same explicit `--approve` option when high-risk steps need re-approval.
 
 Note: the Phase 6 voice pipeline adds a `voice:` section (wake_word / stt
 / tts engine + model selections, see `config/sage.example.yaml`).
+For `voice.stt.engine: vosk`, model aliases resolve under
+`{models_dir}/vosk/`: `small`/`small-en-us` → `vosk-model-small-en-us-0.15`
+(US English) and `small-en-in`/`en-in` → `vosk-model-small-en-in-0.4`
+(Indian English). Any other value is used as a literal folder name, so
+larger models can be dropped in without code changes.
 Vision (Phase 8) defines no `vision.*` config keys — its service is
 config-independent; the capture backend and grounding select automatically
 (GDI when on Windows, VLM when the local Ollama vision model is present)

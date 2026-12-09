@@ -29,6 +29,7 @@ WAKE_ALIASES: tuple[str, ...] = (
     "grey sage",
     "grate stage",
     "great sag",
+    "great age",
     "great sage",
     "gray sage",
 )

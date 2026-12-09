@@ -2,11 +2,22 @@
 
 from __future__ import annotations
 
+import sys
+import types
+from pathlib import Path
+
 import pytest
 
 from greatsage.exceptions import VoiceValidationError
+from greatsage.voice.backends import vosk_model_dir
 from greatsage.voice.limits import VoiceLimits
-from greatsage.voice.stt import MockSTTBackend, OfflineSTTBackend, STTManager, is_wav_bytes
+from greatsage.voice.stt import (
+    MockSTTBackend,
+    OfflineSTTBackend,
+    STTManager,
+    VoskSTTBackend,
+    is_wav_bytes,
+)
 from greatsage.voice.tts import MockTTSBackend, OfflineTTSBackend, TTSManager, encode_wav
 from greatsage.voice.wakeword import KeywordWakeDetector
 
@@ -51,6 +62,36 @@ def test_stt_audio_round_trip() -> None:
     audio, _ = encode_wav("hi")
     record = STTManager().listen_audio(audio)
     assert record.text.startswith("[mock-stt]")
+
+
+def test_vosk_model_name_aliases(tmp_path: Path) -> None:
+    root = tmp_path / "models"
+    us = root / "vosk" / "vosk-model-small-en-us-0.15"
+    assert vosk_model_dir(root, "small") == us
+    assert vosk_model_dir(root, " small-en-us ") == us
+    indian = root / "vosk" / "vosk-model-small-en-in-0.4"
+    assert vosk_model_dir(root, "small-en-in") == indian
+    assert vosk_model_dir(root, "EN-IN") == indian
+    assert vosk_model_dir(root, "custom-model") == root / "vosk" / "custom-model"
+
+
+def test_vosk_load_suppresses_kaldi_logs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    levels: list[int] = []
+
+    class FakeModel:
+        def __init__(self, path: str) -> None:
+            self.path = path
+
+    fake = types.SimpleNamespace(Model=FakeModel, SetLogLevel=levels.append)
+    monkeypatch.setitem(sys.modules, "vosk", fake)
+    model_dir = tmp_path / "model"
+    model_dir.mkdir()
+    backend = VoskSTTBackend(model_dir)
+    assert backend.is_available()
+    assert backend._load().__class__ is FakeModel
+    assert levels == [-1]
 
 
 def test_offline_backends_unavailable() -> None:
