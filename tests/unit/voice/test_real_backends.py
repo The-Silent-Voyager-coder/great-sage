@@ -70,6 +70,7 @@ def test_fuzzy_exact_and_alias() -> None:
     assert detector.check("hey great sage, lights on").confidence == 1.0
     assert detector.check("hey grate sage, lights on").confidence == 1.0  # known alias
     assert detector.check("hey grey sage, lights on").confidence == 1.0  # known alias
+    assert detector.check("hey great age, lights on").confidence == 1.0  # dropped "s"
     assert detector.check("what time is it").detected is False
     with pytest.raises(VoiceValidationError):
         detector.check("   ")

@@ -142,6 +142,7 @@ class VoskSTTBackend(STTBackend):
     def _load(self) -> Any:
         if self._model is None:
             try:
+                import vosk
                 from vosk import Model
             except ImportError as exc:
                 raise VoiceValidationError(
@@ -150,8 +151,13 @@ class VoskSTTBackend(STTBackend):
             if not self._model_dir.is_dir():
                 raise VoiceValidationError(
                     f"vosk model not found: {self._model_dir} "
-                    "(download the small-en model into {models_dir}/vosk/)"
+                    "(download a Vosk model into {models_dir}/vosk/)"
                 )
+            # Kaldi writes model-loading diagnostics straight to stderr; keep
+            # routine CLI output clean. Real failures still raise.
+            set_log_level = getattr(vosk, "SetLogLevel", None)
+            if callable(set_log_level):
+                set_log_level(-1)
             try:
                 self._model = Model(str(self._model_dir))
             except Exception as exc:

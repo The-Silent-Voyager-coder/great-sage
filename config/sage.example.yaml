@@ -222,6 +222,9 @@ voice:
     model: "keyword"
   stt:
     engine: "mock"
+    # Model aliases: "small"/"small-en-us" (US English),
+    # "small-en-in"/"en-in" (Indian English), or a literal folder name
+    # under {models_dir}/vosk/.
     model: "small"
     language: "en"
   tts:
