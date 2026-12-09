@@ -156,7 +156,7 @@ DEFAULTS: dict[str, object] = {
     },
     "voice": {
         # Deterministic mocks by default (offline, no downloads). Real local
-        # engines are opt-in: stt vosk | faster-whisper, tts piper,
+        # engines are opt-in: stt faster-whisper | mock, tts piper,
         # wake_word fuzzy. Missing packages/models report unavailable.
         "wake_word": {"enabled": False, "model": "keyword"},
         "stt": {"engine": "mock", "model": "small", "language": "en"},

@@ -57,13 +57,12 @@ swappable behind the voice/vision pipeline interfaces
 | Package | Version | Phase | Justification | Alternatives rejected | Added |
 |---|---|---|---|---|---|
 | `PyYAML` | `>=6.0` | 1 | The configuration format is YAML (`config/sage.yaml`); parsing it safely requires a maintained, tested YAML library — stdlib has none | Hand-rolled parser (security risk, maintenance burden); JSON/TOML format change (violates the Phase 0 YAML contract); `ruamel.yaml` (unnecessary round-trip API) | Phase 1 (2026) |
-| `vosk` | `>=0.3.45` | Roadmap A | Offline small-model STT for real voice input. Transcribes 16 kHz WAV fully on-device (CPU, ~1×realtime on small model); Apache-2.0; Windows wheels for 3.13; no account, no telemetry | `faster-whisper` (its `av` dependency has no Python 3.13 Windows wheels — install fails; also 3–10× heavier); cloud STT (violates local-first + zero-cost) | 2026-09 |
+| `faster-whisper` | `>=1.2.1` | Voice follow-up | Higher-accuracy offline STT for accented English and proper nouns (Whisper base.en recognized "Naman" and spoken math where fixed-vocabulary models failed). Python 3.13 Windows wheels verified for `ctranslate2` 4.9.2, `av` 19 (cp312-abi3), `tokenizers` 0.23 (cp310-abi3), and `onnxruntime`; MIT; CPU int8 inference; models are runtime assets cached under `{models_dir}/whisper/`, no account and no telemetry | Fixed-vocabulary Kaldi models (miss names and code-switching); cloud STT (violates local-first + zero-cost); `openai-whisper` (torch-class weight, GPU-hungry) | 2026-12 |
 | `piper-tts` | `>=1.8.0` | Roadmap A | Offline neural TTS (ONNX voices, ~60 MB each) for real voice output. No account, no network at synthesis time; Windows wheels for 3.13; voices are runtime assets under `C:/GREATSAGE/models/piper` (§4) | `chatterbox-tts` (torch-class weight, GPU-hungry, overkill for utterances); cloud TTS (violates local-first + zero-cost); espeak-ng (robotic, worse intelligibility) | 2026-09 |
 | `sounddevice` | `>=0.4.6` | Chat | Mic capture + speaker playback for `greatsage chat` voice loop (PortAudio bindings; Windows wheels for 3.13; stdlib has no audio I/O) | `pyaudio` (stale wheels, harder install); `playsound` (playback only, no capture) | 2026-09 |
-| `numpy` | `>=1.26` | Chat | PCM resampling (native rate → 16 kHz for Vosk) + amplification + WAV playback float conversion in `chat.py`; already a transitive dep via Piper/sounddevice, pinned direct since we import it | Pure-Python resample (10–50× slower on 15s clips); `scipy` (heavy for one interp) | 2026-09 |
+| `numpy` | `>=1.26` | Chat | PCM resampling (native rate → 16 kHz STT) + amplification + WAV playback float conversion in `chat.py`; already a transitive dep via Piper/sounddevice, pinned direct since we import it | Pure-Python resample (10–50× slower on 15s clips); `scipy` (heavy for one interp) | 2026-09 |
 
-Rejected (recorded so nobody retries blindly): `faster-whisper==1.0.3`
-(`av` wheel build fails on Python 3.13 Windows),
+Rejected (recorded so nobody retries blindly):
 `openwakeword` (unneeded: donor-proven fuzzy text matching covers wake-word
 tolerance with stdlib `difflib`).
 

@@ -1,15 +1,16 @@
-"""Speech-to-text abstraction (Phase 6 + real offline engines).
+"""Speech-to-text abstraction (real local engine: faster-whisper).
 
-Backends: `mock` (deterministic echo, always available), `vosk` (real
-offline transcription of 16 kHz mono PCM WAV via the Vosk model under
-`{models_dir}/vosk/`), `faster-whisper` (accepted name, unavailable on
-hosts without the package — explicit, never a silent fallback).
+Backends: `mock` (deterministic echo, always available) and
+`faster-whisper` (real offline transcription via CTranslate2 Whisper models
+cached under `{models_dir}/whisper/`). Unavailable backends report an explicit
+reason, never a silent fallback.
 """
 
 from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import struct
 import time
 from abc import ABC, abstractmethod
@@ -83,22 +84,121 @@ class OfflineSTTBackend(MockSTTBackend):
         return False
 
 
-class FasterWhisperSTTBackend(MockSTTBackend):
-    """Accepted engine name for hosts with faster-whisper installed.
+class FasterWhisperSTTBackend(STTBackend):
+    """Real offline transcription via faster-whisper (CTranslate2 on CPU).
 
-    The package is unavailable on this host (Python 3.13 Windows wheels are
-    missing), so this backend reports unavailable with an explicit reason
-    instead of silently falling back. Use `vosk` for real transcription.
+    Whisper handles names and accented English far better than a fixed
+    vocabulary model. Models live under ``{models_dir}/whisper/`` and load
+    cache-only by default; ``allow_download=True`` (exposed as
+    ``greatsage voice warmup``) is the one explicit path that may fetch a
+    missing model. When the package is missing the backend reports
+    unavailable with an explicit reason.
     """
 
     name = "faster-whisper"
     backend = VoiceBackend.OFFLINE
 
+    def __init__(
+        self,
+        models_dir: str | Path,
+        model: str = "base.en",
+        language: str = "en",
+        *,
+        allow_download: bool = False,
+    ) -> None:
+        self._models_dir = Path(models_dir)
+        self._model_name = model.strip() or "base.en"
+        self._language = language.strip() or "en"
+        self._allow_download = allow_download
+        self._model: Any = None
+
     def is_available(self) -> bool:
-        # No reliable Windows/py3.13 wheels for faster-whisper; the backend is
-        # accepted by config validation but can never report available
-        # (docs/DEPENDENCY_POLICY.md). Use `vosk` for real transcription.
-        return False
+        try:
+            import faster_whisper  # noqa: F401
+        except Exception:
+            return False
+        return True
+
+    def warmup(self) -> str:
+        """Load (and, only when allowed, download) the model; returns its name."""
+        self._load()
+        return self._model_name
+
+    def _load(self) -> Any:
+        if self._model is None:
+            try:
+                # Keep routine CLI output clean; real failures still raise.
+                os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+                os.environ.setdefault("HF_HUB_VERBOSITY", "error")
+                from faster_whisper import WhisperModel
+            except Exception as exc:
+                raise VoiceValidationError(
+                    "faster-whisper engine needs the 'faster-whisper' package "
+                    "(pip install faster-whisper)"
+                ) from exc
+            try:
+                self._model = WhisperModel(
+                    self._model_name,
+                    device="cpu",
+                    compute_type="int8",
+                    download_root=str(self._models_dir / "whisper"),
+                    local_files_only=not self._allow_download,
+                )
+            except Exception as exc:
+                hint = (
+                    ""
+                    if self._allow_download
+                    else " (if the model is not cached, run "
+                    "'greatsage voice warmup' once)"
+                )
+                raise VoiceValidationError(
+                    f"faster-whisper model {self._model_name!r} failed to load: "
+                    f"{exc}{hint}"
+                ) from exc
+        return self._model
+
+    def transcribe_text(self, text: str) -> tuple[str, dict[str, Any]]:
+        raise VoiceValidationError(
+            "faster-whisper transcribes audio, not text (use --audio-path)"
+        )
+
+    def transcribe_audio(self, audio: bytes) -> tuple[str, dict[str, Any]]:
+        import numpy as np
+
+        sample_rate, channels, bits, pcm = parse_wav_pcm(audio)
+        if sample_rate != 16000 or channels != 1 or bits != 16:
+            raise VoiceValidationError(
+                "faster-whisper needs 16 kHz mono 16-bit PCM WAV "
+                f"(got {sample_rate} Hz, {channels} ch, {bits}-bit)"
+            )
+        model = self._load()
+        samples = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
+        try:
+            segments, _info = model.transcribe(
+                samples,
+                language=self._language,
+                beam_size=5,
+                vad_filter=False,
+                condition_on_previous_text=False,
+            )
+            text = " ".join(segment.text.strip() for segment in segments).strip()
+        except Exception as exc:
+            raise VoiceValidationError(
+                f"faster-whisper transcription failed: {exc}"
+            ) from exc
+        if not text:
+            raise VoiceValidationError(
+                "faster-whisper recognized no speech in this audio"
+            )
+        return (
+            text,
+            {
+                "source": "faster-whisper",
+                "model": self._model_name,
+                "sample_rate": sample_rate,
+                "audio_bytes": len(audio),
+            },
+        )
 
 
 def parse_wav_pcm(audio: bytes) -> tuple[int, int, int, bytes]:
@@ -122,79 +222,6 @@ def parse_wav_pcm(audio: bytes) -> tuple[int, int, int, bytes]:
     return sample_rate, channels, bits, audio[marker + 8 :]
 
 
-class VoskSTTBackend(STTBackend):
-    """Real offline transcription via a local Vosk model directory."""
-
-    name = "vosk"
-    backend = VoiceBackend.OFFLINE
-
-    def __init__(self, model_dir: str | Path) -> None:
-        self._model_dir = Path(model_dir)
-        self._model: Any = None
-
-    def is_available(self) -> bool:
-        try:
-            import vosk  # noqa: F401
-        except ImportError:
-            return False
-        return self._model_dir.is_dir()
-
-    def _load(self) -> Any:
-        if self._model is None:
-            try:
-                import vosk
-                from vosk import Model
-            except ImportError as exc:
-                raise VoiceValidationError(
-                    "vosk engine needs the 'vosk' package (pip install vosk)"
-                ) from exc
-            if not self._model_dir.is_dir():
-                raise VoiceValidationError(
-                    f"vosk model not found: {self._model_dir} "
-                    "(download a Vosk model into {models_dir}/vosk/)"
-                )
-            # Kaldi writes model-loading diagnostics straight to stderr; keep
-            # routine CLI output clean. Real failures still raise.
-            set_log_level = getattr(vosk, "SetLogLevel", None)
-            if callable(set_log_level):
-                set_log_level(-1)
-            try:
-                self._model = Model(str(self._model_dir))
-            except Exception as exc:
-                raise VoiceValidationError(f"vosk model failed to load: {exc}") from exc
-        return self._model
-
-    def transcribe_text(self, text: str) -> tuple[str, dict[str, Any]]:
-        raise VoiceValidationError("vosk transcribes audio, not text (use --audio-path)")
-
-    def transcribe_audio(self, audio: bytes) -> tuple[str, dict[str, Any]]:
-        import json
-
-        sample_rate, channels, bits, pcm = parse_wav_pcm(audio)
-        if sample_rate != 16000 or channels != 1 or bits != 16:
-            raise VoiceValidationError(
-                "vosk needs 16 kHz mono 16-bit PCM WAV "
-                f"(got {sample_rate} Hz, {channels} ch, {bits}-bit)"
-            )
-        try:
-            from vosk import KaldiRecognizer
-        except ImportError as exc:
-            raise VoiceValidationError(
-                "vosk engine needs the 'vosk' package (pip install vosk)"
-            ) from exc
-        model = self._load()
-        recognizer = KaldiRecognizer(model, 16000)
-        for offset in range(0, len(pcm), 4000):
-            recognizer.AcceptWaveform(pcm[offset : offset + 4000])
-        try:
-            text = " ".join(json.loads(recognizer.FinalResult()).get("text", "").split())
-        except (ValueError, AttributeError) as exc:
-            raise VoiceValidationError(f"vosk returned an unreadable result: {exc}") from exc
-        if not text:
-            raise VoiceValidationError("vosk recognized no speech in this audio")
-        return (text, {"source": "vosk", "sample_rate": sample_rate, "audio_bytes": len(audio)})
-
-
 class STTManager:
     """Bounded transcription: text/audio caps plus a wall-clock timeout."""
 
@@ -216,6 +243,13 @@ class STTManager:
             return self._backend.is_available()
         except Exception:
             return False
+
+    def warmup(self) -> str | None:
+        """Load the backend's model when it supports explicit warmup."""
+        warmup = getattr(self._backend, "warmup", None)
+        if not callable(warmup):
+            return None
+        return warmup()
 
     def _finish(self, text: str, meta: dict[str, Any], started: float) -> Transcript:
         elapsed = time.perf_counter() - started

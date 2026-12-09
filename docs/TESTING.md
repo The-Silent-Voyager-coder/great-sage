@@ -268,7 +268,7 @@ Coverage:
   `tests/unit/memory/test_memory_embeddings.py` (fake vectors; one
   Ollama-live probe kept out of the suite),
   `tests/unit/storage/test_recovery.py`,
-  `tests/unit/voice/test_real_backends.py` (Vosk/Piper guarded by
+  `tests/unit/voice/test_real_backends.py` (Piper guarded by
   availability skips — CI-safe).
 - Hermeticity rule (learned the hard way): no test may depend on the
   operator-owned `config/sage.yaml` existing or not —

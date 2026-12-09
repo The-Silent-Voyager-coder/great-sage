@@ -27,7 +27,7 @@
 
 ## Great Sage era — shipped
 
-- **Voice given** (Phase A): Vosk STT + Piper TTS + fuzzy wake-word
+- **Voice given** (Phase A): Whisper STT + Piper TTS + fuzzy wake-word
   (`greatsage voice health|listen|speak`); mocks remain the default,
   real engines opt-in via `config/sage.yaml`.
 - **Memory deepened** (Phase B): Ollama `nomic-embed-text` provider,

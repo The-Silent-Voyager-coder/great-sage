@@ -1,10 +1,9 @@
 """Backend factories: config engine names -> managers (real or mock).
 
-Real engines: `vosk` (STT), `piper` (TTS), `fuzzy`/`keyword` wake matchers.
-Placeholder engines: `mock` (deterministic), and the legacy `offline`
-names — for STT it maps to the unavailable faster-whisper placeholder, for
-TTS to the unavailable OfflineTTSBackend placeholder; both report
-unavailable with an explicit reason (never a silent mock substitute).
+Real engines: `faster-whisper` (STT), `piper` (TTS), `fuzzy`/`keyword`
+wake matchers. Placeholder engines: `mock` (deterministic), and the legacy
+`offline` names — for STT/TTS they map to unavailable placeholders; both
+report unavailable with an explicit reason (never a silent mock substitute).
 
 Unknown engine names raise VoiceValidationError (explicit, never a silent
 fallback). Missing packages or model files do NOT raise here — the backend
@@ -21,29 +20,11 @@ from greatsage.voice.limits import VoiceLimits
 from greatsage.voice.stt import (
     FasterWhisperSTTBackend,
     MockSTTBackend,
+    OfflineSTTBackend,
     STTManager,
-    VoskSTTBackend,
 )
 from greatsage.voice.tts import MockTTSBackend, PiperTTSBackend, TTSManager
 from greatsage.voice.wakeword import FuzzyWakeDetector, KeywordWakeDetector, WakeWordDetector
-
-_VOSK_MODELS = {
-    "small": "vosk-model-small-en-us-0.15",
-    "small-en-us": "vosk-model-small-en-us-0.15",
-    "small-en-in": "vosk-model-small-en-in-0.4",
-    "en-in": "vosk-model-small-en-in-0.4",
-}
-
-
-def vosk_model_dir(models_dir: Path, model: str) -> Path:
-    """Resolve an STT model name to its directory under {models_dir}/vosk/.
-
-    Aliases: ``small``/``small-en-us`` (US English) and
-    ``small-en-in``/``en-in`` (Indian English). Any other value is treated as
-    a literal directory name.
-    """
-    name = _VOSK_MODELS.get(model.strip().lower(), model.strip())
-    return models_dir / "vosk" / name
 
 
 def piper_voice_paths(models_dir: Path, voice: str) -> tuple[Path, Path | None]:
@@ -54,15 +35,24 @@ def piper_voice_paths(models_dir: Path, voice: str) -> tuple[Path, Path | None]:
     return onnx, config if config.is_file() else None
 
 
-def build_stt_manager(config: SageConfig, limits: VoiceLimits) -> STTManager:
+def build_stt_manager(
+    config: SageConfig, limits: VoiceLimits, *, allow_download: bool = False
+) -> STTManager:
     engine = config.voice.stt.engine.strip().lower()
     if engine == "mock":
         return STTManager(limits, MockSTTBackend())
-    if engine == "vosk":
-        directory = vosk_model_dir(config.core.models_dir, config.voice.stt.model)
-        return STTManager(limits, VoskSTTBackend(directory))
-    if engine in ("faster-whisper", "offline"):
-        return STTManager(limits, FasterWhisperSTTBackend())
+    if engine == "faster-whisper":
+        return STTManager(
+            limits,
+            FasterWhisperSTTBackend(
+                config.core.models_dir,
+                config.voice.stt.model,
+                config.voice.stt.language,
+                allow_download=allow_download,
+            ),
+        )
+    if engine == "offline":
+        return STTManager(limits, OfflineSTTBackend())
     raise VoiceValidationError(f"unknown STT engine: {config.voice.stt.engine!r}")
 
 

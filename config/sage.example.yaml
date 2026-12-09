@@ -213,8 +213,9 @@ security:
 
 voice:
   # Mocks by default (deterministic, no downloads). Real local engines:
-  # stt vosk (needs: pip install vosk + model in {models_dir}/vosk/),
-  # tts piper (needs: pip install piper-tts + voice in {models_dir}/piper/),
+  # stt faster-whisper (Whisper model name like "base.en"; run
+  #     `greatsage voice warmup` once to cache it under {models_dir}/whisper/),
+  # tts piper (voice in {models_dir}/piper/),
   # wake_word fuzzy (stdlib, tolerant text match). Missing pieces report
   # unavailable in `voice health` instead of failing silently.
   wake_word:
@@ -222,10 +223,8 @@ voice:
     model: "keyword"
   stt:
     engine: "mock"
-    # Model aliases: "small"/"small-en-us" (US English),
-    # "small-en-in"/"en-in" (Indian English), or a literal folder name
-    # under {models_dir}/vosk/.
-    model: "small"
+    # Ignored by the mock engine; used when engine is "faster-whisper".
+    model: "base.en"
     language: "en"
   tts:
     engine: "mock"
