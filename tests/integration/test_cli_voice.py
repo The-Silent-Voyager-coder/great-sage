@@ -72,6 +72,50 @@ def test_voice_health_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -
     assert data["stt_backend"] == "mock"
 
 
+def test_voice_warmup_no_download_engine(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(tmp_path)
+    code = main(["voice", "warmup", "--json", "--config", str(config)])
+    assert code == EXIT_OK
+    data = json.loads(capsys.readouterr().out)
+    assert data == {"engine": "mock", "model": None, "ready": True}
+
+
+def test_voice_warmup_loads_whisper(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+    import types
+
+    captured: dict = {}
+
+    class FakeWhisperModel:
+        def __init__(self, model_name: str, **kwargs) -> None:
+            captured["model"] = model_name
+            captured.update(kwargs)
+
+    monkeypatch.setitem(
+        sys.modules,
+        "faster_whisper",
+        types.SimpleNamespace(WhisperModel=FakeWhisperModel),
+    )
+    config = write_config(tmp_path)
+    with config.open("a", encoding="utf-8") as handle:
+        handle.write(
+            '\nvoice:\n  stt: {engine: "faster-whisper", '
+            'model: "base.en", language: "en"}\n'
+        )
+    code = main(["voice", "warmup", "--json", "--config", str(config)])
+    assert code == EXIT_OK
+    data = json.loads(capsys.readouterr().out)
+    assert data == {"engine": "faster-whisper", "model": "base.en", "ready": True}
+    assert captured["model"] == "base.en"
+    assert captured["local_files_only"] is False
+
+
 def test_voice_listen_text(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     config = write_config(tmp_path)
     code = main(["voice", "listen", "--text", "hello sage", "--config", str(config)])

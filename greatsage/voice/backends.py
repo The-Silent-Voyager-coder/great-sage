@@ -35,7 +35,9 @@ def piper_voice_paths(models_dir: Path, voice: str) -> tuple[Path, Path | None]:
     return onnx, config if config.is_file() else None
 
 
-def build_stt_manager(config: SageConfig, limits: VoiceLimits) -> STTManager:
+def build_stt_manager(
+    config: SageConfig, limits: VoiceLimits, *, allow_download: bool = False
+) -> STTManager:
     engine = config.voice.stt.engine.strip().lower()
     if engine == "mock":
         return STTManager(limits, MockSTTBackend())
@@ -46,6 +48,7 @@ def build_stt_manager(config: SageConfig, limits: VoiceLimits) -> STTManager:
                 config.core.models_dir,
                 config.voice.stt.model,
                 config.voice.stt.language,
+                allow_download=allow_download,
             ),
         )
     if engine == "offline":

@@ -48,8 +48,9 @@ Commands:
             capture a bounded local frame (metadata only, never pixels)
     greatsage vision describe [--capture-id ID]       OCR-free stub description
     greatsage voice health [--config PATH]            voice subsystem health
+    greatsage voice warmup [--config PATH]            load/cache the configured STT model
     greatsage voice listen (--text TEXT | --audio-path PATH) [--session-id ID]
-            transcribe one bounded turn (mock STT, metadata + text)
+            transcribe one bounded turn
     greatsage voice speak --text TEXT [--out PATH] [--session-id ID]
             synthesize one bounded utterance (mock TTS, WAV)
     greatsage chat [--config PATH] [--text] [--always-on]   conversation loop
@@ -726,6 +727,10 @@ def _build_parser() -> argparse.ArgumentParser:
     voice_health = voice_sub.add_parser("health", help="voice subsystem health")
     voice_health.add_argument("--config", metavar="PATH", default=None, help="configuration file to use")  # noqa: E501
     voice_health.add_argument("--json", action="store_true", help="machine-readable output")
+
+    voice_warmup = voice_sub.add_parser("warmup", help="load/cache the configured STT model")  # noqa: E501
+    voice_warmup.add_argument("--config", metavar="PATH", default=None, help="configuration file to use")  # noqa: E501
+    voice_warmup.add_argument("--json", action="store_true", help="machine-readable output")
 
     voice_listen = voice_sub.add_parser("listen", help="transcribe one bounded turn")  # noqa: E501
     voice_listen.add_argument("--config", metavar="PATH", default=None, help="configuration file to use")  # noqa: E501
@@ -2957,6 +2962,37 @@ def _cmd_voice_health(args: argparse.Namespace) -> int:
     return EXIT_OK if data.get("available", False) else EXIT_FAILURE
 
 
+def _cmd_voice_warmup(args: argparse.Namespace) -> int:
+    try:
+        loaded = load_config(args.config)
+    except ConfigurationError as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_INVALID
+    from greatsage.voice.backends import build_stt_manager
+    from greatsage.voice.limits import default_limits
+
+    try:
+        manager = build_stt_manager(
+            loaded.config, default_limits(), allow_download=True
+        )
+        model = manager.warmup()
+    except VoiceValidationError as exc:
+        print(f"greatsage voice warmup: {exc}", file=sys.stderr)
+        return EXIT_FAILURE
+    data = {
+        "engine": manager.backend_name,
+        "model": model,
+        "ready": True,
+    }
+    if args.json:
+        print(json.dumps(data, indent=2))
+    elif model is None:
+        print(f"STT engine {manager.backend_name!r} needs no model download.")
+    else:
+        print(f"STT model ready: {model} ({manager.backend_name})")
+    return EXIT_OK
+
+
 def _cmd_voice_listen(args: argparse.Namespace) -> int:
     if (args.text is None) == (args.audio_path is None):
         print(
@@ -3461,11 +3497,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "voice":
         if args.voice_command == "health":
             return _cmd_voice_health(args)
+        if args.voice_command == "warmup":
+            return _cmd_voice_warmup(args)
         if args.voice_command == "listen":
             return _cmd_voice_listen(args)
         if args.voice_command == "speak":
             return _cmd_voice_speak(args)
-        parser.error("voice requires a subcommand: health, listen, speak")
+        parser.error("voice requires a subcommand: health, warmup, listen, speak")
 
     parser.print_help()
     return EXIT_OK

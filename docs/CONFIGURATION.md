@@ -357,8 +357,9 @@ the same explicit `--approve` option when high-risk steps need re-approval.
 Note: the Phase 6 voice pipeline adds a `voice:` section (wake_word / stt
 / tts engine + model selections, see `config/sage.example.yaml`).
 For `voice.stt.engine: faster-whisper`, `model` is a Whisper model name
-(`tiny.en`, `base.en`, `small.en`); the model is downloaded once into
-`{models_dir}/whisper/` and then runs offline on CPU.
+(`tiny.en`, `base.en`, `small.en`); run `greatsage voice warmup` once to
+cache it under `{models_dir}/whisper/`, after which transcription is
+cache-only and fully offline.
 Vision (Phase 8) defines no `vision.*` config keys — its service is
 config-independent; the capture backend and grounding select automatically
 (GDI when on Windows, VLM when the local Ollama vision model is present)

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import struct
 import time
 from abc import ABC, abstractmethod
@@ -87,9 +88,11 @@ class FasterWhisperSTTBackend(STTBackend):
     """Real offline transcription via faster-whisper (CTranslate2 on CPU).
 
     Whisper handles names and accented English far better than a fixed
-    vocabulary model. Models are downloaded once into
-    ``{models_dir}/whisper/`` and reused offline. When the package is missing
-    the backend reports unavailable with an explicit reason.
+    vocabulary model. Models live under ``{models_dir}/whisper/`` and load
+    cache-only by default; ``allow_download=True`` (exposed as
+    ``greatsage voice warmup``) is the one explicit path that may fetch a
+    missing model. When the package is missing the backend reports
+    unavailable with an explicit reason.
     """
 
     name = "faster-whisper"
@@ -100,10 +103,13 @@ class FasterWhisperSTTBackend(STTBackend):
         models_dir: str | Path,
         model: str = "base.en",
         language: str = "en",
+        *,
+        allow_download: bool = False,
     ) -> None:
         self._models_dir = Path(models_dir)
         self._model_name = model.strip() or "base.en"
         self._language = language.strip() or "en"
+        self._allow_download = allow_download
         self._model: Any = None
 
     def is_available(self) -> bool:
@@ -113,16 +119,19 @@ class FasterWhisperSTTBackend(STTBackend):
             return False
         return True
 
+    def warmup(self) -> str:
+        """Load (and, only when allowed, download) the model; returns its name."""
+        self._load()
+        return self._model_name
+
     def _load(self) -> Any:
         if self._model is None:
             try:
-                import os
-
                 # Keep routine CLI output clean; real failures still raise.
                 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
                 os.environ.setdefault("HF_HUB_VERBOSITY", "error")
                 from faster_whisper import WhisperModel
-            except ImportError as exc:
+            except Exception as exc:
                 raise VoiceValidationError(
                     "faster-whisper engine needs the 'faster-whisper' package "
                     "(pip install faster-whisper)"
@@ -133,10 +142,18 @@ class FasterWhisperSTTBackend(STTBackend):
                     device="cpu",
                     compute_type="int8",
                     download_root=str(self._models_dir / "whisper"),
+                    local_files_only=not self._allow_download,
                 )
             except Exception as exc:
+                hint = (
+                    ""
+                    if self._allow_download
+                    else " (if the model is not cached, run "
+                    "'greatsage voice warmup' once)"
+                )
                 raise VoiceValidationError(
-                    f"faster-whisper model {self._model_name!r} failed to load: {exc}"
+                    f"faster-whisper model {self._model_name!r} failed to load: "
+                    f"{exc}{hint}"
                 ) from exc
         return self._model
 
@@ -226,6 +243,13 @@ class STTManager:
             return self._backend.is_available()
         except Exception:
             return False
+
+    def warmup(self) -> str | None:
+        """Load the backend's model when it supports explicit warmup."""
+        warmup = getattr(self._backend, "warmup", None)
+        if not callable(warmup):
+            return None
+        return warmup()
 
     def _finish(self, text: str, meta: dict[str, Any], started: float) -> Transcript:
         elapsed = time.perf_counter() - started

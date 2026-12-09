@@ -85,6 +85,16 @@ def test_load_uses_cpu_int8_and_local_cache(monkeypatch: pytest.MonkeyPatch) -> 
     assert model.kwargs["download_root"] == str(
         Path("C:/GREATSAGE/models") / "whisper"
     )
+    assert model.kwargs["local_files_only"] is True
+
+
+def test_warmup_allows_explicit_download(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_fake(monkeypatch)
+    backend = FasterWhisperSTTBackend(Path("C:/models"), allow_download=True)
+    assert backend.warmup() == "base.en"
+    assert backend.warmup() == "base.en"  # loaded once
+    assert len(_FakeModel.instances) == 1
+    assert _FakeModel.instances[0].kwargs["local_files_only"] is False
 
 
 def test_transcribe_joins_segments_and_metadata(
@@ -147,6 +157,12 @@ def test_model_load_failure_is_explicit(monkeypatch: pytest.MonkeyPatch) -> None
     backend = FasterWhisperSTTBackend(Path("C:/models"))
     with pytest.raises(VoiceValidationError, match="model 'base.en' failed to load"):
         backend._load()
+    with pytest.raises(VoiceValidationError, match="voice warmup"):
+        backend._load()
+
+    allowed = FasterWhisperSTTBackend(Path("C:/models"), allow_download=True)
+    with pytest.raises(VoiceValidationError, match="model 'base.en' failed to load"):
+        allowed._load()
 
 
 def test_text_input_rejected(monkeypatch: pytest.MonkeyPatch) -> None:

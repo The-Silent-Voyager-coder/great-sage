@@ -213,8 +213,8 @@ security:
 
 voice:
   # Mocks by default (deterministic, no downloads). Real local engines:
-  # stt faster-whisper (Whisper model name like "base.en"; cached under
-  #     {models_dir}/whisper/),
+  # stt faster-whisper (Whisper model name like "base.en"; run
+  #     `greatsage voice warmup` once to cache it under {models_dir}/whisper/),
   # tts piper (voice in {models_dir}/piper/),
   # wake_word fuzzy (stdlib, tolerant text match). Missing pieces report
   # unavailable in `voice health` instead of failing silently.

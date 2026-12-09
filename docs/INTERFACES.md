@@ -312,6 +312,7 @@ greatsage chat [--config PATH] [--text]           → conversation loop
         (voice: mic → transcribe → generate → speak → repeat)
         (text: type → generate → print → repeat; fallback when voice unavailable)
 greatsage voice health [--config PATH] [--json]   → voice subsystem health
+greatsage voice warmup [--config PATH] [--json]   → load/cache the STT model
 greatsage voice listen (--text TEXT | --audio-path PATH) [--session-id SID]
         transcribe one bounded turn
 greatsage voice speak --text TEXT [--out PATH] [--session-id ID]
@@ -742,7 +743,7 @@ subsystem, or non-completed task state; `2` invalid input/configuration
   (`greatsage vision health|capture|describe`, `greatsage hud|status|dashboard`);
   vision has no `vision.*` config section yet — the service is
   config-independent (see merge-risk notes in the Phase 6–10 QA report).
-- Phase 6 voice pipeline CLI is merged (`greatsage voice health|listen|speak`),
+- Phase 6 voice pipeline CLI is merged (`greatsage voice health|warmup|listen|speak`),
   with conversational loop added (`greatsage chat` — voice and text modes).
 - Phase 7 (autonomy: planner + task-graph + verification on top of
   `greatsage/planning` + `greatsage/task`) and Phase 9 (security hardening)
