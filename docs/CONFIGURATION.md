@@ -107,6 +107,8 @@ The `ai.*` schema drives the intelligence layer (`greatsage.intelligence`):
 ai:
   default_provider: local                      # explicit selection when no
                                                # hint in the request
+  fallback_provider: ""                        # optional: used only when the
+                                               # configured default is unavailable
   providers:
     local:
       type: local                              # Ollama adapter
@@ -149,6 +151,13 @@ Semantics:
 - `default_provider` is a fallback, not a pin: explicit request metadata
   (`metadata.provider`) wins, and an explicitly selected provider that is
   unhealthy is a routing error — never a silent switch to another provider.
+- `fallback_provider` is optional (empty by default). When the configured
+  `default_provider` is not registered or not `READY`, chat generation and
+  agent runs may use `fallback_provider` instead. The fallback must satisfy
+  the same requirements (capabilities, model filter, and `TOOL_CALLING` for
+  agent runs). An explicit per-request `provider` selection never falls back,
+  and a same-name fallback is refused at config validation.
+  Override with `GREATSAGE_AI__FALLBACK_PROVIDER`.
 
 ### NVIDIA NIM (`ai.providers.nim`)
 

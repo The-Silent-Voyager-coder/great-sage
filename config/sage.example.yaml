@@ -24,6 +24,10 @@ events:
 
 ai:
   default_provider: "local"
+  # Optional: when the configured default provider is not available, route to
+  # this provider instead. Explicit per-request provider choices never fall
+  # back. Empty string disables fallback (default).
+  fallback_provider: ""
   providers:
     local:
       type: "local"

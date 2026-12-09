@@ -3,9 +3,10 @@
 Pipeline: AIRequest -> capability filter -> availability filter -> routing
 policy -> selected provider. Rules are deterministic and ordered:
 
-1. explicit provider request (request metadata "provider" hint, or the
-   configured default provider) -> use it; if unavailable -> error, never
-   fall back.
+1. explicit provider request (request metadata "provider" hint) -> use it;
+   if unavailable -> error, never fall back. A configured default provider
+   may fall back to the configured `fallback_provider` when unavailable (and
+   only then); an explicit per-request hint never does.
 2. capability filter: drop providers that lack required capabilities
    (streaming if requested, tool calling if tools declared, code execution
    for CODING task kind).
@@ -61,31 +62,23 @@ class Router:
         registry: ProviderRegistry,
         *,
         default_provider: str | None = None,
+        fallback_provider: str | None = None,
     ) -> None:
         self._registry = registry
         self._default_provider = default_provider
+        self._fallback_provider = fallback_provider or None
 
     # --- public --------------------------------------------------------
 
     def route(self, request: AIRequest) -> Route:
-        requested = self._requested_provider(request)
+        requested, explicit = self._requested_provider(request)
         candidates = self._available_providers(request)
         alternatives = tuple(provider.provider_id() for provider in candidates)
 
         if requested is not None:
-            provider = self._resolve(requested)
-            if provider is None:
-                raise RoutingError(
-                    f"requested provider '{requested}' is not registered"
-                    f" (available: {', '.join(self._registry.ids()) or 'none'})"
-                )
-            if provider.state is not ProviderState.READY:
-                raise RoutingError(
-                    f"requested provider '{requested}' is {provider.state.value}; "
-                    "explicit selection does not fall back"
-                )
-            selected: AIProvider | None = provider
-            reason = f"explicit selection: {requested}"
+            selected, reason = self._select_requested(
+                requested, explicit=explicit, candidates=candidates
+            )
         else:
             selected, reason = self._policy_select(candidates)
 
@@ -115,11 +108,79 @@ class Router:
         )
         return route
 
-    def _requested_provider(self, request: AIRequest) -> str | None:
+    def _requested_provider(self, request: AIRequest) -> tuple[str | None, bool]:
+        """Return (provider id, is_explicit).
+
+        Metadata hints are explicit selections and never fall back. The
+        configured default is not explicit and may use the configured
+        fallback provider when it is unavailable.
+        """
         metadata_hint = request.metadata.get("provider")
         if isinstance(metadata_hint, str) and metadata_hint:
-            return metadata_hint
-        return self._default_provider
+            return metadata_hint, True
+        return self._default_provider, False
+
+    def _select_requested(
+        self,
+        requested: str,
+        *,
+        explicit: bool,
+        candidates: list[AIProvider],
+    ) -> tuple[AIProvider | None, str]:
+        provider = self._resolve(requested)
+        if provider is not None and provider.state is ProviderState.READY:
+            return provider, f"explicit selection: {requested}"
+
+        if provider is None:
+            problem = (
+                f"requested provider '{requested}' is not registered"
+                f" (available: {', '.join(self._registry.ids()) or 'none'})"
+            )
+        else:
+            qualifier = "explicit selection" if explicit else "configured default"
+            problem = f"{qualifier} provider '{requested}' is {provider.state.value}"
+
+        if explicit:
+            raise RoutingError(f"{problem}; explicit selection does not fall back")
+
+        fallback = self._fallback_candidate(requested, candidates)
+        if fallback is not None:
+            return (
+                fallback,
+                f"fallback: default provider '{requested}' unavailable; "
+                f"using '{fallback.provider_id()}'",
+            )
+
+        if self._fallback_provider:
+            fallback_provider = self._resolve(self._fallback_provider)
+            if fallback_provider is None:
+                detail = (
+                    f"fallback provider '{self._fallback_provider}' is not registered"
+                )
+            elif fallback_provider.state is not ProviderState.READY:
+                detail = (
+                    f"fallback provider '{self._fallback_provider}' is "
+                    f"{fallback_provider.state.value}"
+                )
+            else:
+                detail = (
+                    f"fallback provider '{self._fallback_provider}' cannot serve "
+                    "this request (capabilities or model filter)"
+                )
+            problem = f"{problem}; {detail}"
+        else:
+            problem = f"{problem}; no fallback provider configured"
+        raise RoutingError(problem)
+
+    def _fallback_candidate(
+        self, requested: str, candidates: list[AIProvider]
+    ) -> AIProvider | None:
+        if not self._fallback_provider or self._fallback_provider == requested:
+            return None
+        for provider in candidates:
+            if provider.provider_id() == self._fallback_provider:
+                return provider
+        return None
 
     # --- pipelining ----------------------------------------------------
 

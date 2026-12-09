@@ -95,7 +95,13 @@ class FakeMemoryService:
         return _Retrieval([_Ranked(item) for item in self._items])
 
 
-def _config(tmp_path: Path, *, agent_enabled: bool = True) -> object:
+def _config(
+    tmp_path: Path,
+    *,
+    agent_enabled: bool = True,
+    default_provider: str = "local",
+    fallback_provider: str = "",
+) -> object:
     path = tmp_path / "sage.yaml"
     d = str(tmp_path).replace("\\", "/")
     path.write_text(
@@ -113,6 +119,9 @@ core:
 logging:
   level: "DEBUG"
   retention_days: 7
+ai:
+  default_provider: "{default_provider}"
+  fallback_provider: "{fallback_provider}"
 memory:
   enabled: false
   database_path: "{d}/data/memory.db"
@@ -187,6 +196,85 @@ def test_unready_provider_raises_unavailable(tmp_path: Path) -> None:
     )
     service.start(_config(tmp_path))
     with pytest.raises(ProviderUnavailableError, match="unavailable"):
+        service.run("do something")
+
+
+def test_unavailable_default_uses_configured_fallback(tmp_path: Path) -> None:
+    intelligence = FakeIntelligenceService(
+        FakeProviderRegistry(
+            {
+                "nim": FakeProvider("nim", state=ProviderState.UNAVAILABLE),
+                "local": FakeProvider("local"),
+            }
+        )
+    )
+    service = AgentService(intelligence=intelligence, tools=FakeTools())
+    service.start(_config(tmp_path, default_provider="nim", fallback_provider="local"))
+    result = service.run("do something")
+    assert result.state is AgentState.COMPLETED
+    assert intelligence.requests[0].metadata["provider"] == "local"
+
+
+def test_ready_default_wins_over_fallback(tmp_path: Path) -> None:
+    intelligence = FakeIntelligenceService(
+        FakeProviderRegistry(
+            {
+                "nim": FakeProvider("nim"),
+                "local": FakeProvider("local"),
+            }
+        )
+    )
+    service = AgentService(intelligence=intelligence, tools=FakeTools())
+    service.start(_config(tmp_path, default_provider="nim", fallback_provider="local"))
+    service.run("do something")
+    assert intelligence.requests[0].metadata["provider"] == "nim"
+
+
+def test_explicit_provider_never_falls_back(tmp_path: Path) -> None:
+    intelligence = FakeIntelligenceService(
+        FakeProviderRegistry(
+            {
+                "nim": FakeProvider("nim", state=ProviderState.UNAVAILABLE),
+                "local": FakeProvider("local"),
+            }
+        )
+    )
+    service = AgentService(intelligence=intelligence, tools=FakeTools())
+    service.start(_config(tmp_path, default_provider="nim", fallback_provider="local"))
+    with pytest.raises(ProviderUnavailableError, match="nim"):
+        service.run("do something", provider="nim")
+
+
+def test_fallback_must_support_tool_calling(tmp_path: Path) -> None:
+    intelligence = FakeIntelligenceService(
+        FakeProviderRegistry(
+            {
+                "nim": FakeProvider("nim", state=ProviderState.UNAVAILABLE),
+                "local": FakeProvider("local", tool_calling=False),
+            }
+        )
+    )
+    service = AgentService(intelligence=intelligence, tools=FakeTools())
+    service.start(_config(tmp_path, default_provider="nim", fallback_provider="local"))
+    with pytest.raises(
+        ProviderUnavailableError, match="fallback provider 'local' unusable"
+    ):
+        service.run("do something")
+    assert intelligence.requests == []
+
+
+def test_unavailable_fallback_reports_both_providers(tmp_path: Path) -> None:
+    intelligence = FakeIntelligenceService(
+        FakeProviderRegistry(
+            {
+                "nim": FakeProvider("nim", state=ProviderState.UNAVAILABLE),
+                "local": FakeProvider("local", state=ProviderState.UNAVAILABLE),
+            }
+        )
+    )
+    service = AgentService(intelligence=intelligence, tools=FakeTools())
+    service.start(_config(tmp_path, default_provider="nim", fallback_provider="local"))
+    with pytest.raises(ProviderUnavailableError, match="fallback provider 'local'"):
         service.run("do something")
 
 

@@ -128,6 +128,11 @@ SCHEMA: dict[str, dict[str, Field]] = {
         "default_provider": Field(
             "enum", f"provider name in {sorted(PROVIDER_NAMES)}", PROVIDER_NAMES
         ),
+        "fallback_provider": Field(
+            "enum",
+            "provider name or an empty string to disable fallback",
+            PROVIDER_NAMES | {""},
+        ),
         "providers": Field("mapping", "providers mapping"),
     },
     "memory": {
@@ -365,6 +370,20 @@ def validate(raw: dict[str, Any]) -> list[ConfigProblem]:
 
     ai = raw.get("ai")
     if isinstance(ai, dict):
+        fallback = ai.get("fallback_provider")
+        if (
+            isinstance(fallback, str)
+            and fallback
+            and fallback == ai.get("default_provider")
+        ):
+            errors.append(
+                ConfigProblem(
+                    "ai",
+                    "fallback_provider",
+                    fallback,
+                    "must differ from default_provider",
+                )
+            )
         providers = ai.get("providers")
         if providers is not None:
             if not isinstance(providers, dict):
@@ -812,6 +831,7 @@ def build_config(raw: dict[str, Any]) -> SageConfig:
     nim_data = raw["ai"]["providers"]["nim"]
     ai = AIConfig(
         default_provider=str(raw["ai"]["default_provider"]),
+        fallback_provider=str(raw["ai"]["fallback_provider"]),
         local=LocalProviderConfig(
             type=str(local_data["type"]),
             enabled=bool(local_data["enabled"]),

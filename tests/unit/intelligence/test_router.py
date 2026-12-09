@@ -29,8 +29,14 @@ def registry() -> ProviderRegistry:
     return ProviderRegistry()
 
 
-def _router(registry: ProviderRegistry, default: str | None = None) -> Router:
-    return Router(registry, default_provider=default)
+def _router(
+    registry: ProviderRegistry,
+    default: str | None = None,
+    fallback: str | None = None,
+) -> Router:
+    return Router(
+        registry, default_provider=default, fallback_provider=fallback
+    )
 
 
 def _ready(provider: MockProvider) -> MockProvider:
@@ -88,6 +94,84 @@ def test_default_provider_used_without_hint(registry: ProviderRegistry) -> None:
     route = _router(registry, default="b").route(_request())
     assert route.selected_provider == "b"
     assert route.requested_provider == "b"
+
+
+# 4b. configured fallback (only for the configured default) ----------
+
+
+def test_unavailable_default_falls_back(registry: ProviderRegistry) -> None:
+    broken = _ready(MockProvider("nim"))
+    broken.shutdown()
+    local = _ready(MockProvider("local"))
+    registry.register(broken)
+    registry.register(local)
+    route = _router(registry, default="nim", fallback="local").route(_request())
+    assert route.selected_provider == "local"
+    assert route.requested_provider == "nim"
+    assert "fallback" in route.reason
+    assert "nim" in route.reason
+
+
+def test_unregistered_default_falls_back(registry: ProviderRegistry) -> None:
+    local = _ready(MockProvider("local"))
+    registry.register(local)
+    route = _router(registry, default="nim", fallback="local").route(_request())
+    assert route.selected_provider == "local"
+    assert "fallback" in route.reason
+
+
+def test_fallback_not_used_when_default_ready(registry: ProviderRegistry) -> None:
+    nim = _ready(MockProvider("nim"))
+    local = _ready(MockProvider("local"))
+    registry.register(nim)
+    registry.register(local)
+    route = _router(registry, default="nim", fallback="local").route(_request())
+    assert route.selected_provider == "nim"
+    assert "fallback" not in route.reason
+
+
+def test_explicit_selection_never_uses_fallback(registry: ProviderRegistry) -> None:
+    broken = _ready(MockProvider("nim"))
+    broken.shutdown()
+    local = _ready(MockProvider("local"))
+    registry.register(broken)
+    registry.register(local)
+    router = _router(registry, default="local", fallback="local")
+    with pytest.raises(RoutingError, match="does not fall back"):
+        router.route(_request(metadata={"provider": "nim"}))
+
+
+def test_fallback_must_satisfy_required_capabilities(
+    registry: ProviderRegistry,
+) -> None:
+    from greatsage.intelligence.models import ToolDefinition
+
+    broken = _ready(MockProvider("nim"))
+    broken.shutdown()
+    text_only = _ready(MockProvider("local"))
+    registry.register(broken)
+    registry.register(text_only)
+    router = _router(registry, default="nim", fallback="local")
+    with pytest.raises(RoutingError, match="cannot serve"):
+        router.route(_request(tools=[ToolDefinition(name="f", description="d")]))
+
+
+def test_unavailable_fallback_reports_both_providers(
+    registry: ProviderRegistry,
+) -> None:
+    broken_default = _ready(MockProvider("nim"))
+    broken_default.shutdown()
+    broken_fallback = _ready(MockProvider("local"))
+    broken_fallback.shutdown()
+    registry.register(broken_default)
+    registry.register(broken_fallback)
+    router = _router(registry, default="nim", fallback="local")
+    with pytest.raises(RoutingError) as excinfo:
+        router.route(_request())
+    message = str(excinfo.value)
+    assert "configured default" in message
+    assert "nim" in message
+    assert "fallback provider 'local'" in message
 
 
 # 5. streaming capability filter ------------------------------------

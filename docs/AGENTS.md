@@ -140,7 +140,7 @@ the tool security pipeline remains authoritative.
 ## 7. Provider Gating
 
 `AgentService.run` requires, in order, and raises a typed error otherwise
-(no silent fallback):
+(no silent fallback unless `ai.fallback_provider` is configured):
 
 - config `agent.enabled` → else `AgentUnavailableError` ("disabled")
 - service started → else `AgentUnavailableError` ("not started")
@@ -149,6 +149,14 @@ the tool security pipeline remains authoritative.
   registered → else `ProviderUnavailableError` ("not registered")
 - provider state `READY` → else `ProviderUnavailableError` ("unavailable")
 - provider capability `TOOL_CALLING` → else `ProviderCapabilityError`
+
+Fallback rules:
+
+- Only a run without an explicit `provider=` argument may fall back, and only
+  when the configured default is not registered or not `READY`.
+- The fallback must itself be registered, `READY`, and `TOOL_CALLING`;
+  otherwise the run raises a typed error naming both providers.
+- An explicit `provider=` selection never falls back.
 
 ## 8. Memory in the Loop
 

@@ -141,8 +141,7 @@ class AgentService:
             raise AgentValidationError("agent run requires a non-empty prompt")
         assert self._tools is not None
         assert self._intelligence is not None
-        provider_id = provider or self._default_provider()
-        self._require_tool_calling(provider_id)
+        provider_id = self._select_run_provider(provider)
         limits = self._effective_limits(max_steps)
         limits.validate()
         task = AgentTask(
@@ -446,6 +445,43 @@ class AgentService:
         if self._config is not None:
             return self._config.ai.default_provider
         raise AgentUnavailableError("agent service has no configured provider")
+
+    def _fallback_provider(self) -> str | None:
+        assert self._config is not None
+        return self._config.ai.fallback_provider or None
+
+    def _select_run_provider(self, requested: str | None) -> str:
+        """Pick the run provider; explicit choices never fall back.
+
+        The configured default may use ``ai.fallback_provider`` when it is not
+        registered or not READY. Capability failures still raise: a fallback
+        never weakens the TOOL_CALLING requirement.
+        """
+        if requested:
+            self._require_tool_calling(requested)
+            return requested
+        default = self._default_provider()
+        try:
+            self._require_tool_calling(default)
+            return default
+        except ProviderUnavailableError as exc:
+            fallback = self._fallback_provider()
+            if fallback is None or fallback == default:
+                raise
+            try:
+                self._require_tool_calling(fallback)
+            except (ProviderUnavailableError, ProviderCapabilityError) as fallback_exc:
+                raise ProviderUnavailableError(
+                    f"default provider {default!r} unavailable ({exc}); "
+                    f"fallback provider {fallback!r} unusable: {fallback_exc}"
+                ) from fallback_exc
+            log.info(
+                "agent falling back to provider %s (default %s unavailable)",
+                fallback,
+                default,
+                extra={"component": "agent"},
+            )
+            return fallback
 
     def _require_tool_calling(self, provider_id: str) -> None:
         assert self._intelligence is not None

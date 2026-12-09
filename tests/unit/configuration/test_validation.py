@@ -17,6 +17,28 @@ def test_valid_default_raw_has_no_problems() -> None:
     assert problems == []
 
 
+def test_fallback_provider_accepts_empty_or_known_name() -> None:
+    assert validate({"ai": {"fallback_provider": ""}}) == []
+    assert validate({"ai": {"fallback_provider": "local"}}) == []
+    assert validate({"ai": {"fallback_provider": "nim"}}) == []
+
+
+def test_fallback_provider_rejects_unknown_name() -> None:
+    problems = validate({"ai": {"fallback_provider": "ghost"}})
+    assert len(problems) == 1
+    assert problems[0].section == "ai"
+    assert problems[0].field == "fallback_provider"
+
+
+def test_fallback_provider_must_differ_from_default() -> None:
+    problems = validate(
+        {"ai": {"default_provider": "nim", "fallback_provider": "nim"}}
+    )
+    assert len(problems) == 1
+    assert problems[0].field == "fallback_provider"
+    assert "differ" in problems[0].expected
+
+
 def test_invalid_log_level() -> None:
     problems = validate({"logging": {"level": "VERBOSE"}})
     assert len(problems) == 1
@@ -239,6 +261,12 @@ def test_apply_env_num_gpu_coercion() -> None:
     raw = {"ai": {"providers": {"local": {"num_gpu": -1}}}}
     apply_env(raw, {"GREATSAGE_AI__PROVIDERS__LOCAL__NUM_GPU": "0"})
     assert raw["ai"]["providers"]["local"]["num_gpu"] == 0
+
+
+def test_apply_env_fallback_provider() -> None:
+    raw = {"ai": {"fallback_provider": ""}}
+    apply_env(raw, {"GREATSAGE_AI__FALLBACK_PROVIDER": "local"})
+    assert raw["ai"]["fallback_provider"] == "local"
 
 
 def test_apply_env_mcp_allowed_tools_coercion() -> None:

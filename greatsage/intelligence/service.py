@@ -50,13 +50,16 @@ class IntelligenceService:
         self.router: Router | None = None
         self.publisher: Any = None  # callable(event) -> None, wired by runtime
         self._default_provider: str | None = None
+        self._fallback_provider: str | None = None
 
     # --- lifecycle -----------------------------------------------------
 
     def start(self, config: SageConfig | None = None) -> None:
         self._register_from_config(config)
         self.router = Router(
-            self.registry, default_provider=self._default_provider
+            self.registry,
+            default_provider=self._default_provider,
+            fallback_provider=self._fallback_provider,
         )
         states = self.registry.initialize_all()
         for provider_id, state in states.items():
@@ -86,6 +89,7 @@ class IntelligenceService:
         self._default_provider = (
             ai.default_provider if ai.default_provider else None
         )
+        self._fallback_provider = ai.fallback_provider or None
         local = ai.local
         if local.enabled and not self.registry.has("local"):
             self.registry.register(
