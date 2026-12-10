@@ -307,7 +307,10 @@ The interactive dashboard is a control surface, not a second execution path:
   requests cooperative cancellation through the existing agent/task token.
 - **Views are bounded and redacted.** Plan/task reads expose only decision
   fields; plan argument previews are redacted/truncated, task step output is
-  omitted entirely, and task errors are redacted before display.
+  omitted entirely, and task errors are redacted before display. The live
+  agent timeline (`run.timeline`) carries event type, step/sequence, tool id,
+  success, duration, and redacted error text only — never prompts, model
+  output, or tool-argument values. It is capped at 200 entries.
 - **No remote access by default.** There is no CORS, no static-file server,
   no arbitrary URL fetch, and no endpoint that grants a permission scope. A
   future remote surface would need explicit authentication and a separate

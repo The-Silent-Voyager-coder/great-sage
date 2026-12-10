@@ -152,6 +152,7 @@ __GREATSAGE_STYLES__
             </div>
             <div class="actions">
               <button id="run" class="primary" type="submit">Run agent</button>
+              <button id="retry" type="button">Re-run prompt</button>
               <button id="cancel" class="danger" type="button" disabled>Cancel run</button>
               <span id="run-error" class="error"></span>
             </div>
@@ -161,11 +162,25 @@ __GREATSAGE_STYLES__
           <section class="panel">
             <h2>Run state</h2>
             <div id="run-state" class="muted" aria-live="polite">idle</div>
+            <h2 class="panel-subhead">Live timeline</h2>
+            <div id="timeline" class="timeline empty">No execution yet.</div>
             <h2 class="panel-subhead">Last execution</h2>
             <div id="result" class="empty">No execution yet.</div>
           </section>
           <section class="panel">
             <h2>Recent agent runs</h2>
+            <div class="filters">
+              <input id="run-search" placeholder="Search runs (id, provider, model, state, error)">
+              <select id="run-state-filter" aria-label="Filter runs by state">
+                <option value="">All states</option>
+                <option value="completed">Completed</option>
+                <option value="failed">Failed</option>
+                <option value="cancelled">Cancelled</option>
+                <option value="timed_out">Timed out</option>
+                <option value="limit_reached">Limit reached</option>
+              </select>
+            </div>
+            <div id="runs-note" class="muted"></div>
             <div id="runs" class="empty">No runs recorded.</div>
             <div id="run-detail"></div>
           </section>

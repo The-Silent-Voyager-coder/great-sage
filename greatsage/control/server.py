@@ -83,7 +83,10 @@ class ControlServer:
             if self._serving:
                 self._httpd.shutdown()
         finally:
-            self._httpd.server_close()
+            try:
+                self._httpd.server_close()
+            finally:
+                self.state.close()
 
 
 class _ControlHTTPServer(ThreadingHTTPServer):

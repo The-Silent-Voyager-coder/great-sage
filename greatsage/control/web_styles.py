@@ -232,7 +232,7 @@ STYLES = r"""    :root {
     .two-col .panel { margin-bottom: 0; }
     .overview-help { margin-top: 4px; }
     label { display: block; color: var(--muted); font-size: 12px; margin: 10px 0 4px; }
-    input, textarea {
+    input, textarea, select {
       width: 100%;
       background: var(--panel-2);
       color: var(--text);
@@ -331,6 +331,30 @@ STYLES = r"""    :root {
     .step.ok { border-left-color: var(--ok-line); }
     .step.bad { border-left-color: var(--danger-line); }
     .step .meta { color: var(--muted); font-size: 12px; }
+    .filters {
+      display: flex;
+      gap: 10px;
+      margin: 8px 0;
+      align-items: center;
+    }
+    .filters input { flex: 1 1 auto; }
+    .filters select { flex: 0 0 auto; width: auto; }
+    .timeline {
+      max-height: 340px;
+      overflow: auto;
+      margin-bottom: 8px;
+      padding-right: 4px;
+    }
+    .timeline .step { margin: 5px 0; }
+    .timeline .step .meta { margin-top: 2px; }
+    .group-head {
+      color: var(--muted);
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: .06em;
+      margin: 14px 0 6px;
+    }
+    .group-head:first-child { margin-top: 0; }
     .toast {
       position: fixed;
       right: 18px;
