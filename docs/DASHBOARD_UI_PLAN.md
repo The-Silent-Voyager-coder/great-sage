@@ -1,7 +1,7 @@
 # Dashboard UI Plan & Progress
 
 > Working plan for the browser control plane (`greatsage serve`).
-> Branch: `feat/dashboard-overview` ? PR #37.
+> Branch: `feat/dashboard-overview` | PR #37.
 > Last updated: 2026-12-09.
 
 Legend: `[x]` done · `[~]` in progress · `[ ]` not started · `[!]` needs a decision.
