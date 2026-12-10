@@ -10,6 +10,13 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
     let openTaskId = null;
     let runActive = false;
     let errorTimer = null;
+    let lastStateSignature = "";
+    let latestRuns = [];
+    let latestAgentHealth = {};
+    let runFilter = "";
+    let runStateFilter = "";
+    let timelineTaskId = null;
+    let timelineSeq = 0;
 
     function showError(message) {
       const node = $("run-error");
@@ -246,14 +253,110 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
 
     applyTheme(storedTheme() || "dark");
 
-    function renderRuns(items, health) {
+    function filteredRuns() {
+      const query = runFilter.trim().toLowerCase();
+      return (latestRuns || []).filter((run) => {
+        if (runStateFilter && String(run.state || "") !== runStateFilter) return false;
+        if (!query) return true;
+        return [run.task_id, run.session_id, run.provider, run.model,
+                run.state, run.source, run.error]
+          .some((value) => String(value || "").toLowerCase().includes(query));
+      });
+    }
+
+    function timelineLabel(entry) {
+      const kind = String(entry.event || "");
+      if (kind === "AgentStarted") return "Run started";
+      if (kind === "AgentStepStarted") return "Step " + (entry.step || "?") + " started";
+      if (kind === "AgentToolCallRequested") {
+        return "Tool " + (entry.tool_id || "-") + " requested";
+      }
+      if (kind === "AgentToolCallCompleted") {
+        const outcome = entry.success === false ? "failed" : "succeeded";
+        return "Tool " + (entry.tool_id || "-") + " " + outcome;
+      }
+      if (kind === "AgentStepCompleted") {
+        return "Step " + (entry.step || "?") + " completed (" +
+          (entry.tool_calls || 0) + " tool call" + ((entry.tool_calls || 0) === 1 ? "" : "s") + ")";
+      }
+      if (kind === "AgentCompleted") {
+        return "Run completed" + (entry.content_length
+          ? " · " + entry.content_length + " chars" : "");
+      }
+      if (kind === "AgentFailed") return "Run failed";
+      if (kind === "AgentCancelled") return "Run cancelled";
+      if (kind === "AgentTimedOut") return "Run timed out";
+      if (kind === "AgentLimitReached") {
+        return "Limit reached" + (entry.limit ? " · " + entry.limit : "");
+      }
+      return kind || "Event";
+    }
+
+    function timelineMeta(entry) {
+      const parts = [];
+      if (entry.step) parts.push("step " + entry.step);
+      if (entry.sequence !== undefined) parts.push("call " + entry.sequence);
+      if (entry.duration_ms) parts.push(Math.round(entry.duration_ms) + " ms");
+      if (entry.steps) parts.push(entry.steps + " steps");
+      if (entry.tool_calls) parts.push(entry.tool_calls + " tools");
+      if (entry.provider) parts.push(entry.provider);
+      if (entry.at) {
+        const when = new Date(entry.at);
+        if (!Number.isNaN(when.getTime())) parts.push(when.toLocaleTimeString());
+      }
+      return parts.join(" · ");
+    }
+
+    function renderTimeline(run) {
+      const root = $("timeline");
+      if (!root) return;
+      const items = run.timeline || [];
+      const runId = run.task_id || "run";
+      if (timelineTaskId !== runId) {
+        root.replaceChildren();
+        root.className = "timeline";
+        timelineTaskId = runId;
+        timelineSeq = 0;
+      }
+      if (items.length === 0) {
+        if (timelineSeq === 0) {
+          root.className = "timeline empty";
+          root.textContent = "No execution yet.";
+        }
+        return;
+      }
+      root.className = "timeline";
+      for (const entry of items) {
+        const seq = Number(entry.seq || 0);
+        if (seq <= timelineSeq) continue;
+        timelineSeq = seq;
+        const failed = entry.success === false ||
+          ["AgentFailed", "AgentTimedOut", "AgentLimitReached"].includes(entry.event);
+        const card = text("div", null, failed ? "step bad" : "step ok");
+        card.appendChild(text("div", timelineLabel(entry), ""));
+        const meta = timelineMeta(entry);
+        if (meta) card.appendChild(text("div", meta, "meta"));
+        if (entry.error) {
+          card.appendChild(text("div", String(entry.error).slice(0, 160), "error"));
+        }
+        root.appendChild(card);
+      }
+    }
+
+    function renderRuns(items, health, total) {
+      const note = $("runs-note");
+      if (note) {
+        note.textContent = total
+          ? "Showing " + items.length + " of " + total + " runs."
+          : "";
+      }
       const root = $("runs");
       root.replaceChildren();
       if (!items || items.length === 0) {
         root.className = "empty";
         root.textContent = health && health.available === false
           ? (health.detail || "Agent history unavailable.")
-          : "No runs recorded.";
+          : (total ? "No runs match the current filter." : "No runs recorded.");
         return;
       }
       root.className = "";
@@ -619,26 +722,46 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
         return;
       }
       root.className = "";
+      const groups = new Map();
       for (const item of items) {
-        const card = text("div", null, "approval");
-        const head = text("div", null, "head");
-        const title = document.createElement("div");
-        title.appendChild(text("strong", item.tool_id));
-        title.appendChild(text("span", "  " + (item.tool_name || ""), "muted"));
-        head.appendChild(title);
-        head.appendChild(text("span", item.risk_level, "risk"));
-        card.appendChild(head);
-        card.appendChild(text("div", item.reason || "approval required", "muted"));
-        card.appendChild(text("pre", item.arguments_preview || "(no arguments)", "mono"));
-        const actions = text("div", null, "actions");
-        const approve = text("button", "Approve", "primary");
-        const reject = text("button", "Reject", "danger");
-        approve.addEventListener("click", () => decide(item.request_id, true));
-        reject.addEventListener("click", () => decide(item.request_id, false));
-        actions.appendChild(approve);
-        actions.appendChild(reject);
-        card.appendChild(actions);
-        root.appendChild(card);
+        const key = item.task_id || "unscoped";
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(item);
+      }
+      for (const [taskId, group] of groups) {
+        if (taskId !== "unscoped") {
+          root.appendChild(
+            text("div", "Run " + taskId + " · " + group.length +
+              (group.length === 1 ? " request" : " requests"), "group-head")
+          );
+        }
+        for (const item of group) {
+          const card = text("div", null, "approval");
+          const head = text("div", null, "head");
+          const title = document.createElement("div");
+          title.appendChild(text("strong", item.tool_id));
+          title.appendChild(text("span", "  " + (item.tool_name || ""), "muted"));
+          head.appendChild(title);
+          head.appendChild(text("span", item.risk_level, "risk"));
+          card.appendChild(head);
+          card.appendChild(
+            text("div", "Risk: " + (item.risk_level || "unknown") + " · " +
+              (item.reason || "approval required"), "muted")
+          );
+          if (item.session_id) {
+            card.appendChild(text("div", "Session " + item.session_id, "muted"));
+          }
+          card.appendChild(text("pre", item.arguments_preview || "(no arguments)", "mono"));
+          const actions = text("div", null, "actions");
+          const approve = text("button", "Approve", "primary");
+          const reject = text("button", "Reject", "danger");
+          approve.addEventListener("click", () => decide(item.request_id, true));
+          reject.addEventListener("click", () => decide(item.request_id, false));
+          actions.appendChild(approve);
+          actions.appendChild(reject);
+          card.appendChild(actions);
+          root.appendChild(card);
+        }
       }
     }
 
@@ -732,6 +855,9 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
     }
 
     function render(state) {
+      const signature = JSON.stringify(state);
+      if (signature === lastStateSignature) return;
+      lastStateSignature = signature;
       const status = state.status || {};
       const overall = (status.overall || "unknown").toUpperCase();
       const badge = $("overall");
@@ -755,6 +881,7 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
       const run = state.run || {};
       runActive = !!run.active;
       $("run").disabled = runActive;
+      $("retry").disabled = runActive;
       $("cancel").disabled = !runActive;
       const pending = (run.approvals || []).length;
       const approvalsBadge = $("approvals-count");
@@ -765,11 +892,18 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
         $("run-state").textContent = "running task | plan " +
           (run.plan_id || "-") + " | task " + (run.task_id || "-");
       } else if (run.active) {
+        const provider = current.provider
+          ? " · " + current.provider + (current.model ? "/" + current.model : "")
+          : "";
         $("run-state").textContent = "running · " + (current.state || "starting") +
           " · steps " + (current.steps || 0) + " · tools " + (current.tool_calls || 0) +
-          " · failed " + (current.failed_tool_calls || 0);
+          " · failed " + (current.failed_tool_calls || 0) + provider;
       } else if (run.result) {
-        $("run-state").textContent = "finished · " + (run.result.state || "unknown");
+        const resultProvider = run.result.provider
+          ? " · " + run.result.provider + (run.result.model ? "/" + run.result.model : "")
+          : "";
+        $("run-state").textContent = "finished · " +
+          (run.result.state || "unknown") + resultProvider;
       } else if (run.error) {
         $("run-state").textContent = "failed · " + run.error;
       } else {
@@ -777,12 +911,15 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
       }
       renderOverview(state);
       renderMemoryView(state);
-      renderRuns(state.runs || [], state.agent || {});
+      latestRuns = state.runs || [];
+      latestAgentHealth = state.agent || {};
+      renderRuns(filteredRuns(), latestAgentHealth, latestRuns.length);
       renderPlans(state.plans || [], state.planning || {});
       renderTasks(state.tasks || [], state.task || {});
       renderSubsystems(state);
       renderApprovals(run.approvals || []);
       renderResult(run.result, run.kind, run.error);
+      renderTimeline(run);
       if (activeView === "agent" && openRunId) showRun(openRunId);
       if (activeView === "plans" && openPlanId) showPlan(openPlanId);
       if (activeView === "tasks" && openTaskId) showTask(openTaskId);
@@ -837,6 +974,23 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
       } catch (err) {
         showError(err.message);
       }
+    });
+
+    $("retry").addEventListener("click", () => {
+      if (!$("prompt").value.trim()) {
+        showError("Prompt must not be empty.");
+        return;
+      }
+      $("run-form").requestSubmit();
+    });
+
+    $("run-search").addEventListener("input", (event) => {
+      runFilter = event.target.value;
+      renderRuns(filteredRuns(), latestAgentHealth, latestRuns.length);
+    });
+    $("run-state-filter").addEventListener("change", (event) => {
+      runStateFilter = event.target.value;
+      renderRuns(filteredRuns(), latestAgentHealth, latestRuns.length);
     });
 
     document.querySelectorAll(".nav-item").forEach((button) => {

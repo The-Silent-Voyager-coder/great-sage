@@ -25,6 +25,19 @@ from greatsage.control.views import (
     task_report,
     task_summary,
 )
+from greatsage.events.models import (
+    AGENT_CANCELLED,
+    AGENT_COMPLETED,
+    AGENT_FAILED,
+    AGENT_LIMIT_REACHED,
+    AGENT_STARTED,
+    AGENT_STEP_COMPLETED,
+    AGENT_STEP_STARTED,
+    AGENT_TIMED_OUT,
+    AGENT_TOOL_CALL_COMPLETED,
+    AGENT_TOOL_CALL_REQUESTED,
+    Event,
+)
 from greatsage.exceptions import (
     PlanningUnavailableError,
     PlanningValidationError,
@@ -47,9 +60,41 @@ _MAX_ERROR_TEXT = 4_000
 _MAX_PLANS = 25
 _MAX_TASKS = 25
 _MAX_RUNS = 20
+_MAX_TIMELINE = 200
 _HEALTH_CACHE_SECONDS = 2.0
 _OVERVIEW_CACHE_SECONDS = 2.0
 _OVERVIEW_LIMIT = 5
+
+# Live run timeline: agent-loop events only (metadata, never prompts or
+# argument values). Tool arguments stay in the audit log/events, not here.
+_TIMELINE_EVENTS = (
+    AGENT_STARTED,
+    AGENT_STEP_STARTED,
+    AGENT_TOOL_CALL_REQUESTED,
+    AGENT_TOOL_CALL_COMPLETED,
+    AGENT_STEP_COMPLETED,
+    AGENT_COMPLETED,
+    AGENT_FAILED,
+    AGENT_CANCELLED,
+    AGENT_TIMED_OUT,
+    AGENT_LIMIT_REACHED,
+)
+_TIMELINE_KEYS = (
+    "step",
+    "sequence",
+    "tool_id",
+    "request_id",
+    "success",
+    "duration_ms",
+    "state",
+    "tool_calls",
+    "steps",
+    "provider",
+    "content_length",
+    "error",
+    "reason",
+    "limit",
+)
 
 
 class ControlValidationError(ValueError):
@@ -90,10 +135,72 @@ class ControlState:
         self._overview_lock = threading.Lock()
         self._overview: dict[str, Any] = {}
         self._overview_at = 0.0
+        self._timeline_lock = threading.Lock()
+        self._timeline: list[dict[str, Any]] = []
+        self._timeline_seq = 0
+        self._timeline_task_id: str | None = None
+        self._subscriptions: list[Any] = []
+        bus = getattr(runtime, "bus", None)
+        if bus is not None and hasattr(bus, "subscribe"):
+            for event_type in _TIMELINE_EVENTS:
+                try:
+                    self._subscriptions.append(bus.subscribe(self._on_agent_event, event_type))
+                except Exception:  # a closed/fake bus must never break the page
+                    log.debug(
+                        "control-plane event subscription failed",
+                        exc_info=True,
+                        extra={"component": "control"},
+                    )
 
     @property
     def token(self) -> str:
         return self._token
+
+    def close(self) -> None:
+        """Release the event subscriptions owned by this state."""
+        bus = getattr(self._runtime, "bus", None)
+        if bus is not None and hasattr(bus, "unsubscribe"):
+            for sub in self._subscriptions:
+                try:
+                    bus.unsubscribe(sub)
+                except Exception:
+                    log.debug(
+                        "control-plane event unsubscribe failed",
+                        exc_info=True,
+                        extra={"component": "control"},
+                    )
+        self._subscriptions.clear()
+
+    def _on_agent_event(self, event: Event) -> None:
+        """Record one bounded, metadata-only live timeline entry."""
+        payload = dict(event.payload or {})
+        with self._lock:
+            if self._kind != "agent":
+                return
+            thread = self._thread
+            if thread is None or not thread.is_alive():
+                return
+            if self._timeline_task_id is None:
+                self._timeline_task_id = event.task_id
+            elif event.task_id != self._timeline_task_id:
+                return
+            entry: dict[str, Any] = {
+                "event": event.type,
+                "at": event.timestamp.isoformat(),
+            }
+            for key in _TIMELINE_KEYS:
+                if key in payload and payload[key] is not None:
+                    entry[key] = payload[key]
+            if entry.get("error"):
+                error_text = entry["error"]
+                redacted = redact_secrets(str(error_text)) or ""
+                entry["error"] = redacted[:200]
+            with self._timeline_lock:
+                self._timeline_seq += 1
+                entry["seq"] = self._timeline_seq
+                self._timeline.append(entry)
+                if len(self._timeline) > _MAX_TIMELINE:
+                    del self._timeline[: -_MAX_TIMELINE]
 
     # --- agent execution ------------------------------------------------
 
@@ -215,6 +322,8 @@ class ControlState:
             task_id = self._task_id
             result = dict(self._last_result) if self._last_result is not None else None
             error = self._last_error
+            with self._timeline_lock:
+                timeline = list(self._timeline)
         pending = [item.to_dict() for item in broker.pending()] if broker else []
         if result:
             task_id = result.get("task_id") or result.get("id") or task_id
@@ -228,6 +337,7 @@ class ControlState:
             "finished_at": finished_at,
             "result": result,
             "error": error,
+            "timeline": timeline,
             "approvals": pending,
         }
 
@@ -376,6 +486,10 @@ class ControlState:
             self._started_at = time.time()
             self._finished_at = None
             self._last_result = None
+            self._timeline_seq = 0
+            self._timeline_task_id = None
+            with self._timeline_lock:
+                self._timeline.clear()
             self._last_error = None
             thread = threading.Thread(
                 target=target,

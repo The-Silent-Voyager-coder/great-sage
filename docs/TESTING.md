@@ -312,7 +312,8 @@ Coverage:
   test_control_views.py` (redaction, truncation, step-output omission),
   `tests/unit/control/test_control_server.py` (plan/task reads, explicit
   approval bodies, READY gate, cross-kind one-execution limit, task
-  cancel/resume), and `tests/integration/test_control_plane_tasks.py` (real
+  cancel/resume, bounded metadata-only live timeline), and
+  `tests/integration/test_control_plane_tasks.py` (real
   runtime `TaskService.run` from the control state worker thread). The
   latter also guards SQLite repository cross-thread use (`check_same_thread=
   False` with the existing RLock), which the HTTP/worker split requires.

@@ -34,9 +34,10 @@ human control surface around it:
 - Failed task steps are retried on explicit resume.
 - Local control plane: `greatsage serve` exposes a loopback-only dashboard
   with an Overview landing page (health, current run, approvals, memory,
-  workspace, delegation, plans, tasks) plus pending approvals, bounded agent
-  runs, explicit approved READY plan/task runs, and persisted recent-run
-  metadata through the same pipeline.
+  workspace, delegation, plans, tasks), a bounded live agent timeline,
+  grouped approval cards, run-history search/state filters, pending approvals,
+  bounded agent runs, explicit approved READY plan/task runs, and persisted
+  recent-run metadata through the same pipeline.
 - Local MCP bridge: `greatsage mcp serve --stdio` exposes only
   `mcp.allowed_tools` (read-only by default) through the normal
   `ToolService` policy/approval/audit pipeline; normal `greatsage chat`

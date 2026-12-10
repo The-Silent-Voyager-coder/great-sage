@@ -173,6 +173,9 @@ Fallback rules:
 `AGENT_*` events carry ids/reasons only — prompts, tool-argument values,
 model output, and secrets are never published. `AGENT_COMPLETED` carries
 `content_length`; the final text stays in the `AgentResult`/control state.
+The control plane's `run.timeline` is derived from these same events and
+keeps bounded metadata only (event type, step/sequence, tool id, success,
+duration, redacted error), never prompts or argument values.
 Phase 4 `TOOL_*` events keep flowing for every real execution. Exact order for one tool call:
 
 ```text

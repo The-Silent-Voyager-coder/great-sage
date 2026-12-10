@@ -1,8 +1,8 @@
 # Dashboard UI Plan & Progress
 
 > Working plan for the browser control plane (`greatsage serve`).
-> Branch: `feat/dashboard-overview` | PR #37.
-> Last updated: 2026-12-09.
+> Branch: `main` · Phase 1 merged (PR #37) · Phase 2 in progress.
+> Last updated: 2026-12-10.
 
 Legend: `[x]` done · `[~]` in progress · `[ ]` not started · `[!]` needs a decision.
 
@@ -56,7 +56,7 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` not started · `[!]` needs a de
 - [ ] Visual browser check at 1280px and 375px widths.
 - [x] Update `docs/INTERFACES.md` section 13 and `README.md` if the surface changes.
 - [x] Commit, push, and open PR #37.
-- [ ] Wait for green CI, merge, return to `main`.
+- [x] Wait for green CI, merge, return to `main` (PR #37, 2026-12-10).
 
 ### Phase 1 acceptance criteria
 
@@ -70,12 +70,16 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` not started · `[!]` needs a de
 
 ## Phase 2 — Agent + Approvals
 
-- [ ] Live run timeline (steps, tool calls, approval gates, completion).
-- [ ] Approval inbox grouped by run, with risk explanation and redacted previews.
-- [ ] Run history filters/search; final answer for the current/last run.
-- [ ] Provider/model/token usage display (metadata only).
-- [ ] Server-sent events or incremental polling; no full-page re-render.
-- [ ] Cancel and retry controls that preserve the existing gates.
+- [x] Live run timeline (steps, tool calls, approval gates, completion) from a
+      bounded, metadata-only event feed (`run.timeline` in `/api/state`).
+- [x] Approval inbox grouped by run, with risk explanation and redacted previews.
+- [x] Run history filters/search; final answer for the current/last run.
+- [~] Provider/model shown for the current/last run; token usage is not
+      reported by the local provider yet, so nothing is fabricated.
+- [~] Incremental polling: identical snapshots skip rendering and timeline
+      entries append by sequence; SSE is not needed for the 1-second poll.
+- [x] Cancel and re-run-prompt controls that preserve the existing gates;
+      a denied action is never retried automatically.
 
 ## Phase 3 — Plans + Tasks + Workspace
 
@@ -87,7 +91,8 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` not started · `[!]` needs a de
 
 ## Phase 4 — Memory
 
-- [ ] Add a deliberate `memory add/remember` CLI/API path (none exists today).
+- [x] Deliberate `memory add` CLI path — PR #39 merged (`--text`, type/source/
+      provenance/confidence/session/expiry, hidden content by default).
 - [ ] Browse/search/filter memories.
 - [ ] Edit, delete, and reveal content with explicit confirmation.
 - [ ] Semantic-search toggle and reindex action.
@@ -104,9 +109,8 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` not started · `[!]` needs a de
 
 ## Phase 6 — Voice / Vision / Delegation / Scheduler / Telegram
 
-- [!] Fix `vision.capture`/`vision.locate` risk: currently `SAFE`/auto-allowed,
-      while `docs/SECURITY_MODEL.md` §11 requires screen capture to be
-      at least `ASK`-gated.
+- [x] Fix `vision.capture`/`vision.locate` risk: now `medium`/ASK-gated,
+      matching `docs/SECURITY_MODEL.md` §11 (PR #38).
 - [ ] Voice panel: health, warmup, mic test, ephemeral transcript, TTS test.
 - [ ] Vision panel: health, explicit capture, describe/locate/compare.
 - [ ] Delegation panel: start, monitor, permission queue, cancel; requires

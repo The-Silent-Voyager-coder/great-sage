@@ -14,6 +14,16 @@ import pytest
 
 from greatsage.control.server import ControlServer
 from greatsage.control.state import ControlState, ControlValidationError
+from greatsage.events.bus import EventBus
+from greatsage.events.models import (
+    AGENT_COMPLETED,
+    AGENT_STARTED,
+    AGENT_STEP_COMPLETED,
+    AGENT_STEP_STARTED,
+    AGENT_TOOL_CALL_COMPLETED,
+    AGENT_TOOL_CALL_REQUESTED,
+    Event,
+)
 from greatsage.exceptions import PlanningValidationError, TaskValidationError
 from greatsage.tools.models import ApprovalOutcome, ToolRequest, ToolRisk
 
@@ -329,6 +339,85 @@ class _FakeDelegation:
         ][:limit]
 
 
+class _TimelineResult(_FakeResult):
+    def to_dict(self) -> dict[str, Any]:
+        data = super().to_dict()
+        data["task_id"] = "task_timeline"
+        return data
+
+
+class _PublishingAgent(_FakeAgent):
+    """Publishes the same AGENT_* sequence the orchestrator emits."""
+
+    def __init__(self, bus: EventBus) -> None:
+        super().__init__()
+        self.bus = bus
+
+    def run(self, prompt: str, **kwargs: Any) -> _FakeResult:
+        task_id = "task_timeline"
+        for event in (
+            Event(
+                type=AGENT_STARTED,
+                source="agent",
+                task_id=task_id,
+                payload={"provider": "fake", "prompt_chars": len(prompt)},
+            ),
+            Event(
+                type=AGENT_STEP_STARTED,
+                source="agent",
+                task_id=task_id,
+                payload={"step": 1},
+            ),
+            Event(
+                type=AGENT_TOOL_CALL_REQUESTED,
+                source="agent",
+                task_id=task_id,
+                payload={"step": 1, "sequence": 0, "tool_id": "system.info",
+                         "request_id": "req_timeline"},
+            ),
+            Event(
+                type=AGENT_TOOL_CALL_COMPLETED,
+                source="agent",
+                task_id=task_id,
+                payload={"step": 1, "sequence": 0, "tool_id": "system.info",
+                         "success": True, "duration_ms": 4.0},
+            ),
+            Event(
+                type=AGENT_STEP_COMPLETED,
+                source="agent",
+                task_id=task_id,
+                payload={"step": 1, "state": "processing_result", "tool_calls": 1},
+            ),
+            Event(
+                type=AGENT_COMPLETED,
+                source="agent",
+                task_id=task_id,
+                payload={"steps": 1, "tool_calls": 1, "duration_ms": 9.0,
+                         "content_length": 12},
+            ),
+        ):
+            self.bus.publish_nowait(event)
+        return _TimelineResult("completed")
+
+
+class _FloodAgent(_FakeAgent):
+    def __init__(self, bus: EventBus) -> None:
+        super().__init__()
+        self.bus = bus
+
+    def run(self, prompt: str, **kwargs: Any) -> _FakeResult:
+        for step in range(1, 251):
+            self.bus.publish_nowait(
+                Event(
+                    type=AGENT_STEP_STARTED,
+                    source="agent",
+                    task_id="task_timeline",
+                    payload={"step": step},
+                )
+            )
+        return _TimelineResult("completed")
+
+
 class _FakeRuntime:
     def __init__(self) -> None:
         self.agent = _FakeAgent()
@@ -394,6 +483,53 @@ def _wait_for(predicate: Any, timeout: float = 5.0) -> Any:
             return value
         time.sleep(0.02)
     raise AssertionError("condition did not become true")
+
+
+def test_live_agent_timeline_records_metadata_only() -> None:
+    runtime = _FakeRuntime()
+    bus = EventBus()
+    runtime.bus = bus
+    runtime.agent = _PublishingAgent(bus)
+    state = ControlState(runtime, token="test-token")
+    try:
+        state.start_agent("inspect the machine")
+        _wait_for(lambda: not state.run_snapshot()["active"])
+        run = state.run_snapshot()
+        timeline = run["timeline"]
+        assert [entry["event"] for entry in timeline] == [
+            AGENT_STARTED,
+            AGENT_STEP_STARTED,
+            AGENT_TOOL_CALL_REQUESTED,
+            AGENT_TOOL_CALL_COMPLETED,
+            AGENT_STEP_COMPLETED,
+            AGENT_COMPLETED,
+        ]
+        assert timeline[0]["provider"] == "fake"
+        assert timeline[3]["success"] is True
+        assert all("prompt" not in entry and "arguments" not in entry for entry in timeline)
+        assert all(entry["seq"] == index for index, entry in enumerate(timeline, 1))
+        assert bus.subscriber_count == 10
+    finally:
+        state.close()
+    assert bus.subscriber_count == 0
+
+
+def test_live_agent_timeline_is_bounded() -> None:
+    runtime = _FakeRuntime()
+    bus = EventBus()
+    runtime.bus = bus
+    runtime.agent = _FloodAgent(bus)
+    state = ControlState(runtime, token="test-token")
+    try:
+        state.start_agent("flood the timeline")
+        _wait_for(lambda: not state.run_snapshot()["active"])
+        timeline = state.run_snapshot()["timeline"]
+        assert len(timeline) == 200
+        assert timeline[0]["seq"] == 51
+        assert timeline[-1]["seq"] == 250
+        assert timeline[-1]["step"] == 250
+    finally:
+        state.close()
 
 
 def test_control_page_and_token_gate(control_server: Any) -> None:

@@ -30,6 +30,23 @@ def test_dashboard_has_navigation_shell_and_overview() -> None:
     assert "showView(location.hash" in INDEX_HTML
 
 
+def test_dashboard_agent_view_has_timeline_and_run_filters() -> None:
+    for target in ("timeline", "run-search", "run-state-filter", "runs-note", "retry"):
+        assert f'id="{target}"' in INDEX_HTML
+    assert "function renderTimeline(run)" in INDEX_HTML
+    assert "timelineSeq" in INDEX_HTML
+    assert "function filteredRuns()" in INDEX_HTML
+    assert "No runs match the current filter." in INDEX_HTML
+    assert '"Run " + taskId' in INDEX_HTML
+    assert "renderTimeline(run);" in INDEX_HTML
+    assert "requestSubmit()" in INDEX_HTML
+
+
+def test_dashboard_skips_identical_state_renders() -> None:
+    assert "const signature = JSON.stringify(state);" in INDEX_HTML
+    assert "if (signature === lastStateSignature) return;" in INDEX_HTML
+
+
 def test_dashboard_renders_subsystem_health_and_pending_badge() -> None:
     assert 'id="subsystems"' in INDEX_HTML
     assert 'id="approvals-count"' in INDEX_HTML
