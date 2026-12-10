@@ -90,14 +90,14 @@ def test_register_vision_tools() -> None:
     assert "vision.locate" in registry.list_ids()
     assert "vision.compare" in registry.list_ids()
     info = registry.describe("vision.capture")
-    assert info["risk_level"] == "safe"
+    assert info["risk_level"] == "medium"
     assert "output_path" in info["input_schema"]["properties"]
 
 
-def test_tools_declare_safe_read_risk() -> None:
-    assert VisionCaptureTool().risk_level is ToolRisk.SAFE
+def test_tools_declare_risk_levels() -> None:
+    assert VisionCaptureTool().risk_level is ToolRisk.MEDIUM
     assert VisionDescribeTool().risk_level is ToolRisk.SAFE
-    assert VisionLocateTool().risk_level is ToolRisk.SAFE
+    assert VisionLocateTool().risk_level is ToolRisk.MEDIUM
     assert VisionCompareTool().risk_level is ToolRisk.SAFE
     assert VisionCaptureTool().PATH_ARGUMENTS == ("output_path",)
     assert VisionDescribeTool().PATH_ARGUMENTS == ("capture_path",)
@@ -300,6 +300,7 @@ def test_service_pipeline_executes_vision_capture(tmp_path: Path) -> None:
     service.start(load_config(str(write_config(tmp_path))).config)
     # Vision tools are registered by ToolService.start (Phase 8 wiring).
     assert "vision.capture" in service.registry().list_ids()
+    service.approval = DeterministicApprovalProvider(ApprovalOutcome.APPROVED)
     request = ToolRequest(
         request_id=uuid.uuid4().hex,
         tool_id="vision.capture",
@@ -310,6 +311,22 @@ def test_service_pipeline_executes_vision_capture(tmp_path: Path) -> None:
     assert result.success
     assert result.output is not None
     assert result.output["format"] == "bmp"
+
+
+def test_screen_capture_is_denied_without_approval(tmp_path: Path) -> None:
+    service = ToolService()
+    service.start(load_config(str(write_config(tmp_path))).config)
+    request = ToolRequest(
+        request_id=uuid.uuid4().hex,
+        tool_id="vision.capture",
+        arguments={"width": 32, "height": 20},
+        source="test",
+    )
+    try:
+        service.execute(request)
+    except ToolPermissionDeniedError:
+        return
+    raise AssertionError("screen capture must not run without approval")
 
 
 def test_pipeline_denies_outside_roots(tmp_path: Path) -> None:
@@ -330,7 +347,17 @@ def test_pipeline_denies_outside_roots(tmp_path: Path) -> None:
     raise AssertionError("expected ToolPermissionDeniedError")
 
 
-def test_normal_mode_allows_safe_vision() -> None:
+def test_normal_mode_asks_for_screen_capture() -> None:
     policy = SecurityPolicy(ToolSecurityMode.NORMAL)
-    request = ToolRequest(request_id="r1", tool_id="vision.capture", arguments={}, source="test")
-    assert policy.evaluate(request, VisionCaptureTool())[0] is ToolDecision.ALLOW
+    for tool in (VisionCaptureTool(), VisionLocateTool()):
+        assert tool.risk_level is ToolRisk.MEDIUM
+        request = ToolRequest(request_id="r1", tool_id=tool.id, arguments={}, source="test")
+        assert policy.evaluate(request, tool)[0] is ToolDecision.ASK
+
+
+def test_normal_mode_allows_stored_frame_inspection() -> None:
+    policy = SecurityPolicy(ToolSecurityMode.NORMAL)
+    for tool in (VisionDescribeTool(), VisionCompareTool()):
+        assert tool.risk_level is ToolRisk.SAFE
+        request = ToolRequest(request_id="r1", tool_id=tool.id, arguments={}, source="test")
+        assert policy.evaluate(request, tool)[0] is ToolDecision.ALLOW

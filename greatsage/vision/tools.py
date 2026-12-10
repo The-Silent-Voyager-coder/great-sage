@@ -69,7 +69,9 @@ class VisionCaptureTool(BaseTool):
     name = "Vision capture"
     description = "Capture a bounded local screen frame (GDI on Windows, stub fallback; BMP)."
     version = "1.0.0"
-    risk_level = ToolRisk.SAFE
+    # Screen pixels are secret-dense; capture is ASK-gated like gui.screenshot
+    # (docs/SECURITY_MODEL.md section 11), never auto-allowed.
+    risk_level = ToolRisk.MEDIUM
     category = ToolCategory.SYSTEM
     capabilities: tuple[str, ...] = ("observe",)
     PATH_ARGUMENTS: tuple[str, ...] = ("output_path",)
@@ -242,7 +244,9 @@ class VisionLocateTool(BaseTool):
         "centers (metadata only; optional .bmp output_path)."
     )
     version = "1.0.0"
-    risk_level = ToolRisk.SAFE
+    # This tool captures in one step, so it carries the same ASK gate as
+    # vision.capture rather than riding on a separate approved call.
+    risk_level = ToolRisk.MEDIUM
     category = ToolCategory.SYSTEM
     capabilities: tuple[str, ...] = ("observe",)
     PATH_ARGUMENTS: tuple[str, ...] = ("output_path",)
