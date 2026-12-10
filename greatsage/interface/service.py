@@ -47,6 +47,10 @@ _DELEGATION_KEEP = (
     "diff_available",
 )
 
+# Workspace records can carry a full bounded structure tree; the overview
+# only needs identity and type. `greatsage workspace info` has the detail.
+_WORKSPACE_KEEP = ("id", "root", "name", "project_type", "scanned_at")
+
 
 def _project(item: dict[str, Any], keys: tuple[str, ...] | None = None) -> dict[str, Any]:
     if keys is None:
@@ -212,7 +216,10 @@ class HudService:
     @staticmethod
     def _read_workspace(runtime: Runtime, limit: int) -> dict[str, Any]:
         items = runtime.workspace.list()
-        return {"count": len(items), "workspaces": [_project(item) for item in items[:limit]]}
+        return {
+            "count": len(items),
+            "workspaces": [_project(item, _WORKSPACE_KEEP) for item in items[:limit]],
+        }
 
     @staticmethod
     def _read_planning(runtime: Runtime, limit: int) -> dict[str, Any]:
