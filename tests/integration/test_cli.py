@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 from pathlib import Path
 
 import pytest
@@ -281,6 +283,140 @@ def test_memory_health_with_invalid_config(
     code = main(["memory", "health", "--config", str(invalid_config_yaml)])
     assert code == EXIT_INVALID
     assert "Configuration error:" in capsys.readouterr().err
+
+
+def test_memory_add_round_trip(
+    valid_config_yaml: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code = main(
+        [
+            "memory", "add",
+            "--text", "the daily driver note",
+            "--source", "cli-add",
+            "--confidence", "0.9",
+            "--json",
+            "--config", str(valid_config_yaml),
+        ]
+    )
+    assert code == EXIT_OK
+    data = json.loads(capsys.readouterr().out)
+    assert data["id"].startswith("mem_")
+    assert data["type"] == "long_term"
+    assert data["source"] == "cli-add"
+    assert data["provenance"] == "user_explicit"
+    assert data["confidence"] == 0.9
+    assert "content" not in data
+
+    code = main(
+        ["memory", "get", data["id"], "--content", "--config", str(valid_config_yaml)]
+    )
+    assert code == EXIT_OK
+    assert "the daily driver note" in capsys.readouterr().out
+
+
+def test_memory_add_content_is_hidden_by_default(
+    valid_config_yaml: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = "preferred editor is vim"
+    code = main(["memory", "add", "--text", text, "--config", str(valid_config_yaml)])
+    assert code == EXIT_OK
+    out = capsys.readouterr().out
+    assert "Saved memory." in out
+    assert text not in out
+    match = re.search(r"mem_[0-9a-f]+", out)
+    assert match is not None
+
+    code = main(
+        ["memory", "get", match.group(0), "--content", "--config", str(valid_config_yaml)]
+    )
+    assert code == EXIT_OK
+    assert text in capsys.readouterr().out
+
+
+def test_memory_add_show_content(
+    valid_config_yaml: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code = main(
+        [
+            "memory", "add",
+            "--text", "remember the milk",
+            "--json", "--show-content",
+            "--config", str(valid_config_yaml),
+        ]
+    )
+    assert code == EXIT_OK
+    assert json.loads(capsys.readouterr().out)["content"] == "remember the milk"
+
+
+def test_memory_add_rejects_unknown_type(
+    valid_config_yaml: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code = main(
+        ["memory", "add", "--text", "x", "--type", "bogus", "--config", str(valid_config_yaml)]
+    )
+    assert code == EXIT_INVALID
+    assert "invalid memory type" in capsys.readouterr().err
+
+
+def test_memory_add_rejects_bad_confidence(
+    valid_config_yaml: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code = main(
+        [
+            "memory", "add",
+            "--text", "x",
+            "--confidence", "1.5",
+            "--config", str(valid_config_yaml),
+        ]
+    )
+    assert code == EXIT_INVALID
+    assert "confidence" in capsys.readouterr().err
+
+
+def test_memory_add_expiry_requires_offset(
+    valid_config_yaml: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code = main(
+        [
+            "memory", "add",
+            "--text", "x",
+            "--expires-at", "2099-01-01T00:00:00",
+            "--config", str(valid_config_yaml),
+        ]
+    )
+    assert code == EXIT_INVALID
+    assert "timezone offset" in capsys.readouterr().err
+
+
+def test_memory_add_expiry_must_be_future(
+    valid_config_yaml: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code = main(
+        [
+            "memory", "add",
+            "--text", "x",
+            "--expires-at", "2000-01-01T00:00:00+00:00",
+            "--config", str(valid_config_yaml),
+        ]
+    )
+    assert code == EXIT_INVALID
+    assert "future" in capsys.readouterr().err
+
+
+def test_memory_add_expiry_accepts_utc_z(
+    valid_config_yaml: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code = main(
+        [
+            "memory", "add",
+            "--text", "expiring fact",
+            "--expires-at", "2099-01-01T00:00:00Z",
+            "--json",
+            "--config", str(valid_config_yaml),
+        ]
+    )
+    assert code == EXIT_OK
+    assert json.loads(capsys.readouterr().out)["expires_at"].startswith("2099-01-01T00:00:00")
 
 
 def test_memory_stats_empty(valid_config_yaml: Path, capsys: pytest.CaptureFixture[str]) -> None:

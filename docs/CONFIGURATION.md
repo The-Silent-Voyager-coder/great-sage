@@ -224,7 +224,8 @@ Semantics:
   first use. Must be an absolute path.
 - `auto_save_conversations` exists in the schema but is **forbidden to
   enable** in Phase 3: memory writes require a deliberate save decision
-  (`remember()`). Validation enforces `false`.
+  (`greatsage memory add --text …` or `remember()`). Validation enforces
+  `false`.
 - `default_confidence` is the confidence applied when a `remember()` call
   does not specify one; values outside 0.0–1.0 are refused.
 - `retention_days` sets the default expiration for WORKING and EPISODIC
@@ -235,9 +236,11 @@ Environment overrides use the double-underscore convention:
 `GREATSAGE_MEMORY__DATABASE_PATH`, `GREATSAGE_MEMORY__DEFAULT_CONFIDENCE`,
 `GREATSAGE_MEMORY__RETENTION_DAYS`.
 
-CLI: `greatsage memory health|stats|list|get|delete|search [--config PATH]
-[--json]`. `memory health` exits `1` when the subsystem is unavailable
-(e.g. corrupted database — the file is kept as-is), `2` on config errors.
+CLI: `greatsage memory health|add|stats|list|get|delete|search [--config PATH]
+[--json]`. `memory add --text …` is the deliberate write path; content is
+hidden unless `--show-content`. `memory health` exits `1` when the subsystem
+is unavailable (e.g. corrupted database — the file is kept as-is), `2` on
+config errors.
 
 ## 9. Tool Security Configuration (Phase 4)
 

@@ -106,7 +106,8 @@ lines become redacted `raw` records rather than crashing the view.
   database is a local file under `C:\GREATSAGE\data\` (config-overridable).
 - **No automatic conversation storage.** `auto_save_conversations` cannot be
   enabled — validation refuses `true` with an explicit error. Memory writes
-  always require a deliberate save decision.
+  always require a deliberate save decision (`greatsage memory add --text …`
+  or a direct `remember()` call).
 - **Events and logs carry no content.** `MemoryCreated/Updated/Deleted/
   Expired/Retrieved` payloads and INFO-level logs contain only
   `memory_id`, `memory_type`, `source`, `provenance`, `session_id`. The CLI

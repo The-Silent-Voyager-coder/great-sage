@@ -292,6 +292,9 @@ greatsage ai health [--config PATH] [--json]     → provider health (exit 1 if 
 greatsage ai providers [--config PATH] [--json]  → registered providers + capabilities
 greatsage ai benchmark [--config PATH] [--json]  → read-only hardware diagnostics
 greatsage memory health [--config PATH] [--json] → memory subsystem health (exit 1 if unavailable)
+greatsage memory add --text TEXT [--type TYPE] [--source SOURCE] [--provenance KIND]
+        [--confidence 0.0..1.0] [--session ID] [--expires-at ISO8601]
+        [--show-content] [--config PATH] [--json] → deliberate save (never automatic)
 greatsage memory stats [--config PATH] [--json]  → counts by type + subsystem state
 greatsage memory list [--config PATH] [--json] [--content] [filters] [--limit N] [--offset N]
 greatsage memory get ID [--config PATH] [--json] [--content] [--include-expired] [--include-deleted]

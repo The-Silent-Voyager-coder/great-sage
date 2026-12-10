@@ -8,6 +8,8 @@ Commands:
     greatsage ai providers [--config PATH]       list registered AI providers
     greatsage ai benchmark [--config PATH]       read-only hardware benchmark
     greatsage memory health [--config PATH]      memory database health
+    greatsage memory add --text "…" [--config PATH]
+            save one memory (deliberate, auditable; never automatic)
     greatsage memory list [--config PATH]        list memories (filters + ranking)
     greatsage memory get <id> [--config PATH]    show one memory
     greatsage memory delete <id> [--config PATH] delete a memory (auditable)
@@ -311,6 +313,37 @@ def _build_parser() -> argparse.ArgumentParser:
         "--config", metavar="PATH", default=None, help="configuration file to use"
     )
     mem_health.add_argument("--json", action="store_true", help="machine-readable output")
+
+    mem_add = memory_sub.add_parser("add", help="save one memory (deliberate, auditable)")
+    mem_add.add_argument(
+        "--text", metavar="TEXT", required=True,
+        help="memory text to save (writes are deliberate, never automatic)",
+    )
+    mem_add.add_argument(
+        "--config", metavar="PATH", default=None, help="configuration file to use"
+    )
+    mem_add.add_argument("--json", action="store_true", help="machine-readable output")
+    mem_add.add_argument(
+        "--show-content", action="store_true",
+        help="include the saved content in the output (hidden by default)",
+    )
+    mem_add.add_argument(
+        "--type", metavar="TYPE", default="long_term",
+        help=f"memory type in {sorted(t.value for t in MemoryType)} (default long_term)",
+    )
+    mem_add.add_argument("--source", metavar="SOURCE", default="user", help="source label")
+    mem_add.add_argument(
+        "--provenance", metavar="KIND", default="user_explicit", help="provenance kind"
+    )
+    mem_add.add_argument(
+        "--confidence", metavar="VALUE", type=float, default=None,
+        help="confidence 0.0..1.0 (default: memory.default_confidence)",
+    )
+    mem_add.add_argument("--session", metavar="ID", default=None, help="session isolation context")
+    mem_add.add_argument(
+        "--expires-at", metavar="ISO8601", default=None,
+        help="future expiry with a timezone offset (e.g. 2027-01-01T00:00:00+00:00)",
+    )
 
     mem_list = memory_sub.add_parser("list", help="list memories (ranked)")
     mem_list.add_argument(
@@ -943,6 +976,81 @@ def _cmd_memory_health(args: argparse.Namespace) -> int:
                 print(f"  {key:<13} {data[key]}")
         print(f"  database     {data.get('database_path', '')}")
     return EXIT_OK if data.get("available", False) else EXIT_FAILURE
+
+
+def _parse_memory_expires_at(value: str | None) -> datetime | None:
+    if value is None:
+        return None
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError as exc:
+        raise MemoryValidationError(
+            f"invalid --expires-at: {value!r} "
+            "(expected ISO-8601, e.g. 2027-01-01T00:00:00+00:00)"
+        ) from exc
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise MemoryValidationError(
+            "--expires-at must include a timezone offset "
+            "(e.g. 2027-01-01T00:00:00+00:00)"
+        )
+    parsed = parsed.astimezone(UTC)
+    if parsed <= datetime.now(UTC):
+        raise MemoryValidationError("--expires-at must be in the future")
+    return parsed
+
+
+def _cmd_memory_add(args: argparse.Namespace) -> int:
+    try:
+        memory_type = _memory_type_from_args(args.type) or MemoryType.LONG_TERM
+        expires_at = _parse_memory_expires_at(args.expires_at)
+    except MemoryValidationError as exc:
+        print(f"greatsage memory add: {exc}", file=sys.stderr)
+        return EXIT_INVALID
+    try:
+        runtime = _memory_runtime(args)
+    except ConfigurationError as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_INVALID
+    try:
+        memory = runtime.memory.remember(
+            args.text,
+            memory_type=memory_type,
+            source=args.source,
+            provenance=args.provenance,
+            confidence=args.confidence,
+            expires_at=expires_at,
+            session_id=args.session,
+        )
+    except MemoryValidationError as exc:
+        print(f"greatsage memory add: {exc}", file=sys.stderr)
+        return EXIT_INVALID
+    except MemoryError as exc:
+        print(f"greatsage memory add: {exc}", file=sys.stderr)
+        return EXIT_FAILURE
+    finally:
+        asyncio.run(runtime.stop())
+    if args.json:
+        print(json.dumps(memory.to_dict(include_content=args.show_content), indent=2))
+        return EXIT_OK
+    print("Saved memory.")
+    print(f"  id           {memory.id}")
+    print(f"  type         {memory.memory_type.value}")
+    print(f"  source       {memory.source}")
+    print(f"  provenance   {memory.provenance}")
+    print(f"  confidence   {memory.confidence:.2f}")
+    print(f"  expires_at   {memory.expires_at.isoformat() if memory.expires_at else '-'}")
+    print(f"  session_id   {memory.session_id or '-'}")
+    if args.show_content:
+        text = (
+            memory.content
+            if isinstance(memory.content, str)
+            else json.dumps(memory.content)
+        )
+        print(f"  content      {text}")
+    return EXIT_OK
 
 
 def _cmd_memory_list(args: argparse.Namespace) -> int:
@@ -3375,6 +3483,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "memory":
         if args.memory_command == "health":
             return _cmd_memory_health(args)
+        if args.memory_command == "add":
+            return _cmd_memory_add(args)
         if args.memory_command == "list":
             return _cmd_memory_list(args)
         if args.memory_command == "get":
@@ -3390,7 +3500,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.memory_command == "reindex":
             return _cmd_memory_reindex(args)
         parser.error(
-            "memory requires a subcommand: health, list, get, delete, stats, search, digest, reindex"  # noqa: E501
+            "memory requires a subcommand: health, add, list, get, delete, stats, "
+            "search, digest, reindex"
         )
     if args.command == "tools":
         if args.tools_command == "list":
