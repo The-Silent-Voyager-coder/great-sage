@@ -75,7 +75,9 @@ class HudService:
                     name=name, available=True, data=reader(runtime, validated_limit)
                 )
             except Exception as exc:  # failure isolation: degrade, never raise
-                log.warning(
+                # The degraded state is returned to the caller, so dashboard
+                # polling does not need a warning-level log line every sweep.
+                log.debug(
                     "hud section degraded",
                     extra={"component": "interface", "section": name, "error": str(exc)},
                 )
