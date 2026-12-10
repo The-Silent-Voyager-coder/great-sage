@@ -211,7 +211,10 @@ Without changing the §2 risk vocabulary or the allow/ask/deny matrix:
 - **Microphone and screen are sensors, not inputs.** Capture (mic audio,
   screenshots) requires explicit user enablement and is treated as at least
   `ASK`-gated `READ`: no background capture, no capture inside delegated or
-  autonomous runs without a fresh approval.
+  autonomous runs without a fresh approval. The shipped `vision.capture` and
+  `vision.locate` tools are `medium` risk, so the default `normal` mode asks;
+  `vision.describe`/`vision.compare` inspect frames the caller already has and
+  stay `safe`.
 - **Transcripts and pixels are untrusted.** STT output and on-screen text
   are attacker-influenced data (prompt injection via spoken/web content):
   they enter the agent loop as `Message.user`-equivalent content, never as
