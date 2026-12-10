@@ -1,7 +1,7 @@
 # Dashboard UI Plan & Progress
 
 > Working plan for the browser control plane (`greatsage serve`).
-> Branch: `feat/dashboard-overview`.
+> Branch: `feat/dashboard-overview` ? PR #37.
 > Last updated: 2026-12-09.
 
 Legend: `[x]` done · `[~]` in progress · `[ ]` not started · `[!]` needs a decision.
@@ -55,7 +55,8 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` not started · `[!]` needs a de
 - [x] Smoke-test the `greatsage serve` page and `/api/state` against a real runtime.
 - [ ] Visual browser check at 1280px and 375px widths.
 - [x] Update `docs/INTERFACES.md` section 13 and `README.md` if the surface changes.
-- [ ] Commit, push, open PR, wait for green CI, merge, return to `main`.
+- [x] Commit, push, and open PR #37.
+- [ ] Wait for green CI, merge, return to `main`.
 
 ### Phase 1 acceptance criteria
 
