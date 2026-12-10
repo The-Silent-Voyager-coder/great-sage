@@ -103,7 +103,9 @@ Target: ≥80% coverage on `greatsage/` modules; 100% on the
   (text/JSON/invalid config), stats, list (empty/JSON/filtered), get/delete
   unknown id (exit 1), delete without filters (exit 2), bulk delete without
   `--yes` (exit 2), full CRUD round-trip, filter-based bulk delete with
-  `--yes`, JSON redaction of content without `--content`.
+  `--yes`, JSON redaction of content without `--content`, and the deliberate
+  `memory add` path (JSON/text output, hidden content by default, type/
+  confidence/expiry validation, UTC `Z` expiry).
 - `tests/unit/configuration/test_validation.py` gained the
   `auto_save_conversations: true` refusal (privacy rule).
 - Failure isolation and corruption paths run against real temp SQLite files

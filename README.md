@@ -206,6 +206,7 @@ python -m venv .venv
 # inspect the memory subsystem (persistent SQLite; database created on first use)
 .\.venv\Scripts\greatsage.exe memory health
 .\.venv\Scripts\greatsage.exe memory stats
+.\.venv\Scripts\greatsage.exe memory add --text "preferred coffee is espresso" --confidence 0.9
 .\.venv\Scripts\greatsage.exe memory search "api key" --content
 .\.venv\Scripts\greatsage.exe memory list --type long_term
 .\.venv\Scripts\greatsage.exe memory digest --days 7

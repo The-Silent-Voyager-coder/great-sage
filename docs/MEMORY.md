@@ -56,7 +56,8 @@ structured), `content_text` (FTS index), `source`, `provenance`, `confidence`,
 ## 3. Rules (hard)
 
 - **No automatic saving of conversations.** Every persistent write requires a
-  `remember()` call with a deliberate save decision. `auto_save_conversations`
+  deliberate save decision — `greatsage memory add --text …` on the CLI or a
+  direct `remember()` call. `auto_save_conversations`
   exists in the config schema but validation **refuses** `true` — the flag
   cannot be enabled in Phase 3.
 - **Never sequential ids.** Identifiers are `mem_<uuid>`; no enumerable order
