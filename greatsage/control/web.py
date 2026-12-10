@@ -195,6 +195,23 @@ __GREATSAGE_STYLES__
           </div>
         </div>
         <section class="panel">
+          <h2>Create a plan</h2>
+          <form id="plan-form">
+            <label for="plan-goal">Goal</label>
+            <textarea id="plan-goal"
+                      placeholder="Inspect the workspace and list its files..."
+                      required></textarea>
+            <label for="plan-workspace">Workspace (optional)</label>
+            <select id="plan-workspace">
+              <option value="">No workspace</option>
+            </select>
+            <div class="actions">
+              <button id="plan-create" type="submit" class="primary">Create draft plan</button>
+              <span id="plan-create-note" class="muted"></span>
+            </div>
+          </form>
+        </section>
+        <section class="panel">
           <h2>Stored plans</h2>
           <div id="plans" class="empty">No plans.</div>
           <div id="plan-detail"></div>
@@ -277,6 +294,19 @@ __GREATSAGE_STYLES__
               cannot execute tools directly, approve itself, or reach beyond
               loopback. Critical tools remain denied.
             </div>
+          </section>
+          <section class="panel">
+            <h2>Workspaces</h2>
+            <form id="workspace-scan-form">
+              <label for="workspace-root">Scan a workspace root</label>
+              <input id="workspace-root" type="text"
+                     placeholder="C:/GREATSAGE/workspaces/my-project" required>
+              <div class="actions">
+                <button id="workspace-scan" type="submit" class="primary">Scan</button>
+                <span id="workspace-note" class="muted"></span>
+              </div>
+            </form>
+            <div id="workspaces" class="empty">No workspaces scanned.</div>
           </section>
         </div>
       </section>

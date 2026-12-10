@@ -131,6 +131,7 @@ class _FakeAgent:
 
 class _FakePlanning:
     def __init__(self) -> None:
+        self.created: list[dict[str, Any]] = []
         self.plans: dict[str, dict[str, Any]] = {
             "plan_ready": {
                 "id": "plan_ready",
@@ -169,6 +170,35 @@ class _FakePlanning:
 
     def get(self, plan_id: str) -> dict[str, Any] | None:
         return self.plans.get(plan_id)
+
+    def create_plan(
+        self, goal: str, workspace: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        plan_id = f"plan_created_{len(self.created) + 1}"
+        plan = {
+            "id": plan_id,
+            "goal": goal,
+            "status": "draft",
+            "workspace_id": workspace.get("id") if workspace else None,
+            "workspace_root": workspace.get("root") if workspace else None,
+            "created_at": "2026-10-21T00:00:00+00:00",
+            "updated_at": "2026-10-21T00:00:00+00:00",
+            "steps": [
+                {
+                    "id": "step_1",
+                    "sequence": 1,
+                    "description": "list files",
+                    "tool_id": "filesystem.list",
+                    "arguments": {"path": workspace.get("root") if workspace else "."},
+                    "risk_estimate": "low",
+                    "acceptance_criteria": "listing returned",
+                    "depends_on": [],
+                }
+            ],
+        }
+        self.created.append({"goal": goal, "workspace": workspace})
+        self.plans[plan_id] = plan
+        return plan
 
     def approve(self, plan_id: str) -> dict[str, Any]:
         plan = self.plans.get(plan_id)
@@ -236,7 +266,17 @@ class _FakeTask:
                 "updated_at": "2026-10-21T00:00:00+00:00",
                 "completed_at": None,
                 "error": "step failed",
-                "step_results": [],
+                "step_results": [
+                    {
+                        "step_id": "step_1",
+                        "sequence": 1,
+                        "tool_id": "filesystem.list",
+                        "success": False,
+                        "error": "step failed",
+                        "duration_ms": 3.5,
+                        "artifacts": [],
+                    }
+                ],
             },
             "task_2": {
                 "id": "task_2",
@@ -315,15 +355,46 @@ class _FakeMemory:
 
 
 class _FakeWorkspace:
-    def list(self) -> list[dict[str, Any]]:
-        return [
+    def __init__(self) -> None:
+        self.scanned: list[str] = []
+        self.workspaces: list[dict[str, Any]] = [
             {
                 "id": "ws_1",
                 "name": "demo",
                 "root": "C:/GREATSAGE/workspaces/demo",
                 "project_type": "python",
+                "entry_points": [{"path": "main.py", "kind": "entry"}],
+                "structure": {"total_files": 5, "total_dirs": 2},
+                "scanned_at": "2026-10-21T00:00:00+00:00",
             }
         ]
+
+    def list(self) -> list[dict[str, Any]]:
+        return list(self.workspaces)
+
+    def info(
+        self, workspace_id: str | None = None, root: str | None = None
+    ) -> dict[str, Any] | None:
+        for item in self.workspaces:
+            if workspace_id and item["id"] == workspace_id:
+                return item
+            if root and item["root"] == root:
+                return item
+        return None
+
+    def scan(self, path: str) -> dict[str, Any]:
+        self.scanned.append(str(path))
+        workspace = {
+            "id": f"ws_{len(self.workspaces) + 1}",
+            "name": str(path).rstrip("/").rsplit("/", 1)[-1],
+            "root": str(path),
+            "project_type": "generic",
+            "entry_points": [],
+            "structure": {"total_files": 0, "total_dirs": 0},
+            "scanned_at": "2026-10-21T00:00:00+00:00",
+        }
+        self.workspaces.append(workspace)
+        return workspace
 
 
 class _FakeDelegation:
@@ -730,6 +801,98 @@ def test_plan_and_task_read_views(control_server: Any) -> None:
     assert status == 404
     status, _ = _request(server, "GET", "/api/tasks/missing")
     assert status == 404
+
+
+def test_task_detail_merges_plan_steps_into_timeline(control_server: Any) -> None:
+    server, _ = control_server
+    status, body = _request(server, "GET", "/api/tasks/task_1")
+    assert status == 200
+    task = json.loads(body)["task"]
+    timeline = task["timeline"]
+    assert len(timeline) == 1
+    step = timeline[0]
+    assert step["step_id"] == "step_1"
+    assert step["description"] == "list files"
+    assert step["tool_id"] == "filesystem.list"
+    assert step["status"] == "failed"
+    assert step["duration_ms"] == 3.5
+    assert step["error"] == "step failed"
+    for entry in timeline:
+        assert "arguments" not in entry
+        assert "output" not in entry
+
+
+def test_workspace_list_and_scan(control_server: Any) -> None:
+    server, runtime = control_server
+    status, body = _request(server, "GET", "/api/workspaces")
+    assert status == 200
+    items = json.loads(body)["workspaces"]
+    assert items[0]["id"] == "ws_1"
+    assert items[0]["total_files"] == 5
+
+    status, body = _request(
+        server,
+        "POST",
+        "/api/workspaces/scan",
+        payload={"root": "C:/GREATSAGE/workspaces/new"},
+    )
+    assert status == 200
+    workspace = json.loads(body)["workspace"]
+    assert workspace["root"] == "C:/GREATSAGE/workspaces/new"
+    assert workspace["project_type"] == "generic"
+    assert runtime.workspace.scanned == ["C:/GREATSAGE/workspaces/new"]
+
+    status, _ = _request(
+        server, "POST", "/api/workspaces/scan", payload={"root": ""}
+    )
+    assert status == 400
+
+
+def test_workspace_list_dedupes_rescans_by_root() -> None:
+    runtime = _FakeRuntime()
+    newest = dict(runtime.workspace.workspaces[0], id="ws_new")
+    runtime.workspace.workspaces.insert(0, newest)
+    state = ControlState(runtime, token="test-token")
+    try:
+        items = state.list_workspaces()
+    finally:
+        state.close()
+    assert [item["id"] for item in items] == ["ws_new"]
+
+
+def test_create_plan_is_draft_and_uses_scanned_workspace(
+    control_server: Any,
+) -> None:
+    server, runtime = control_server
+    status, body = _request(
+        server,
+        "POST",
+        "/api/plans",
+        payload={"goal": "inspect the workspace", "workspace_id": "ws_1"},
+    )
+    assert status == 201
+    plan = json.loads(body)["plan"]
+    assert plan["status"] == "draft"
+    assert plan["workspace_root"] == "C:/GREATSAGE/workspaces/demo"
+    assert plan["step_count"] == 1
+    assert runtime.planning.created[0]["workspace"]["id"] == "ws_1"
+
+    status, _ = _request(server, "POST", "/api/plans", payload={"goal": ""})
+    assert status == 400
+    status, _ = _request(
+        server,
+        "POST",
+        "/api/plans",
+        payload={"goal": "x", "workspace_id": "ws_missing"},
+    )
+    assert status == 404
+    status, _ = _request(
+        server,
+        "POST",
+        "/api/plans",
+        payload={"goal": "x", "workspace_root": "C:/GREATSAGE/workspaces/none"},
+    )
+    assert status == 400
 
 
 def test_ready_plan_requires_explicit_approval_and_runs_through_task_service(

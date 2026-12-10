@@ -76,6 +76,22 @@ def _plan_task_id(plan: dict[str, Any]) -> str | None:
     return _optional_text(task_id, 120)
 
 
+def workspace_summary(info: dict[str, Any]) -> dict[str, Any]:
+    """Bounded summary of one stored workspace scan."""
+    structure = info.get("structure")
+    entry_points = info.get("entry_points")
+    return {
+        "id": str(info.get("id", "")),
+        "name": safe_text(info.get("name", ""), MAX_GOAL),
+        "root": _optional_text(info.get("root"), MAX_GOAL),
+        "project_type": str(info.get("project_type", "unknown")),
+        "scanned_at": info.get("scanned_at"),
+        "entry_points": len(entry_points) if isinstance(entry_points, list) else 0,
+        "total_files": structure.get("total_files") if isinstance(structure, dict) else 0,
+        "total_dirs": structure.get("total_dirs") if isinstance(structure, dict) else 0,
+    }
+
+
 def plan_summary(plan: dict[str, Any]) -> dict[str, Any]:
     steps = plan.get("steps")
     return {
@@ -147,7 +163,71 @@ def _step_results(data: dict[str, Any]) -> list[dict[str, Any]]:
     return view
 
 
-def task_detail(task: dict[str, Any]) -> dict[str, Any]:
+def _task_timeline(
+    task: dict[str, Any],
+    plan: dict[str, Any] | None,
+    results: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Merge plan steps with execution results into one bounded timeline."""
+    by_id = {item["step_id"]: item for item in results}
+    state = str(task.get("state", ""))
+    current = task.get("current_step")
+    try:
+        current_step = int(current) if current is not None else 0
+    except (TypeError, ValueError):
+        current_step = 0
+    plan_steps = plan.get("steps") if isinstance(plan, dict) else None
+    timeline: list[dict[str, Any]] = []
+    if isinstance(plan_steps, list):
+        for step in plan_steps[:50]:
+            if not isinstance(step, dict):
+                continue
+            step_id = str(step.get("id", ""))
+            result = by_id.get(step_id)
+            if result is not None:
+                status = "completed" if result["success"] else "failed"
+            elif state in ("pending", "running", "paused") and (
+                step.get("sequence") == current_step + 1
+            ):
+                status = "running"
+            else:
+                status = "pending"
+            timeline.append(
+                {
+                    "step_id": step_id,
+                    "sequence": step.get("sequence"),
+                    "description": safe_text(
+                        step.get("description", ""), MAX_DESCRIPTION
+                    ),
+                    "tool_id": str(step.get("tool_id", "")),
+                    "risk_estimate": str(step.get("risk_estimate", "")),
+                    "status": status,
+                    "duration_ms": result.get("duration_ms") if result else None,
+                    "error": result.get("error") if result else None,
+                    "artifacts": result.get("artifacts", []) if result else [],
+                }
+            )
+        return timeline
+    for result in results[:50]:
+        timeline.append(
+            {
+                "step_id": result["step_id"],
+                "sequence": result["sequence"],
+                "description": "",
+                "tool_id": result["tool_id"],
+                "risk_estimate": "",
+                "status": "completed" if result["success"] else "failed",
+                "duration_ms": result["duration_ms"],
+                "error": result["error"],
+                "artifacts": result["artifacts"],
+            }
+        )
+    return timeline
+
+
+def task_detail(
+    task: dict[str, Any], plan: dict[str, Any] | None = None
+) -> dict[str, Any]:
     view = task_summary(task)
     results = _step_results(task)
     view["step_results"] = results
@@ -155,6 +235,7 @@ def task_detail(task: dict[str, Any]) -> dict[str, Any]:
         view["completed_steps"] = sum(1 for item in results if item["success"])
     if view["failed_steps"] is None:
         view["failed_steps"] = sum(1 for item in results if not item["success"])
+    view["timeline"] = _task_timeline(task, plan, results)
     return view
 
 
