@@ -780,8 +780,9 @@ greatsage serve stop [--config PATH]
   endpoint (DNS-rebinding defense).
 - `GET /` — offline dashboard (no external assets).
 - `GET /api/state` — HUD status, agent/planning/task health, current/last
-  execution, pending approvals, bounded recent agent runs, and bounded
-  plan/task summaries.
+  execution, pending approvals, bounded recent agent runs, bounded
+  plan/task summaries, and a cached read-only overview of memory,
+  workspace, and delegation state (`hud.sections`).
 - `GET /api/runs` / `GET /api/runs/<task_id>` — read-only persisted agent-run
   metadata (state, counts, provider/model, timings, redacted error/reason,
   lengths). Prompts and model text are never returned.
@@ -812,10 +813,14 @@ greatsage serve stop [--config PATH]
   can run. `critical` tools remain denied in every mode.
 - Prompt/body limits are enforced locally; `max_steps` is bounded to 25.
 
-The dashboard renders component and subsystem health (agent/planning/task
-status with the service's own detail text), shows the latest execution error
-in both the run list and the Last execution panel, and clears transient
-action errors after 8 seconds instead of leaving them pinned. Empty
+The dashboard uses a sidebar shell (Overview, Agent, Plans, Tasks, Approvals,
+Memory, System) and an Overview landing page with health, current-run,
+approval, memory, workspace, delegation, plan, and task summaries. It renders
+component and subsystem health (agent/planning/task status with the service's
+own detail text), shows the latest execution error in both the run list and
+the Last execution panel, and clears transient action errors after 8 seconds
+instead of leaving them pinned. The Overview summaries are read-only and
+cached; they add no execution path or approval authority. Empty
 runs/plans/tasks lists explain an unavailable subsystem rather than claiming
 there is simply no data.
 

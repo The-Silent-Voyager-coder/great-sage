@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from greatsage.control.server import ControlServer
-from greatsage.control.state import ControlValidationError
+from greatsage.control.state import ControlState, ControlValidationError
 from greatsage.exceptions import PlanningValidationError, TaskValidationError
 from greatsage.tools.models import ApprovalOutcome, ToolRequest, ToolRisk
 
@@ -292,11 +292,51 @@ class _FakeTask:
         return {"available": True, "status": "healthy", "detail": ""}
 
 
+class _FakeMemory:
+    def stats(self) -> dict[str, Any]:
+        return {
+            "total": 3,
+            "by_type": {"long_term": 2, "episodic": 1},
+            "expired": 0,
+            "deleted": 0,
+            "fts_enabled": True,
+            "schema_version": 4,
+        }
+
+
+class _FakeWorkspace:
+    def list(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "id": "ws_1",
+                "name": "demo",
+                "root": "C:/GREATSAGE/workspaces/demo",
+                "project_type": "python",
+            }
+        ]
+
+
+class _FakeDelegation:
+    def list_tasks(self, limit: int = 5) -> list[dict[str, Any]]:
+        return [
+            {
+                "task_id": "del_1",
+                "state": "completed",
+                "provider": "opencode",
+                "elapsed_ms": 1200.0,
+                "files_changed": 2,
+            }
+        ][:limit]
+
+
 class _FakeRuntime:
     def __init__(self) -> None:
         self.agent = _FakeAgent()
         self.planning = _FakePlanning()
         self.task = _FakeTask()
+        self.memory = _FakeMemory()
+        self.workspace = _FakeWorkspace()
+        self.delegation = _FakeDelegation()
         self.config = SimpleNamespace(
             agent=SimpleNamespace(max_wall_time_seconds=10.0)
         )
@@ -362,9 +402,12 @@ def test_control_page_and_token_gate(control_server: Any) -> None:
     assert status == 200
     assert b"greatsage-token" in body
     assert b"test-token" in body
+    assert b"Overview" in body
     assert b"Plans" in body
     assert b"Tasks" in body
+    assert b"Memory" in body
     assert b"Recent agent runs" in body
+    assert b'id="view-overview"' in body
 
     status, _ = _request(server, "GET", "/api/state", token=None)
     assert status == 403
@@ -387,6 +430,26 @@ def test_control_page_and_token_gate(control_server: Any) -> None:
     assert state["runs"][0]["task_id"] == "task_control_0"
     assert state["planning"]["available"] is True
     assert state["task"]["available"] is True
+    hud = state["hud"]["sections"]
+    assert hud["memory"]["available"] is True
+    assert hud["memory"]["data"]["total"] == 3
+    assert hud["workspace"]["available"] is True
+    assert hud["workspace"]["data"]["count"] == 1
+    assert hud["delegation"]["available"] is True
+    assert hud["delegation"]["data"]["count"] == 1
+
+
+def test_overview_sections_degrade_without_crashing() -> None:
+    runtime = _FakeRuntime()
+    del runtime.memory
+    del runtime.workspace
+    del runtime.delegation
+    state = ControlState(runtime, token="test-token").snapshot()
+    sections = state["hud"]["sections"]
+    assert sections["memory"]["available"] is False
+    assert sections["workspace"]["available"] is False
+    assert sections["delegation"]["available"] is False
+    assert state["status"]["overall"] == "HEALTHY"
 
 
 def test_agent_run_history_views(control_server: Any) -> None:
