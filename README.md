@@ -33,8 +33,10 @@ human control surface around it:
 - Provider health recovers to `READY` after a successful probe.
 - Failed task steps are retried on explicit resume.
 - Local control plane: `greatsage serve` exposes a loopback-only dashboard
-  for pending approvals, bounded agent runs, explicit approved READY
-  plan/task runs, and persisted recent-run metadata through the same pipeline.
+  with an Overview landing page (health, current run, approvals, memory,
+  workspace, delegation, plans, tasks) plus pending approvals, bounded agent
+  runs, explicit approved READY plan/task runs, and persisted recent-run
+  metadata through the same pipeline.
 - Local MCP bridge: `greatsage mcp serve --stdio` exposes only
   `mcp.allowed_tools` (read-only by default) through the normal
   `ToolService` policy/approval/audit pipeline; normal `greatsage chat`

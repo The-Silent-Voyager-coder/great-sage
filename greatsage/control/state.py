@@ -48,6 +48,8 @@ _MAX_PLANS = 25
 _MAX_TASKS = 25
 _MAX_RUNS = 20
 _HEALTH_CACHE_SECONDS = 2.0
+_OVERVIEW_CACHE_SECONDS = 2.0
+_OVERVIEW_LIMIT = 5
 
 
 class ControlValidationError(ValueError):
@@ -85,6 +87,9 @@ class ControlState:
         self._health_lock = threading.Lock()
         self._health: dict[str, Any] = {}
         self._health_at = 0.0
+        self._overview_lock = threading.Lock()
+        self._overview: dict[str, Any] = {}
+        self._overview_at = 0.0
 
     @property
     def token(self) -> str:
@@ -245,6 +250,7 @@ class ControlState:
             runs = []
         return {
             "status": self._health_snapshot(),
+            "hud": self._hud_snapshot(),
             "agent": agent_health,
             "planning": planning_health,
             "task": task_health,
@@ -519,6 +525,35 @@ class ControlState:
         with self._health_lock:
             self._health = data
             self._health_at = now
+        return dict(data)
+
+    def _hud_snapshot(self) -> dict[str, Any]:
+        """Bounded read-only overview data; cache it to keep polling cheap."""
+        now = time.monotonic()
+        with self._overview_lock:
+            if self._overview and now - self._overview_at < _OVERVIEW_CACHE_SECONDS:
+                return dict(self._overview)
+        try:
+            snapshot = HudService().snapshot(
+                self._runtime,
+                sections=("memory", "workspace", "delegation"),
+                limit=_OVERVIEW_LIMIT,
+            )
+            data = {
+                "overall": snapshot.overall,
+                "sections": {
+                    name: section.to_dict() for name, section in snapshot.sections.items()
+                },
+            }
+        except Exception as exc:  # overview is a report, never a crash
+            data = {
+                "overall": "UNKNOWN",
+                "sections": {},
+                "error": _safe_text(str(exc)),
+            }
+        with self._overview_lock:
+            self._overview = data
+            self._overview_at = now
         return dict(data)
 
 

@@ -5,6 +5,31 @@ from __future__ import annotations
 from greatsage.control.web import INDEX_HTML
 
 
+def test_dashboard_has_navigation_shell_and_overview() -> None:
+    for view in ("overview", "agent", "plans", "tasks", "approvals", "memory", "system"):
+        assert f'id="view-{view}"' in INDEX_HTML
+        assert f'data-view="{view}"' in INDEX_HTML
+    for target in (
+        "ov-health",
+        "ov-run",
+        "ov-approvals",
+        "ov-memory",
+        "ov-workspace",
+        "ov-delegation",
+        "ov-plans",
+        "ov-tasks",
+        "memory-stats",
+        "theme-toggle",
+    ):
+        assert f'id="{target}"' in INDEX_HTML
+    assert "renderOverview(state);" in INDEX_HTML
+    assert "renderMemoryView(state);" in INDEX_HTML
+    assert 'sectionData(state, "memory")' in INDEX_HTML
+    assert 'sectionData(state, "workspace")' in INDEX_HTML
+    assert 'sectionData(state, "delegation")' in INDEX_HTML
+    assert "showView(location.hash" in INDEX_HTML
+
+
 def test_dashboard_renders_subsystem_health_and_pending_badge() -> None:
     assert 'id="subsystems"' in INDEX_HTML
     assert 'id="approvals-count"' in INDEX_HTML

@@ -1,0 +1,866 @@
+"""Dashboard client script kept out of the markup module."""
+
+from __future__ import annotations
+
+SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-token"]').content;
+    const $ = (id) => document.getElementById(id);
+    let refreshing = false;
+    let openRunId = null;
+    let openPlanId = null;
+    let openTaskId = null;
+    let runActive = false;
+    let errorTimer = null;
+
+    function showError(message) {
+      const node = $("run-error");
+      const toast = $("toast");
+      node.textContent = message || "";
+      if (toast) {
+        toast.textContent = message || "";
+        toast.classList.toggle("show", Boolean(message));
+      }
+      if (errorTimer) clearTimeout(errorTimer);
+      if (message) errorTimer = setTimeout(() => {
+        node.textContent = "";
+        if (toast) toast.classList.remove("show");
+      }, 8000);
+    }
+
+    async function api(path, options = {}) {
+      const headers = Object.assign(
+        {"X-GreatSage-Token": token, "Content-Type": "application/json"},
+        options.headers || {}
+      );
+      const response = await fetch(path, Object.assign({}, options, {headers}));
+      let body = null;
+      try { body = await response.json(); } catch (_) {}
+      if (!response.ok) {
+        const detail = body && (body.error || body.detail)
+          ? (body.error || body.detail) : response.statusText;
+        throw new Error(detail || ("HTTP " + response.status));
+      }
+      return body;
+    }
+
+    function text(tag, value, className) {
+      const node = document.createElement(tag);
+      if (value !== undefined && value !== null) node.textContent = String(value);
+      if (className) node.className = className;
+      return node;
+    }
+
+    function badgeClass(status) {
+      const value = String(status || "").toLowerCase();
+      if (["ready", "completed", "healthy"].includes(value)) return "healthy";
+      if (["draft", "paused", "pending", "running", "degraded", "disabled"].includes(value)) {
+        return "degraded";
+      }
+      return "unhealthy";
+    }
+
+    function setText(id, value) {
+      const node = $(id);
+      if (node) node.textContent = value === undefined || value === null ? "—" : String(value);
+    }
+
+    function setNote(id, value) {
+      const node = $(id);
+      if (node) node.textContent = value || "";
+    }
+
+    function statCard(label, value, note) {
+      const card = text("article", null, "card stat");
+      card.appendChild(text("div", label, "stat-label"));
+      card.appendChild(text("div", value, "stat-value"));
+      if (note) card.appendChild(text("div", note, "stat-note muted"));
+      return card;
+    }
+
+    function sectionData(state, name) {
+      const sections = (state && state.hud && state.hud.sections) || {};
+      return sections[name] || {available: false, error: "not reported"};
+    }
+
+    function typeSummary(byType) {
+      if (!byType || typeof byType !== "object") return "none";
+      const parts = Object.keys(byType).map((key) => key + ": " + byType[key]);
+      return parts.length ? parts.join(" · ") : "none";
+    }
+
+    function renderOverview(state) {
+      const status = state.status || {};
+      const overall = String(status.overall || "unknown").toUpperCase();
+      setText("ov-health", overall);
+      const healthNode = $("ov-health");
+      if (healthNode) healthNode.className = "stat-value " + badgeClass(overall);
+      const components = status.components || [];
+      setNote("ov-health-note", components.length
+        ? components.length + " component" + (components.length === 1 ? "" : "s") + " reporting"
+        : (status.health_error || "No component health available."));
+
+      const run = state.run || {};
+      const current = (state.agent && state.agent.current) || {};
+      if (run.active && run.kind === "task") {
+        setText("ov-run", "Task running");
+        setNote("ov-run-note", "plan " + (run.plan_id || "-") + " · task " + (run.task_id || "-"));
+      } else if (run.active) {
+        setText("ov-run", "Agent running");
+        setNote("ov-run-note", "steps " + (current.steps || 0) +
+          " · tools " + (current.tool_calls || 0) +
+          " · failed " + (current.failed_tool_calls || 0));
+      } else if (run.result) {
+        setText("ov-run", "Last run: " + (run.result.state || "unknown"));
+        setNote("ov-run-note", "kind " + (run.kind || "-") + " · " +
+          Math.round(run.result.duration_ms || 0) + " ms");
+      } else if (run.error) {
+        setText("ov-run", "Failed");
+        setNote("ov-run-note", run.error);
+      } else {
+        setText("ov-run", "Idle");
+        setNote("ov-run-note", "No active run.");
+      }
+
+      const pending = (run.approvals || []).length;
+      setText("ov-approvals", pending);
+      setNote("ov-approvals-note", pending
+        ? "Waiting for your decision."
+        : "Nothing pending.");
+
+      const memory = sectionData(state, "memory");
+      if (memory.available) {
+        const data = memory.data || {};
+        setText("ov-memory", data.total || 0);
+        setNote("ov-memory-note", typeSummary(data.by_type) +
+          (data.fts_enabled ? " · FTS on" : " · FTS off"));
+      } else {
+        setText("ov-memory", "—");
+        setNote("ov-memory-note", memory.error || "Memory unavailable.");
+      }
+
+      const workspace = sectionData(state, "workspace");
+      if (workspace.available) {
+        const data = workspace.data || {};
+        const items = data.workspaces || [];
+        setText("ov-workspace", data.count || 0);
+        setNote("ov-workspace-note", items.length
+          ? (items[0].name || items[0].root || items[0].id || "latest workspace")
+          : "No workspace scanned yet.");
+      } else {
+        setText("ov-workspace", "—");
+        setNote("ov-workspace-note", workspace.error || "Workspace unavailable.");
+      }
+
+      const delegation = sectionData(state, "delegation");
+      if (delegation.available) {
+        const data = delegation.data || {};
+        const items = data.tasks || [];
+        setText("ov-delegation", data.count || 0);
+        setNote("ov-delegation-note", items.length
+          ? (items[0].state || "recent task") + " · " + (items[0].provider || "provider")
+          : "No delegated tasks.");
+      } else {
+        const delegationError = String(delegation.error || "");
+        setText("ov-delegation", /disabled/i.test(delegationError) ? "Off" : "—");
+        setNote("ov-delegation-note", delegationError || "Delegation unavailable.");
+      }
+
+      const plans = state.plans || [];
+      setText("ov-plans", plans.length);
+      setNote("ov-plans-note", plans.length ? (plans[0].goal || plans[0].id) : "No plans yet.");
+
+      const tasks = state.tasks || [];
+      setText("ov-tasks", tasks.length);
+      setNote("ov-tasks-note", tasks.length ? (tasks[0].goal || tasks[0].id) : "No tasks yet.");
+    }
+
+    function renderMemoryView(state) {
+      const root = $("memory-stats");
+      if (!root) return;
+      root.replaceChildren();
+      const memory = sectionData(state, "memory");
+      if (!memory.available) {
+        root.className = "empty";
+        root.textContent = memory.error || "Memory overview unavailable.";
+        setNote("memory-note", "");
+        return;
+      }
+      root.className = "overview-grid";
+      const data = memory.data || {};
+      root.appendChild(statCard(
+        "Total memories", data.total || 0, "Stored locally in SQLite."
+      ));
+      root.appendChild(statCard(
+        "By type", typeSummary(data.by_type),
+        "Working · long-term · episodic · semantic"
+      ));
+      root.appendChild(statCard(
+        "Lifecycle",
+        (data.expired || 0) + " expired · " + (data.deleted || 0) + " deleted",
+        "Soft-deleted entries remain auditable."
+      ));
+      root.appendChild(statCard(
+        "Search",
+        data.fts_enabled ? "FTS5" : "LIKE fallback",
+        "Schema v" + (data.schema_version || "?")
+      ));
+      setNote(
+        "memory-note",
+        "Content is not shown here. Use the CLI to inspect selected memories."
+      );
+    }
+
+    const VIEWS = ["overview", "agent", "plans", "tasks", "approvals", "memory", "system"];
+    let activeView = "overview";
+
+    function showView(name, updateHash = true) {
+      const view = VIEWS.includes(name) ? name : "overview";
+      activeView = view;
+      document.querySelectorAll(".view").forEach((node) => {
+        node.classList.toggle("active", node.dataset.view === view);
+      });
+      document.querySelectorAll(".nav-item").forEach((node) => {
+        const on = node.dataset.view === view;
+        node.classList.toggle("active", on);
+        if (on) node.setAttribute("aria-current", "page");
+        else node.removeAttribute("aria-current");
+      });
+      if (updateHash) {
+        try { history.replaceState(null, "", "#" + view); } catch (_) {}
+      }
+      if (view === "agent" && openRunId) showRun(openRunId);
+      if (view === "plans" && openPlanId) showPlan(openPlanId);
+      if (view === "tasks" && openTaskId) showTask(openTaskId);
+    }
+
+    function storedTheme() {
+      try { return localStorage.getItem("greatsage-theme"); } catch (_) { return null; }
+    }
+
+    function applyTheme(theme) {
+      const value = theme === "light" ? "light" : "dark";
+      document.documentElement.dataset.theme = value;
+      try { localStorage.setItem("greatsage-theme", value); } catch (_) {}
+      const button = $("theme-toggle");
+      if (button) button.textContent = value === "light" ? "☾" : "☀";
+    }
+
+    applyTheme(storedTheme() || "dark");
+
+    function renderRuns(items, health) {
+      const root = $("runs");
+      root.replaceChildren();
+      if (!items || items.length === 0) {
+        root.className = "empty";
+        root.textContent = health && health.available === false
+          ? (health.detail || "Agent history unavailable.")
+          : "No runs recorded.";
+        return;
+      }
+      root.className = "";
+      for (const run of items) {
+        const item = text("div", null, "item");
+        const head = text("div", null, "item-head");
+        head.appendChild(text("strong", run.task_id || "run"));
+        head.appendChild(
+          text("span", run.state || "-", "badge " + badgeClass(run.state))
+        );
+        item.appendChild(head);
+        item.appendChild(
+          text(
+            "div",
+            (run.source || "agent") + " | steps " + (run.steps || 0) +
+              " | tools " + (run.tool_calls || 0) + " | failed " +
+              (run.failed_tool_calls || 0) + " | " +
+              Math.round(run.duration_ms || 0) + " ms",
+            "muted"
+          )
+        );
+        if (run.error) {
+          item.appendChild(text("div", String(run.error).slice(0, 160), "error"));
+        }
+        item.addEventListener("click", () => showRun(run.task_id));
+        root.appendChild(item);
+      }
+    }
+
+    async function showRun(id) {
+      if (!id) return;
+      if (openRunId !== id) {
+        openRunId = id;
+        const loading = $("run-detail");
+        loading.replaceChildren();
+        loading.className = "detail";
+        loading.appendChild(text("div", "Loading run...", "muted"));
+      }
+      try {
+        const data = await api("/api/runs/" + encodeURIComponent(id));
+        if (openRunId !== id) return;
+        renderRunDetail(data.run || {});
+      } catch (err) {
+        if (openRunId === id) {
+          $("run-detail").replaceChildren(text("div", err.message, "error"));
+        }
+      }
+    }
+
+    function renderRunDetail(run) {
+      const root = $("run-detail");
+      root.replaceChildren();
+      root.className = "detail";
+      root.appendChild(text("div", run.task_id || "run", ""));
+      root.appendChild(
+        text(
+          "div",
+          "state " + (run.state || "-") + " | source " + (run.source || "-"),
+          "muted"
+        )
+      );
+      root.appendChild(
+        text(
+          "div",
+          "steps " + (run.steps || 0) + " | tools " + (run.tool_calls || 0) +
+            " | failed " + (run.failed_tool_calls || 0) +
+            " | " + Math.round(run.duration_ms || 0) + " ms",
+          "muted"
+        )
+      );
+      if (run.provider) {
+        root.appendChild(
+          text("div", "provider " + run.provider + " | model " + (run.model || "-"), "muted")
+        );
+      }
+      if (run.content_length) {
+        root.appendChild(text("div", "output length " + run.content_length, "muted"));
+      }
+      if (run.finished_at) {
+        root.appendChild(text("div", "finished " + run.finished_at, "muted"));
+      }
+      if (run.error) root.appendChild(text("div", run.error, "error"));
+      if (run.reason) root.appendChild(text("div", run.reason, "muted"));
+      root.appendChild(
+        text("div", "Prompts and model output are not stored in run history.", "muted")
+      );
+    }
+
+    function renderPlans(items, health) {
+      const root = $("plans");
+      root.replaceChildren();
+      if (!items || items.length === 0) {
+        root.className = "empty";
+        root.textContent = health && health.available === false
+          ? (health.detail || "Planning unavailable.")
+          : "No plans.";
+        return;
+      }
+      root.className = "";
+      for (const plan of items) {
+        const item = text("div", null, "item");
+        const head = text("div", null, "item-head");
+        head.appendChild(text("strong", plan.goal || plan.id));
+        head.appendChild(
+          text("span", plan.status || "-", "badge " + badgeClass(plan.status))
+        );
+        item.appendChild(head);
+        item.appendChild(
+          text(
+            "div",
+            (plan.step_count || 0) + " steps | " + plan.id +
+              (plan.task_id ? " | task " + plan.task_id : ""),
+            "muted"
+          )
+        );
+        item.addEventListener("click", () => showPlan(plan.id));
+        root.appendChild(item);
+      }
+    }
+
+    async function showPlan(id) {
+      if (openPlanId !== id) {
+        openPlanId = id;
+        const loading = $("plan-detail");
+        loading.replaceChildren();
+        loading.className = "detail";
+        loading.appendChild(text("div", "Loading plan...", "muted"));
+      }
+      try {
+        const data = await api("/api/plans/" + encodeURIComponent(id));
+        if (openPlanId !== id) return;
+        renderPlanDetail(data.plan || {});
+      } catch (err) {
+        if (openPlanId === id) {
+          $("plan-detail").replaceChildren(text("div", err.message, "error"));
+        }
+      }
+    }
+
+    function renderPlanDetail(plan) {
+      const root = $("plan-detail");
+      root.replaceChildren();
+      root.className = "detail";
+      root.appendChild(text("div", plan.goal || plan.id, ""));
+      root.appendChild(
+        text(
+          "div",
+          "status " + (plan.status || "-") + " | " +
+            ((plan.steps || []).length) + " step(s)",
+          "muted"
+        )
+      );
+      if (plan.workspace_root) {
+        root.appendChild(text("div", "workspace " + plan.workspace_root, "muted"));
+      }
+      if (plan.task_id) {
+        root.appendChild(text("div", "task " + plan.task_id, "muted"));
+      }
+      for (const step of plan.steps || []) {
+        const card = text("div", null, "step");
+        card.appendChild(
+          text(
+            "div",
+            "#" + step.sequence + " " + (step.description || step.tool_id)
+          )
+        );
+        card.appendChild(
+          text(
+            "div",
+            (step.tool_id || "-") + " | risk " + (step.risk_estimate || "-"),
+            "meta"
+          )
+        );
+        if (step.depends_on && step.depends_on.length) {
+          card.appendChild(
+            text("div", "depends on " + step.depends_on.join(", "), "meta")
+          );
+        }
+        if (step.arguments_preview) {
+          card.appendChild(text("pre", step.arguments_preview, "mono"));
+        }
+        root.appendChild(card);
+      }
+      const actions = text("div", null, "actions");
+      if (plan.status === "draft") {
+        const approve = text("button", "Approve plan", "primary");
+        approve.addEventListener("click", () => approvePlan(plan.id));
+        actions.appendChild(approve);
+      } else if (plan.status === "ready") {
+        const run = text("button", "Approve and run", "primary");
+        run.disabled = runActive;
+        run.addEventListener("click", () => runPlan(plan.id));
+        actions.appendChild(run);
+      }
+      root.appendChild(actions);
+    }
+
+    async function approvePlan(id) {
+      try {
+        await api(
+          "/api/plans/" + encodeURIComponent(id) + "/approve",
+          {method: "POST", body: JSON.stringify({approved: true})}
+        );
+        await refresh();
+      } catch (err) {
+        showError(err.message);
+      }
+    }
+
+    async function runPlan(id) {
+      if (runActive) return;
+      if (!confirm("Run this READY plan through TaskService?")) return;
+      try {
+        await api(
+          "/api/plans/" + encodeURIComponent(id) + "/run",
+          {method: "POST", body: JSON.stringify({approved: true})}
+        );
+        await refresh();
+      } catch (err) {
+        showError(err.message);
+      }
+    }
+
+    function renderTasks(items, health) {
+      const root = $("tasks");
+      root.replaceChildren();
+      if (!items || items.length === 0) {
+        root.className = "empty";
+        root.textContent = health && health.available === false
+          ? (health.detail || "Task subsystem unavailable.")
+          : "No tasks.";
+        return;
+      }
+      root.className = "";
+      for (const task of items) {
+        const item = text("div", null, "item");
+        const head = text("div", null, "item-head");
+        head.appendChild(text("strong", task.goal || task.id));
+        head.appendChild(
+          text("span", task.state || "-", "badge " + badgeClass(task.state))
+        );
+        item.appendChild(head);
+        item.appendChild(
+          text(
+            "div",
+            (task.completed_steps || 0) + "/" + (task.total_steps || 0) +
+              " steps | failed " + (task.failed_steps || 0) + " | " + task.id,
+            "muted"
+          )
+        );
+        if (task.error) {
+          item.appendChild(text("div", String(task.error).slice(0, 160), "error"));
+        }
+        item.addEventListener("click", () => showTask(task.id));
+        root.appendChild(item);
+      }
+    }
+
+    async function showTask(id) {
+      if (openTaskId !== id) {
+        openTaskId = id;
+        const loading = $("task-detail");
+        loading.replaceChildren();
+        loading.className = "detail";
+        loading.appendChild(text("div", "Loading task...", "muted"));
+      }
+      try {
+        const data = await api("/api/tasks/" + encodeURIComponent(id));
+        if (openTaskId !== id) return;
+        renderTaskDetail(data.task || {});
+      } catch (err) {
+        if (openTaskId === id) {
+          $("task-detail").replaceChildren(text("div", err.message, "error"));
+        }
+      }
+    }
+
+    function renderTaskDetail(task) {
+      const root = $("task-detail");
+      root.replaceChildren();
+      root.className = "detail";
+      root.appendChild(text("div", task.goal || task.id, ""));
+      root.appendChild(
+        text(
+          "div",
+          "state " + (task.state || "-") + " | plan " + (task.plan_id || "-"),
+          "muted"
+        )
+      );
+      root.appendChild(
+        text(
+          "div",
+          "progress " + (task.completed_steps || 0) + "/" +
+            (task.total_steps || 0) + " | failed " + (task.failed_steps || 0),
+          "muted"
+        )
+      );
+      if (task.error) root.appendChild(text("div", task.error, "error"));
+      for (const result of task.step_results || []) {
+        const card = text("div", null, "step " + (result.success ? "ok" : "bad"));
+        card.appendChild(
+          text(
+            "div",
+            "#" + result.sequence + " " + (result.tool_id || "-") +
+              " | " + (result.success ? "ok" : "failed")
+          )
+        );
+        if (result.error) card.appendChild(text("div", result.error, "error"));
+        root.appendChild(card);
+      }
+      const actions = text("div", null, "actions");
+      if (task.plan_id) {
+        const view = text("button", "View plan", "");
+        view.addEventListener("click", () => showPlan(task.plan_id));
+        actions.appendChild(view);
+      }
+      if (["failed", "timed_out", "paused"].includes(task.state)) {
+        const resume = text("button", "Approve and resume", "primary");
+        resume.disabled = runActive;
+        resume.addEventListener("click", () => resumeTask(task.id));
+        actions.appendChild(resume);
+      }
+      if (["pending", "running", "paused"].includes(task.state)) {
+        const cancel = text("button", "Cancel task", "danger");
+        cancel.addEventListener("click", () => cancelTask(task.id));
+        actions.appendChild(cancel);
+      }
+      root.appendChild(actions);
+    }
+
+    async function resumeTask(id) {
+      if (runActive) return;
+      if (!confirm("Resume this task with explicit approval?")) return;
+      try {
+        await api(
+          "/api/tasks/" + encodeURIComponent(id) + "/resume",
+          {method: "POST", body: JSON.stringify({approved: true})}
+        );
+        await refresh();
+      } catch (err) {
+        showError(err.message);
+      }
+    }
+
+    async function cancelTask(id) {
+      try {
+        await api(
+          "/api/tasks/" + encodeURIComponent(id) + "/cancel",
+          {method: "POST", body: "{}"}
+        );
+        await refresh();
+      } catch (err) {
+        showError(err.message);
+      }
+    }
+
+    function renderApprovals(items) {
+      const root = $("approvals");
+      root.replaceChildren();
+      if (!items || items.length === 0) {
+        root.className = "empty";
+        root.textContent = "No pending approvals.";
+        return;
+      }
+      root.className = "";
+      for (const item of items) {
+        const card = text("div", null, "approval");
+        const head = text("div", null, "head");
+        const title = document.createElement("div");
+        title.appendChild(text("strong", item.tool_id));
+        title.appendChild(text("span", "  " + (item.tool_name || ""), "muted"));
+        head.appendChild(title);
+        head.appendChild(text("span", item.risk_level, "risk"));
+        card.appendChild(head);
+        card.appendChild(text("div", item.reason || "approval required", "muted"));
+        card.appendChild(text("pre", item.arguments_preview || "(no arguments)", "mono"));
+        const actions = text("div", null, "actions");
+        const approve = text("button", "Approve", "primary");
+        const reject = text("button", "Reject", "danger");
+        approve.addEventListener("click", () => decide(item.request_id, true));
+        reject.addEventListener("click", () => decide(item.request_id, false));
+        actions.appendChild(approve);
+        actions.appendChild(reject);
+        card.appendChild(actions);
+        root.appendChild(card);
+      }
+    }
+
+    async function decide(requestId, approve) {
+      try {
+        const decision = approve ? "approve" : "reject";
+        const path = "/api/approvals/" + encodeURIComponent(requestId) + "/" + decision;
+        await api(path, {method: "POST"});
+        await refresh();
+      } catch (err) {
+        showError(err.message);
+      }
+    }
+
+    function subsystemStatus(health) {
+      if (!health || Object.keys(health).length === 0) return "unknown";
+      if (health.available === false) return "unavailable";
+      if (health.enabled === false) return "disabled";
+      return health.status || "unknown";
+    }
+
+    function renderSubsystems(state) {
+      const root = $("subsystems");
+      root.replaceChildren();
+      root.className = "";
+      for (const name of ["agent", "planning", "task"]) {
+        const health = state[name] || {};
+        const status = subsystemStatus(health);
+        const row = text("div", null, "component");
+        const label = document.createElement("div");
+        label.appendChild(text("span", name));
+        if (health.detail) {
+          label.appendChild(text("div", health.detail, "component-note"));
+        } else if (health.enabled === false) {
+          label.appendChild(text("div", "disabled by configuration", "component-note"));
+        }
+        row.appendChild(label);
+        row.appendChild(text("span", status.toUpperCase(), "badge " + badgeClass(status)));
+        root.appendChild(row);
+      }
+    }
+
+    function renderResult(result, kind, error) {
+      const root = $("result");
+      root.replaceChildren();
+      if (!result) {
+        if (error) {
+          root.className = "";
+          root.appendChild(text("div", error, "error"));
+          return;
+        }
+        root.className = "empty";
+        root.textContent = "No execution yet.";
+        return;
+      }
+      root.className = "";
+      const state = text("div", null, "component");
+      state.appendChild(text("strong", "State"));
+      state.appendChild(text("span", result.state || "-"));
+      root.appendChild(state);
+      const keys = kind === "task"
+        ? ["task_id", "plan_id", "goal", "total_steps", "completed_steps",
+           "failed_steps", "duration_ms", "summary"]
+        : ["task_id", "provider", "model", "tool_calls", "failed_tool_calls",
+           "duration_ms"];
+      for (const key of keys) {
+        if (result[key] === undefined || result[key] === null) continue;
+        const row = text("div", null, "component");
+        row.appendChild(text("span", key, "muted"));
+        const value = key === "duration_ms" ? Math.round(result[key]) + " ms" : result[key];
+        row.appendChild(text("span", value));
+        root.appendChild(row);
+      }
+      for (const step of result.step_results || []) {
+        const card = text("div", null, "step " + (step.success ? "ok" : "bad"));
+        card.appendChild(
+          text(
+            "div",
+            "#" + step.sequence + " " + (step.tool_id || "-") +
+              " | " + (step.success ? "ok" : "failed")
+          )
+        );
+        if (step.error) card.appendChild(text("div", step.error, "error"));
+        root.appendChild(card);
+      }
+      if (result.final_text) root.appendChild(text("pre", result.final_text, "mono"));
+      if (result.error) root.appendChild(text("div", result.error, "error"));
+      if (error && error !== result.error) {
+        root.appendChild(text("div", error, "error"));
+      }
+    }
+
+    function render(state) {
+      const status = state.status || {};
+      const overall = (status.overall || "unknown").toUpperCase();
+      const badge = $("overall");
+      badge.textContent = overall;
+      badge.className = "badge " + overall.toLowerCase();
+      $("version").textContent = status.version ? ("v" + status.version) : "";
+      const components = $("components");
+      components.replaceChildren();
+      if (!status.components || status.components.length === 0) {
+        components.className = "empty";
+        components.textContent = status.health_error || "No component health available.";
+      } else {
+        components.className = "";
+        for (const item of status.components) {
+          const row = text("div", null, "component");
+          row.appendChild(text("span", item.component));
+          row.appendChild(text("span", item.status, "badge " + String(item.status).toLowerCase()));
+          components.appendChild(row);
+        }
+      }
+      const run = state.run || {};
+      runActive = !!run.active;
+      $("run").disabled = runActive;
+      $("cancel").disabled = !runActive;
+      const pending = (run.approvals || []).length;
+      const approvalsBadge = $("approvals-count");
+      approvalsBadge.hidden = pending === 0;
+      approvalsBadge.textContent = pending + (pending === 1 ? " approval" : " approvals");
+      const current = (state.agent && state.agent.current) || {};
+      if (run.active && run.kind === "task") {
+        $("run-state").textContent = "running task | plan " +
+          (run.plan_id || "-") + " | task " + (run.task_id || "-");
+      } else if (run.active) {
+        $("run-state").textContent = "running · " + (current.state || "starting") +
+          " · steps " + (current.steps || 0) + " · tools " + (current.tool_calls || 0) +
+          " · failed " + (current.failed_tool_calls || 0);
+      } else if (run.result) {
+        $("run-state").textContent = "finished · " + (run.result.state || "unknown");
+      } else if (run.error) {
+        $("run-state").textContent = "failed · " + run.error;
+      } else {
+        $("run-state").textContent = "idle";
+      }
+      renderOverview(state);
+      renderMemoryView(state);
+      renderRuns(state.runs || [], state.agent || {});
+      renderPlans(state.plans || [], state.planning || {});
+      renderTasks(state.tasks || [], state.task || {});
+      renderSubsystems(state);
+      renderApprovals(run.approvals || []);
+      renderResult(run.result, run.kind, run.error);
+      if (activeView === "agent" && openRunId) showRun(openRunId);
+      if (activeView === "plans" && openPlanId) showPlan(openPlanId);
+      if (activeView === "tasks" && openTaskId) showTask(openTaskId);
+    }
+
+    async function refresh() {
+      if (refreshing || document.hidden) return;
+      refreshing = true;
+      try {
+        render(await api("/api/state"));
+      } catch (err) {
+        showError(err.message);
+      } finally {
+        refreshing = false;
+      }
+    }
+
+    $("run-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      showError("");
+      const prompt = $("prompt").value.trim();
+      if (!prompt) {
+        showError("Prompt must not be empty.");
+        return;
+      }
+      const payload = {prompt};
+      const fields = [
+        ["session_id", "session"],
+        ["provider", "provider"],
+        ["model", "model"],
+      ];
+      for (const [key, id] of fields) {
+        const value = $(id).value.trim();
+        if (value) payload[key] = value;
+      }
+      const steps = $("steps").value.trim();
+      if (steps) payload.max_steps = Number(steps);
+      $("run").disabled = true;
+      try {
+        await api("/api/agent", {method: "POST", body: JSON.stringify(payload)});
+        await refresh();
+      } catch (err) {
+        showError(err.message);
+        $("run").disabled = false;
+      }
+    });
+
+    $("cancel").addEventListener("click", async () => {
+      try {
+        await api("/api/run/cancel", {method: "POST", body: "{}"});
+        await refresh();
+      } catch (err) {
+        showError(err.message);
+      }
+    });
+
+    document.querySelectorAll(".nav-item").forEach((button) => {
+      button.addEventListener("click", () => showView(button.dataset.view, true));
+    });
+
+    $("quick-run").addEventListener("click", () => {
+      showView("agent");
+      $("prompt").focus();
+    });
+    $("quick-approvals").addEventListener("click", () => showView("approvals"));
+    $("approvals-count").addEventListener("click", () => showView("approvals"));
+    $("memory-refresh").addEventListener("click", () => refresh());
+    $("theme-toggle").addEventListener("click", () => {
+      applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light");
+    });
+
+    window.addEventListener("hashchange", () => {
+      showView(location.hash.replace("#", ""), false);
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) refresh();
+    });
+
+    showView(location.hash.replace("#", "") || "overview", false);
+    refresh();
+    setInterval(refresh, 1000);"""
