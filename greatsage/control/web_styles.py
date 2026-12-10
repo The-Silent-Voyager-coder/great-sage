@@ -206,7 +206,7 @@ STYLES = r"""    :root {
     .stat-value.healthy { color: var(--accent); }
     .stat-value.degraded { color: var(--warn); }
     .stat-value.unhealthy { color: var(--danger); }
-    .stat-note { font-size: 12px; }
+    .stat-note { font-size: 12px; overflow-wrap: anywhere; }
     .panel {
       background: var(--panel);
       border: 1px solid var(--line);
