@@ -803,6 +803,22 @@ greatsage serve stop [--config PATH]
   storage), provider snapshot with advertised models, and a curated
   effective-configuration summary. Secret values are never included; the
   summary carries public settings and paths only.
+- `GET /api/services` — read-only voice/vision/delegation/scheduler/telegram
+  health plus bounded metadata (recent transcripts, recent captures,
+  delegation tasks, schedules). No capture, synthesis, or tick happens here.
+- `POST /api/voice/transcribe` — body `{text}`; explicit transcript test.
+  Audio input is never accepted and the microphone is never opened; the text
+  path requires the mock STT engine (real engines need audio, which stays in
+  the CLI).
+- `POST /api/voice/speak` — body `{text}`; explicit local TTS test. Audio is
+  stored locally and only metadata is returned; it is never played by the
+  dashboard and no output path is accepted.
+- `POST /api/schedules/tick` — body `{"confirm": true}`; one bounded scheduler
+  pass through `SchedulerService.tick`. Tool schedules still execute through
+  `ToolService` policy (ASK fails closed without a provider).
+- `POST /api/delegation/<task_id>/cancel` — request cancellation of a running
+  delegation through `DelegationService.cancel`. Starting a delegation is not
+  exposed.
 - `GET /api/runs` / `GET /api/runs/<task_id>` — read-only persisted agent-run
   metadata (state, counts, provider/model, timings, redacted error/reason,
   lengths). Prompts and model text are never returned.
@@ -854,12 +870,14 @@ greatsage serve stop [--config PATH]
   can run. `critical` tools remain denied in every mode.
 - Prompt/body limits are enforced locally; `max_steps` is bounded to 25.
 
-The dashboard uses a sidebar shell (Overview, Agent, Plans, Tasks, Approvals,
-Memory, System) and an Overview landing page with health, current-run,
-approval, memory, workspace, delegation, plan, and task summaries. The Agent
-view adds a bounded live timeline from `AGENT_*` events, grouped approval
-cards, run-history search/state filters, and the final answer for the
-current/last run. It renders
+The dashboard uses a sidebar shell (Overview, Activity, Services, Agent, Plans,
+Tasks, Approvals, Memory, System) and an Overview landing page with health,
+current-run, approval, memory, workspace, delegation, plan, and task
+summaries. The Agent view adds a bounded live timeline from `AGENT_*` events,
+grouped approval cards, run-history search/state filters, and the final answer
+for the current/last run. The Services view reports voice/vision/delegation/
+scheduler/Telegram health and bounded metadata; it never captures the screen
+or microphone. It renders
 component and subsystem health (agent/planning/task status with the service's
 own detail text), shows the latest execution error in both the run list and
 the Last execution panel, and clears transient action errors after 8 seconds

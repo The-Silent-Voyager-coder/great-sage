@@ -30,6 +30,7 @@ from greatsage.events.models import (
     Event,
 )
 from greatsage.exceptions import (
+    DelegationValidationError,
     MemoryNotFoundError,
     PlanningValidationError,
     TaskValidationError,
@@ -561,6 +562,65 @@ class _FakeDelegation:
             }
         ][:limit]
 
+    def health(self) -> dict[str, Any]:
+        return {
+            "available": True,
+            "status": "healthy",
+            "enabled": True,
+            "detail": "delegation ready (provider<=opencode)",
+        }
+
+    def cancel(self, task_id: str) -> dict[str, Any]:
+        if task_id != "del_running":
+            raise DelegationValidationError(
+                f"unknown delegation task: {task_id}"
+            )
+        return {"task_id": task_id, "state": "running", "cancelling": True}
+
+
+class _FakeScheduler:
+    def __init__(self) -> None:
+        self.tick_calls = 0
+
+    def health(self) -> dict[str, Any]:
+        return {
+            "available": True,
+            "status": "healthy",
+            "enabled": True,
+            "detail": "scheduler ready (manual ticks, no daemon)",
+        }
+
+    def list(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "id": "sch_1",
+                "name": "Morning briefing",
+                "kind": "briefing",
+                "interval_seconds": 3600,
+                "next_run_at": "2026-12-11T12:00:00+00:00",
+                "last_status": "never",
+                "last_summary": "",
+            }
+        ]
+
+    def tick(self) -> dict[str, Any]:
+        self.tick_calls += 1
+        return {
+            "ran": [{"schedule_id": "sch_1", "name": "Morning briefing", "ok": True}],
+            "ran_count": 1,
+        }
+
+
+class _FakeTelegram:
+    def health(self) -> dict[str, Any]:
+        return {
+            "available": False,
+            "status": "disabled",
+            "enabled": False,
+            "detail": "telegram subsystem disabled by configuration",
+            "allowed_chats": 0,
+        }
+
 
 class _TimelineResult(_FakeResult):
     def to_dict(self) -> dict[str, Any]:
@@ -706,6 +766,8 @@ class _FakeRuntime:
         self.delegation = _FakeDelegation()
         self.tools = _FakeTools()
         self.intelligence = _FakeIntelligence()
+        self.scheduler = _FakeScheduler()
+        self.telegram = _FakeTelegram()
         self.config = SimpleNamespace(
             agent=SimpleNamespace(max_wall_time_seconds=10.0)
         )
@@ -1507,3 +1569,88 @@ def test_system_view_reports_hardware_providers_and_config(
     assert data["config"]["security"]["mode"] == "normal"
     assert data["config"]["memory"]["auto_save_conversations"] is False
     assert "api_key_env" not in json.dumps(data)
+
+def _service_config(tmp_path: Any) -> Any:
+    config = build_config(copy.deepcopy(DEFAULTS))
+    return replace(config, core=replace(config.core, data_dir=tmp_path / "data"))
+
+
+def test_services_view_reports_health_and_metadata(
+    control_server: Any, tmp_path: Any
+) -> None:
+    server, runtime = control_server
+    runtime.config = _service_config(tmp_path)
+
+    status, body = _request(server, "GET", "/api/services")
+
+    assert status == 200
+    data = json.loads(body)
+    assert data["voice"]["health"]["available"] is True
+    assert data["voice"]["transcripts"] == []
+    assert data["vision"]["health"]["available"] is True
+    assert data["vision"]["captures"] == []
+    assert data["delegation"]["health"]["available"] is True
+    assert data["delegation"]["tasks"][0]["task_id"] == "del_1"
+    assert data["scheduler"]["schedules"][0]["name"] == "Morning briefing"
+    assert data["telegram"]["health"]["status"] == "disabled"
+
+
+def test_voice_transcribe_and_speak_are_explicit_local_tests(
+    control_server: Any, tmp_path: Any
+) -> None:
+    server, runtime = control_server
+    runtime.config = _service_config(tmp_path)
+
+    status, body = _request(
+        server, "POST", "/api/voice/transcribe", payload={"text": "hello sage"}
+    )
+    assert status == 200
+    transcript = json.loads(body)["transcript"]
+    assert "hello sage" in transcript["text"]
+    assert transcript["text_chars"] == len(transcript["text"])
+    assert transcript["backend"]
+
+    status, _ = _request(
+        server, "POST", "/api/voice/transcribe", payload={"text": ""}
+    )
+    assert status == 400
+
+    status, body = _request(
+        server, "POST", "/api/voice/speak", payload={"text": "hello sage"}
+    )
+    assert status == 200
+    speech = json.loads(body)["speech"]
+    assert speech["size_bytes"] > 0
+    assert speech["format"] == "wav"
+    assert "audio" not in speech
+
+
+def test_scheduler_tick_requires_explicit_confirmation(control_server: Any) -> None:
+    server, runtime = control_server
+
+    status, _ = _request(server, "POST", "/api/schedules/tick", payload={})
+    assert status == 400
+    assert runtime.scheduler.tick_calls == 0
+
+    status, body = _request(
+        server, "POST", "/api/schedules/tick", payload={"confirm": True}
+    )
+    assert status == 200
+    assert json.loads(body)["ran_count"] == 1
+    assert runtime.scheduler.tick_calls == 1
+
+
+def test_delegation_cancel_success_and_unknown_task(control_server: Any) -> None:
+    server, _ = control_server
+
+    status, body = _request(
+        server, "POST", "/api/delegation/del_running/cancel", payload={}
+    )
+    assert status == 200
+    assert json.loads(body)["cancelling"] is True
+
+    status, body = _request(
+        server, "POST", "/api/delegation/del_missing/cancel", payload={}
+    )
+    assert status == 400
+    assert b"unknown delegation task" in body

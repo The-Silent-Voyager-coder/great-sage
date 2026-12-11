@@ -41,6 +41,7 @@ __GREATSAGE_STYLES__
         <button class="nav-item active" type="button" data-view="overview"
                 aria-current="page">Overview</button>
         <button class="nav-item" type="button" data-view="activity">Activity</button>
+        <button class="nav-item" type="button" data-view="services">Services</button>
         <button class="nav-item" type="button" data-view="agent">Agent</button>
         <button class="nav-item" type="button" data-view="plans">Plans</button>
         <button class="nav-item" type="button" data-view="tasks">Tasks</button>
@@ -166,6 +167,84 @@ __GREATSAGE_STYLES__
             </form>
             <div id="logs-note" class="muted"></div>
             <div id="logs-list" class="empty scroll-list">Loading...</div>
+          </section>
+        </div>
+      </section>
+
+      <section id="view-services" class="view" data-view="services">
+        <div class="view-head">
+          <div>
+            <h2>Services</h2>
+            <p class="muted">Voice, vision, delegation, scheduler, and Telegram health.</p>
+          </div>
+          <div class="actions">
+            <button id="services-refresh" type="button">Refresh</button>
+          </div>
+        </div>
+        <div class="two-col">
+          <section class="panel">
+            <h2>Voice</h2>
+            <div id="voice-health" class="empty">Loading...</div>
+            <form id="voice-transcribe-form">
+              <label for="voice-transcribe-text">Transcribe text (mock STT only)</label>
+              <input id="voice-transcribe-text" type="text"
+                     placeholder="Type a phrase to transcribe">
+              <div class="actions">
+                <button id="voice-transcribe" type="submit" class="primary">Transcribe test</button>
+                <span id="voice-note" class="muted"></span>
+              </div>
+            </form>
+            <div id="voice-transcribe-hint" class="muted"></div>
+            <form id="voice-speak-form">
+              <label for="voice-speak-text">Text-to-speech test (audio stays local)</label>
+              <input id="voice-speak-text" type="text"
+                     placeholder="Type a phrase to synthesize">
+              <div class="actions">
+                <button id="voice-speak" type="submit">Speak test</button>
+                <span id="voice-speak-note" class="muted"></span>
+              </div>
+            </form>
+            <h2 class="panel-subhead">Recent transcripts</h2>
+            <div id="voice-transcripts" class="empty scroll-list">No transcripts.</div>
+          </section>
+          <section class="panel">
+            <h2>Vision</h2>
+            <div id="vision-health" class="empty">Loading...</div>
+            <div class="muted">
+              Screen capture is a sensor. Use the CLI or the ASK-gated vision tools;
+              this dashboard never captures your screen.
+            </div>
+            <h2 class="panel-subhead">Recent captures</h2>
+            <div id="vision-captures" class="empty scroll-list">No captures.</div>
+          </section>
+          <section class="panel">
+            <h2>Delegation</h2>
+            <div id="delegation-health" class="empty">Loading...</div>
+            <div id="delegation-tasks" class="empty scroll-list">No delegations.</div>
+            <div class="muted">
+              Starting a delegation needs a scoped permission design, so it stays
+              CLI-only for now. Cancelling a running one is safe.
+            </div>
+          </section>
+          <section class="panel">
+            <h2>Scheduler</h2>
+            <div id="scheduler-health" class="empty">Loading...</div>
+            <div id="schedules" class="empty scroll-list">No schedules.</div>
+            <div class="actions">
+              <button id="schedules-tick" type="button">Run due schedules now</button>
+              <span id="schedules-note" class="muted"></span>
+            </div>
+            <div class="muted">
+              No daemon: nothing runs until you tick or use the CLI. Tool schedules
+              still pass the security pipeline; ASK-level calls fail closed here.
+            </div>
+          </section>
+          <section class="panel">
+            <h2>Telegram</h2>
+            <div id="telegram-health" class="empty">Loading...</div>
+            <div class="muted">
+              Listening is manual. The bot token is never displayed or returned.
+            </div>
           </section>
         </div>
       </section>

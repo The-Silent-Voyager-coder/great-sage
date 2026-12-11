@@ -47,13 +47,19 @@ from greatsage.events.models import (
     Event,
 )
 from greatsage.exceptions import (
+    DelegationUnavailableError,
+    DelegationValidationError,
     MemoryNotFoundError,
     MemoryUnavailableError,
     MemoryValidationError,
     PlanningUnavailableError,
     PlanningValidationError,
+    SchedulerUnavailableError,
+    SchedulerValidationError,
     TaskUnavailableError,
     TaskValidationError,
+    VoiceUnavailableError,
+    VoiceValidationError,
     WorkspaceUnavailableError,
     WorkspaceValidationError,
 )
@@ -72,6 +78,10 @@ from greatsage.observability.audit_view import (
 )
 from greatsage.tools.redaction import redact_secrets
 from greatsage.tools.system_tools import storage_summary
+from greatsage.vision.capture import build_capture_manager
+from greatsage.vision.grounding import build_grounding
+from greatsage.vision.service import VisionService
+from greatsage.voice.service import VoiceService
 
 if TYPE_CHECKING:
     from greatsage.core.runtime import Runtime
@@ -99,9 +109,14 @@ _MAX_LOG_LINES = 200
 _MAX_LOG_SCAN_LINES = 1000
 _MAX_LOG_BYTES = 512 * 1024
 _MAX_TOOL_EXECUTIONS = 40
+_MAX_TRANSCRIPTS = 10
+_MAX_CAPTURES = 10
+_MAX_SERVICE_TASKS = 10
+_MAX_SERVICE_TEXT = 1000
 _HEALTH_CACHE_SECONDS = 2.0
 _OVERVIEW_CACHE_SECONDS = 2.0
 _SYSTEM_CACHE_SECONDS = 15.0
+_SERVICES_CACHE_SECONDS = 3.0
 _OVERVIEW_LIMIT = 5
 
 # Live run timeline: agent-loop events only (metadata, never prompts or
@@ -177,6 +192,9 @@ class ControlState:
         self._system_lock = threading.Lock()
         self._system: dict[str, Any] = {}
         self._system_at = 0.0
+        self._services_lock = threading.Lock()
+        self._services: dict[str, Any] = {}
+        self._services_at = 0.0
         self._timeline_lock = threading.Lock()
         self._timeline: list[dict[str, Any]] = []
         self._timeline_seq = 0
@@ -727,6 +745,240 @@ class ControlState:
             self._system = data
             self._system_at = now
         return dict(data)
+
+    # --- services (Phase 6) ---------------------------------------------
+
+    def services(self) -> dict[str, Any]:
+        """Read-only voice/vision/delegation/scheduler/telegram snapshot."""
+        now = time.monotonic()
+        with self._services_lock:
+            if self._services and now - self._services_at < _SERVICES_CACHE_SECONDS:
+                return dict(self._services)
+        data = {
+            "voice": self._voice_snapshot(),
+            "vision": self._vision_snapshot(),
+            "delegation": self._delegation_snapshot(),
+            "scheduler": self._scheduler_snapshot(),
+            "telegram": self._telegram_snapshot(),
+        }
+        with self._services_lock:
+            self._services = data
+            self._services_at = now
+        return dict(data)
+
+    def _config(self) -> Any:
+        config = getattr(self._runtime, "config", None)
+        if config is None:
+            raise ControlUnavailableError("runtime configuration is not available")
+        return config
+
+    def _invalidate_services(self) -> None:
+        with self._services_lock:
+            self._services = {}
+            self._services_at = 0.0
+
+    def _voice_service(self) -> VoiceService:
+        service = VoiceService()
+        service.start(self._config())
+        return service
+
+    def _vision_service(self) -> VisionService:
+        config = self._config()
+        service = VisionService(
+            capture=build_capture_manager(),
+            grounding=build_grounding(base_url=config.ai.local.base_url),
+        )
+        service.start(config)
+        return service
+
+    def _voice_snapshot(self) -> dict[str, Any]:
+        service: VoiceService | None = None
+        try:
+            service = self._voice_service()
+            health = service.health()
+            transcripts = [
+                _transcript_view(record)
+                for record in service.list_transcripts(limit=_MAX_TRANSCRIPTS)
+            ]
+            return {
+                "health": bounded_entry(dict(health)),
+                "transcripts": transcripts,
+            }
+        except Exception as exc:
+            return {
+                "health": _service_unavailable("voice", exc),
+                "transcripts": [],
+            }
+        finally:
+            if service is not None:
+                _shutdown(service)
+
+    def _vision_snapshot(self) -> dict[str, Any]:
+        service: VisionService | None = None
+        try:
+            service = self._vision_service()
+            health = service.health()
+            captures = [
+                _capture_view(record)
+                for record in service.list(limit=_MAX_CAPTURES)
+            ]
+            return {
+                "health": bounded_entry(dict(health)),
+                "captures": captures,
+            }
+        except Exception as exc:
+            return {
+                "health": _service_unavailable("vision", exc),
+                "captures": [],
+            }
+        finally:
+            if service is not None:
+                _shutdown(service)
+
+    def _delegation_snapshot(self) -> dict[str, Any]:
+        service = getattr(self._runtime, "delegation", None)
+        if service is None:
+            return {
+                "health": _service_unavailable(
+                    "delegation", RuntimeError("not initialized")
+                ),
+                "tasks": [],
+            }
+        try:
+            health = bounded_entry(dict(service.health()))
+        except Exception as exc:
+            health = _service_unavailable("delegation", exc)
+        tasks: list[dict[str, Any]] = []
+        try:
+            tasks = [
+                bounded_entry(task)
+                for task in service.list_tasks(limit=_MAX_SERVICE_TASKS)
+            ]
+        except Exception:
+            tasks = []
+        return {"health": health, "tasks": tasks}
+
+    def _scheduler_snapshot(self) -> dict[str, Any]:
+        service = getattr(self._runtime, "scheduler", None)
+        if service is None:
+            return {
+                "health": _service_unavailable(
+                    "scheduler", RuntimeError("not initialized")
+                ),
+                "schedules": [],
+            }
+        try:
+            health = bounded_entry(dict(service.health()))
+        except Exception as exc:
+            health = _service_unavailable("scheduler", exc)
+        schedules: list[dict[str, Any]] = []
+        try:
+            schedules = [
+                bounded_entry(item)
+                for item in service.list()[:_MAX_SERVICE_TASKS]
+            ]
+        except Exception:
+            schedules = []
+        return {"health": health, "schedules": schedules}
+
+    def _telegram_snapshot(self) -> dict[str, Any]:
+        service = getattr(self._runtime, "telegram", None)
+        if service is None:
+            return {
+                "health": _service_unavailable(
+                    "telegram", RuntimeError("not initialized")
+                )
+            }
+        try:
+            return {"health": bounded_entry(dict(service.health()))}
+        except Exception as exc:
+            return {"health": _service_unavailable("telegram", exc)}
+
+    def voice_transcribe(self, text: Any) -> dict[str, Any]:
+        """Explicit text transcription test; never captures the microphone."""
+        cleaned = _text(text, "text", _MAX_SERVICE_TEXT)
+        if not cleaned:
+            raise ControlValidationError("text must not be empty")
+        service: VoiceService | None = None
+        self._invalidate_services()
+        try:
+            service = self._voice_service()
+            transcript = service.listen(cleaned, session_id="dashboard")
+        except VoiceValidationError as exc:
+            raise ControlValidationError(str(exc)) from exc
+        except VoiceUnavailableError as exc:
+            raise ControlUnavailableError(str(exc)) from exc
+        except Exception as exc:
+            raise ControlUnavailableError(
+                f"voice unavailable: {_safe_text(str(exc))}"
+            ) from exc
+        finally:
+            if service is not None:
+                _shutdown(service)
+        view = _transcript_view(transcript)
+        view["text"] = (redact_secrets(transcript.text) or "")[:_MAX_SERVICE_TEXT]
+        self._invalidate_services()
+        return view
+
+    def voice_speak(self, text: Any) -> dict[str, Any]:
+        """Explicit local TTS test; audio is stored, never played or returned."""
+        cleaned = _text(text, "text", _MAX_SERVICE_TEXT)
+        if not cleaned:
+            raise ControlValidationError("text must not be empty")
+        service: VoiceService | None = None
+        self._invalidate_services()
+        try:
+            service = self._voice_service()
+            result = service.speak(cleaned, session_id="dashboard")
+        except VoiceValidationError as exc:
+            raise ControlValidationError(str(exc)) from exc
+        except VoiceUnavailableError as exc:
+            raise ControlUnavailableError(str(exc)) from exc
+        except Exception as exc:
+            raise ControlUnavailableError(
+                f"voice unavailable: {_safe_text(str(exc))}"
+            ) from exc
+        finally:
+            if service is not None:
+                _shutdown(service)
+        self._invalidate_services()
+        return _speech_view(result)
+
+    def scheduler_tick(self) -> dict[str, Any]:
+        """Run one bounded schedule pass; every tool still passes policy."""
+        service = getattr(self._runtime, "scheduler", None)
+        if service is None:
+            raise ControlUnavailableError("scheduler is not initialized")
+        try:
+            result = service.tick()
+        except SchedulerValidationError as exc:
+            raise ControlValidationError(str(exc)) from exc
+        except SchedulerUnavailableError as exc:
+            raise ControlUnavailableError(str(exc)) from exc
+        except Exception as exc:
+            raise ControlUnavailableError(
+                f"scheduler unavailable: {_safe_text(str(exc))}"
+            ) from exc
+        self._invalidate_services()
+        return bounded_entry(dict(result))
+
+    def cancel_delegation(self, task_id: Any) -> dict[str, Any]:
+        identifier = _identifier(task_id, "task_id")
+        service = getattr(self._runtime, "delegation", None)
+        if service is None:
+            raise ControlUnavailableError("delegation is not initialized")
+        try:
+            result = service.cancel(identifier)
+        except DelegationValidationError as exc:
+            raise ControlValidationError(str(exc)) from exc
+        except DelegationUnavailableError as exc:
+            raise ControlUnavailableError(str(exc)) from exc
+        except Exception as exc:
+            raise ControlUnavailableError(
+                f"delegation unavailable: {_safe_text(str(exc))}"
+            ) from exc
+        self._invalidate_services()
+        return bounded_entry(dict(result))
 
     def _provider_views(self) -> list[dict[str, Any]]:
         intelligence = getattr(self._runtime, "intelligence", None)
@@ -1400,6 +1652,66 @@ def _memory_error(exc: Exception) -> Exception:
     if isinstance(exc, MemoryUnavailableError):
         return ControlUnavailableError(str(exc))
     return ControlUnavailableError(f"memory unavailable: {exc}")
+
+
+def _service_unavailable(name: str, exc: Exception) -> dict[str, Any]:
+    return {
+        "available": False,
+        "status": "unavailable",
+        "detail": _safe_text(f"{name} unavailable: {exc}"),
+    }
+
+
+def _shutdown(service: Any) -> None:
+    try:
+        service.shutdown()
+    except Exception:  # a failed shutdown must not fail the request
+        log.debug("control-plane service shutdown failed", exc_info=True)
+
+
+def _enum_value(value: Any) -> str:
+    return str(getattr(value, "value", value) or "")
+
+
+def _created_at(record: Any) -> str | None:
+    created = getattr(record, "created_at", None)
+    if created is None or not hasattr(created, "isoformat"):
+        return None
+    return str(created.isoformat())
+
+
+def _transcript_view(record: Any) -> dict[str, Any]:
+    """Metadata only; transcript text is never returned by listings."""
+    return {
+        "id": str(getattr(record, "id", "")),
+        "backend": _enum_value(getattr(record, "backend", "")),
+        "text_chars": getattr(record, "text_chars", None),
+        "duration_ms": getattr(record, "duration_ms", None),
+        "created_at": _created_at(record),
+    }
+
+
+def _speech_view(record: Any) -> dict[str, Any]:
+    return {
+        "id": str(getattr(record, "id", "")),
+        "backend": _enum_value(getattr(record, "backend", "")),
+        "text_chars": getattr(record, "text_chars", None),
+        "size_bytes": getattr(record, "size_bytes", None),
+        "format": str(getattr(record, "format", "") or ""),
+        "duration_ms": getattr(record, "duration_ms", None),
+        "created_at": _created_at(record),
+    }
+
+
+def _capture_view(record: Any) -> dict[str, Any]:
+    return {
+        "id": str(getattr(record, "id", "")),
+        "backend": _enum_value(getattr(record, "backend", "")),
+        "width": getattr(record, "width", None),
+        "height": getattr(record, "height", None),
+        "size_bytes": getattr(record, "size_bytes", None),
+        "created_at": _created_at(record),
+    }
 
 
 def _memory_type_arg(value: Any) -> MemoryType | None:
