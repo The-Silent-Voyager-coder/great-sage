@@ -6,7 +6,17 @@ from greatsage.control.web import INDEX_HTML
 
 
 def test_dashboard_has_navigation_shell_and_overview() -> None:
-    for view in ("overview", "agent", "plans", "tasks", "approvals", "memory", "system"):
+    for view in (
+        "overview",
+        "activity",
+        "services",
+        "agent",
+        "plans",
+        "tasks",
+        "approvals",
+        "memory",
+        "system",
+    ):
         assert f'id="view-{view}"' in INDEX_HTML
         assert f'data-view="{view}"' in INDEX_HTML
     for target in (
@@ -80,3 +90,22 @@ def test_dashboard_lists_show_failure_summaries() -> None:
 def test_dashboard_result_panel_surfaces_execution_errors() -> None:
     assert "function renderResult(result, kind, error)" in INDEX_HTML
     assert "if (error && error !== result.error)" in INDEX_HTML
+
+
+def test_dashboard_accessibility_and_local_only_assets() -> None:
+    assert 'class="skip-link"' in INDEX_HTML
+    assert "<noscript>" in INDEX_HTML
+    assert 'lang="en"' in INDEX_HTML
+    assert 'aria-live="polite"' in INDEX_HTML
+    assert "@media (prefers-reduced-motion: reduce)" in INDEX_HTML
+    assert ":focus-visible" in INDEX_HTML
+    assert "@media (pointer: coarse)" in INDEX_HTML
+    assert "heading.focus({preventScroll: true});" in INDEX_HTML
+    assert "http://" not in INDEX_HTML
+    assert "https://" not in INDEX_HTML
+
+
+def test_dashboard_throttles_open_detail_refetches() -> None:
+    assert "DETAIL_REFRESH_MS = 4000" in INDEX_HTML
+    for name in ("lastRunDetailAt", "lastPlanDetailAt", "lastTaskDetailAt"):
+        assert f"Date.now() - {name} > DETAIL_REFRESH_MS" in INDEX_HTML

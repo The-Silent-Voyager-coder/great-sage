@@ -18,6 +18,12 @@ __GREATSAGE_STYLES__
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
+  <noscript>
+    <div class="noscript">
+      This dashboard needs JavaScript. The CLI remains available:
+      <strong>greatsage --help</strong>.
+    </div>
+  </noscript>
   <header class="topbar">
     <div class="brand">
       <div class="brand-mark" aria-hidden="true">GS</div>
