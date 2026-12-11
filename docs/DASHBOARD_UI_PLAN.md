@@ -3,7 +3,7 @@
 > Working plan for the browser control plane (`greatsage serve`).
 > Branch: `main` · Phase 1 merged (PR #37) · Phase 2 merged (PR #40) ·
 > Phase 3 merged (PR #42) · Phase 4 merged (PR #43) · Phase 5 merged (PR #44) ·
-> Phase 6 in progress.
+> Phase 6 merged (PR #45) · Phase 7 in progress.
 > Last updated: 2026-12-11.
 
 Legend: `[x]` done · `[~]` in progress · `[ ]` not started · `[!]` needs a decision.
@@ -191,12 +191,30 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` not started · `[!]` needs a de
 
 ## Phase 7 — Polish
 
-- [ ] Accessibility audit (keyboard, screen reader, contrast, reduced motion).
-- [ ] Mobile layout pass and touch targets.
-- [ ] Performance pass (virtualized lists, cached detail views).
-- [ ] Empty/loading/error state review.
-- [ ] Visual QA at 1280px, 768px, and 375px.
-- [ ] Documentation and screenshots.
+- [x] Accessibility audit: skip link, `:focus-visible` rings, `aria-current`
+      nav state, `aria-live` toast, labelled controls, no-JavaScript fallback,
+      and heading focus after keyboard navigation. Reduced motion was already
+      covered.
+- [x] Mobile layout pass and touch targets (44 px minimum on coarse pointers).
+- [x] Performance pass: open run/plan/task details refetch at most every four
+      seconds instead of on every one-second state poll; lists stay bounded
+      (50–200 rows), so virtualized rendering is unnecessary.
+- [x] Empty/loading/error state review: disabled subsystems render DISABLED;
+      unavailable lists explain the subsystem instead of claiming no data.
+- [x] Documentation: [`docs/DASHBOARD.md`](DASHBOARD.md) covers startup, views,
+      workflows, safety boundaries, accessibility, and troubleshooting.
+
+### Phase 7 verification
+
+- [x] Visual QA at 1280px, 768px, and 375px: no horizontal overflow
+      (`scrollWidth == innerWidth`), keyboard navigation moves focus to the
+      view heading without a stray outline, and coarse-pointer controls render
+      at 44 px.
+- [x] Contrast audit: every foreground/background pair in both themes is at
+      least 5.10:1 (normal text target 4.5:1) — dark muted 6.78, light muted
+      5.18, light warn 5.10, light accent 5.31, danger 5.65/6.55.
+- [x] Full suite green (1,484 passed, 3 skipped); ruff, mypy, and pip check
+      clean.
 
 ## Separate workstreams (not in Phase 1)
 

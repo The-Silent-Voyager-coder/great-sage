@@ -23,6 +23,10 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
     let logsSignature = "";
     let systemSignature = "";
     let toolsSignature = "";
+    const DETAIL_REFRESH_MS = 4000;
+    let lastRunDetailAt = 0;
+    let lastPlanDetailAt = 0;
+    let lastTaskDetailAt = 0;
 
     function showError(message) {
       const node = $("run-error");
@@ -440,6 +444,12 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
       });
       if (updateHash) {
         try { history.replaceState(null, "", "#" + view); } catch (_) {}
+        const section = document.getElementById("view-" + view);
+        const heading = section ? section.querySelector("h2") : null;
+        if (heading) {
+          heading.setAttribute("tabindex", "-1");
+          heading.focus({preventScroll: true});
+        }
       }
       if (view === "agent" && openRunId) showRun(openRunId);
       if (view === "activity") {
@@ -608,6 +618,7 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
     }
 
     async function showRun(id) {
+      lastRunDetailAt = Date.now();
       if (!id) return;
       if (openRunId !== id) {
         openRunId = id;
@@ -1494,6 +1505,7 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
     }
 
     async function showPlan(id) {
+      lastPlanDetailAt = Date.now();
       if (openPlanId !== id) {
         openPlanId = id;
         const loading = $("plan-detail");
@@ -1632,6 +1644,7 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
     }
 
     async function showTask(id) {
+      lastTaskDetailAt = Date.now();
       if (openTaskId !== id) {
         openTaskId = id;
         const loading = $("task-detail");
@@ -1972,9 +1985,18 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
       renderApprovals(run.approvals || []);
       renderResult(run.result, run.kind, run.error);
       renderTimeline(run);
-      if (activeView === "agent" && openRunId) showRun(openRunId);
-      if (activeView === "plans" && openPlanId) showPlan(openPlanId);
-      if (activeView === "tasks" && openTaskId) showTask(openTaskId);
+      if (activeView === "agent" && openRunId &&
+          Date.now() - lastRunDetailAt > DETAIL_REFRESH_MS) {
+        showRun(openRunId);
+      }
+      if (activeView === "plans" && openPlanId &&
+          Date.now() - lastPlanDetailAt > DETAIL_REFRESH_MS) {
+        showPlan(openPlanId);
+      }
+      if (activeView === "tasks" && openTaskId &&
+          Date.now() - lastTaskDetailAt > DETAIL_REFRESH_MS) {
+        showTask(openTaskId);
+      }
     }
 
     async function refresh() {

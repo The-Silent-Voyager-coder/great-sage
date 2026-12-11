@@ -241,6 +241,7 @@ python -m venv .venv
 # local control plane: approvals + bounded agent runs + approved READY plans
 .\.venv\Scripts\greatsage.exe serve --port 8765
 # open http://127.0.0.1:8765/; prompt approvals still gate ASK-level tools
+# tour and safety boundaries: docs/DASHBOARD.md
 
 # or run it detached, then inspect/stop it later
 .\.venv\Scripts\greatsage.exe serve --background --port 8765

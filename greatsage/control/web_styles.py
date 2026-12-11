@@ -71,6 +71,13 @@ STYLES = r"""    :root {
       border-radius: 8px;
     }
     .skip-link:focus { left: 12px; }
+    .noscript {
+      margin: 16px 22px;
+      padding: 14px 16px;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: var(--panel);
+    }
     .topbar {
       display: flex;
       align-items: center;
@@ -419,10 +426,16 @@ STYLES = r"""    :root {
       .view-head .actions { width: 100%; }
       .view-head .actions button { flex: 1; }
     }
+    .view-head h2:focus,
+    .view-head h2:focus-visible { outline: none; }
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after {
         animation-duration: .01ms !important;
         transition-duration: .01ms !important;
         scroll-behavior: auto !important;
       }
+    }
+    @media (pointer: coarse) {
+      .nav-item, .actions button, form button, .filters button,
+      .filters input, .filters select { min-height: 44px; }
     }"""
