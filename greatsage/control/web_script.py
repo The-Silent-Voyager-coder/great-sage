@@ -669,7 +669,7 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
       const root = $("run-detail");
       root.replaceChildren();
       root.className = "detail";
-      root.appendChild(text("div", run.task_id || "run", ""));
+      root.appendChild(text("div", run.task_id || "run", "detail-title"));
       root.appendChild(
         text(
           "div",
@@ -1258,6 +1258,7 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
     function renderHealth(id, health) {
       const root = $(id);
       root.replaceChildren();
+      root.className = "";
       const data = health || {};
       const status = subsystemStatus(data);
       const row = text("div", null, "component");
@@ -1555,7 +1556,7 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
       const root = $("plan-detail");
       root.replaceChildren();
       root.className = "detail";
-      root.appendChild(text("div", plan.goal || plan.id, ""));
+      root.appendChild(text("div", plan.goal || plan.id, "detail-title"));
       root.appendChild(
         text(
           "div",
@@ -1694,7 +1695,7 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
       const root = $("task-detail");
       root.replaceChildren();
       root.className = "detail";
-      root.appendChild(text("div", task.goal || task.id, ""));
+      root.appendChild(text("div", task.goal || task.id, "detail-title"));
       root.appendChild(
         text(
           "div",
@@ -2000,6 +2001,11 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
         $("run-state").textContent = "failed · " + run.error;
       } else {
         $("run-state").textContent = "idle";
+      }
+      const runNode = $("run-state");
+      if (runNode) {
+        runNode.className = "muted run-state" +
+          (run.active ? " running" : run.error ? " failed" : "");
       }
       renderOverview(state);
       renderMemoryView(state);

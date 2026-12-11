@@ -234,16 +234,26 @@ assets, build step, or new execution path.
 - [x] Responsive pass: astrolabe reorders above the greeting at phone width;
       the sidebar quote is hidden on compact layouts; no horizontal overflow.
 - [x] Template tests cover the hero, astrolabe, sidebar quote, and greeting.
-- [ ] Port the same visual language to the other eight views (they inherit the
-      new tokens today but keep their existing panel layouts).
+- [x] Grouped navigation (Observe / Operate / Know / System) and branded view
+      headers across all nine views.
+- [x] Port the same visual language to the other eight views:
+      - Activity: matching audit/log panels with bounded scroll regions.
+      - Services: live health cards, explicit sensor and no-daemon notes.
+      - Agent: balanced command / run-state / history columns, scrollable runs.
+      - Plans and Tasks: ledger lists with sticky detail panes.
+      - Approvals: pending queue plus a plain-language gate guide.
+      - Memory: stats, ledger list, and deliberate-save form kept intact.
+      - System: component grid, scrollable tools/configuration, shared panels.
 - [ ] Add screenshot-based visual regression checks for both themes.
 - [ ] Final visual review, then merge to `main`.
 
 ### Phase 8 verification (current)
 
-- [x] Full suite green (1,518 passed, 3 skipped).
+- [x] Full suite green (1,519 passed, 3 skipped).
 - [x] `ruff check greatsage tests`, `mypy greatsage`, `pip check` clean.
-- [x] Visual QA at 1280px dark/light and 390px dark; no horizontal overflow.
+- [x] Visual QA at 1280px dark/light, 768px dark, and 390px dark; no
+      horizontal overflow.
+- [x] Inline dashboard script passes `node --check`.
 
 ## Separate workstreams (not in Phase 1)
 

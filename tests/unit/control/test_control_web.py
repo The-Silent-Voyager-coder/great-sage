@@ -56,6 +56,23 @@ def test_dashboard_observatory_overview_shell() -> None:
     assert '"astrolabe " + badgeClass(overall)' in INDEX_HTML
     assert "--display:" in INDEX_HTML
     assert "--gold:" in INDEX_HTML
+    assert ".hero h2:focus" in INDEX_HTML
+
+
+def test_dashboard_observatory_view_system() -> None:
+    assert INDEX_HTML.count('class="nav-group"') == 4
+    for group in ("Observe", "Operate", "Know", "System"):
+        assert f'class="nav-label">{group}</div>' in INDEX_HTML
+    for name in (
+        "ACTIVITY", "SERVICES", "AGENT", "PLANS", "TASKS",
+        "APPROVALS", "MEMORY", "SYSTEM",
+    ):
+        assert f"THE SAGE'S OBSERVATORY · {name}" in INDEX_HTML
+    assert 'class="agent-grid"' in INDEX_HTML
+    assert 'class="ledger-grid"' in INDEX_HTML
+    assert 'class="approvals-grid"' in INDEX_HTML
+    assert 'class="ledger-scroll"' in INDEX_HTML
+    assert "runNode.className" in INDEX_HTML
 
 
 def test_dashboard_agent_view_has_timeline_and_run_filters() -> None:

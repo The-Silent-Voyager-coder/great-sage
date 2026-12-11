@@ -44,16 +44,28 @@ __GREATSAGE_STYLES__
   <div class="shell">
     <aside class="sidebar" aria-label="Dashboard sections">
       <nav id="nav" class="nav">
-        <button class="nav-item active" type="button" data-view="overview"
-                aria-current="page">Overview</button>
-        <button class="nav-item" type="button" data-view="activity">Activity</button>
-        <button class="nav-item" type="button" data-view="services">Services</button>
-        <button class="nav-item" type="button" data-view="agent">Agent</button>
-        <button class="nav-item" type="button" data-view="plans">Plans</button>
-        <button class="nav-item" type="button" data-view="tasks">Tasks</button>
-        <button class="nav-item" type="button" data-view="approvals">Approvals</button>
-        <button class="nav-item" type="button" data-view="memory">Memory</button>
-        <button class="nav-item" type="button" data-view="system">System</button>
+        <div class="nav-group">
+          <div class="nav-label">Observe</div>
+          <button class="nav-item active" type="button" data-view="overview"
+                  aria-current="page">Overview</button>
+          <button class="nav-item" type="button" data-view="activity">Activity</button>
+          <button class="nav-item" type="button" data-view="services">Services</button>
+        </div>
+        <div class="nav-group">
+          <div class="nav-label">Operate</div>
+          <button class="nav-item" type="button" data-view="agent">Agent</button>
+          <button class="nav-item" type="button" data-view="plans">Plans</button>
+          <button class="nav-item" type="button" data-view="tasks">Tasks</button>
+          <button class="nav-item" type="button" data-view="approvals">Approvals</button>
+        </div>
+        <div class="nav-group">
+          <div class="nav-label">Know</div>
+          <button class="nav-item" type="button" data-view="memory">Memory</button>
+        </div>
+        <div class="nav-group">
+          <div class="nav-label">System</div>
+          <button class="nav-item" type="button" data-view="system">System</button>
+        </div>
       </nav>
       <div class="sidebar-quote" aria-hidden="true">
         <span>&ldquo;</span>
@@ -181,6 +193,7 @@ __GREATSAGE_STYLES__
       <section id="view-activity" class="view" data-view="activity">
         <div class="view-head">
           <div>
+            <div class="eyebrow">THE SAGE'S OBSERVATORY · ACTIVITY</div>
             <h2>Activity</h2>
             <p class="muted">Read-only audit feed and bounded runtime log.</p>
           </div>
@@ -232,6 +245,7 @@ __GREATSAGE_STYLES__
       <section id="view-services" class="view" data-view="services">
         <div class="view-head">
           <div>
+            <div class="eyebrow">THE SAGE'S OBSERVATORY · SERVICES</div>
             <h2>Services</h2>
             <p class="muted">Voice, vision, delegation, scheduler, and Telegram health.</p>
           </div>
@@ -239,7 +253,7 @@ __GREATSAGE_STYLES__
             <button id="services-refresh" type="button">Refresh</button>
           </div>
         </div>
-        <div class="two-col">
+        <div class="two-col services-grid">
           <section class="panel">
             <h2>Voice</h2>
             <div id="voice-health" class="empty">Loading...</div>
@@ -310,12 +324,16 @@ __GREATSAGE_STYLES__
       <section id="view-agent" class="view" data-view="agent">
         <div class="view-head">
           <div>
+            <div class="eyebrow">THE SAGE'S OBSERVATORY · AGENT</div>
             <h2>Agent</h2>
             <p class="muted">Start one bounded run and watch its state.</p>
           </div>
         </div>
-        <section class="panel">
+        <section class="panel agent-command">
           <h2>Agent run</h2>
+          <p class="panel-lede">
+            One prompt, one bounded run, every tool call behind the security gate.
+          </p>
           <form id="run-form">
             <label for="prompt">Prompt</label>
             <textarea id="prompt" placeholder="Ask Great Sage to inspect a workspace..."></textarea>
@@ -347,17 +365,19 @@ __GREATSAGE_STYLES__
             </div>
           </form>
         </section>
-        <div class="two-col">
-          <section class="panel">
+        <div class="agent-grid">
+          <section class="panel agent-state">
             <h2>Run state</h2>
-            <div id="run-state" class="muted" aria-live="polite">idle</div>
+            <p class="panel-lede">The current or most recent run, updated live.</p>
+            <div id="run-state" class="muted run-state" aria-live="polite">idle</div>
             <h2 class="panel-subhead">Live timeline</h2>
             <div id="timeline" class="timeline empty">No execution yet.</div>
             <h2 class="panel-subhead">Last execution</h2>
             <div id="result" class="empty">No execution yet.</div>
           </section>
-          <section class="panel">
+          <section class="panel agent-history">
             <h2>Recent agent runs</h2>
+            <p class="panel-lede">Metadata only — prompts and model output never enter history.</p>
             <div class="filters">
               <input id="run-search" placeholder="Search runs (id, provider, model, state, error)">
               <select id="run-state-filter" aria-label="Filter runs by state">
@@ -370,7 +390,9 @@ __GREATSAGE_STYLES__
               </select>
             </div>
             <div id="runs-note" class="muted"></div>
-            <div id="runs" class="empty">No runs recorded.</div>
+            <div class="ledger-scroll">
+              <div id="runs" class="empty">No runs recorded.</div>
+            </div>
             <div id="run-detail"></div>
           </section>
         </div>
@@ -379,12 +401,16 @@ __GREATSAGE_STYLES__
       <section id="view-plans" class="view" data-view="plans">
         <div class="view-head">
           <div>
+            <div class="eyebrow">THE SAGE'S OBSERVATORY · PLANS</div>
             <h2>Plans</h2>
             <p class="muted">Deterministic plans and their verification state.</p>
           </div>
         </div>
         <section class="panel">
           <h2>Create a plan</h2>
+          <p class="panel-lede">
+            Describe the goal; the Sage decomposes it into ordered, known-safe steps.
+          </p>
           <form id="plan-form">
             <label for="plan-goal">Goal</label>
             <textarea id="plan-goal"
@@ -400,43 +426,86 @@ __GREATSAGE_STYLES__
             </div>
           </form>
         </section>
-        <section class="panel">
-          <h2>Stored plans</h2>
-          <div id="plans" class="empty">No plans.</div>
-          <div id="plan-detail"></div>
-        </section>
+        <div class="ledger-grid">
+          <section class="panel">
+            <h2>Stored plans</h2>
+            <p class="panel-lede">Draft, verify, then approve — nothing runs from this list.</p>
+            <div class="ledger-scroll">
+              <div id="plans" class="empty">No plans.</div>
+            </div>
+          </section>
+          <section class="panel ledger-detail">
+            <h2>Plan detail</h2>
+            <div id="plan-detail" class="empty detail-placeholder">
+              Select a plan to inspect its steps.
+            </div>
+          </section>
+        </div>
       </section>
 
       <section id="view-tasks" class="view" data-view="tasks">
         <div class="view-head">
           <div>
+            <div class="eyebrow">THE SAGE'S OBSERVATORY · TASKS</div>
             <h2>Tasks</h2>
             <p class="muted">Bounded execution over the secure tool pipeline.</p>
           </div>
         </div>
-        <section class="panel">
-          <h2>Tasks</h2>
-          <div id="tasks" class="empty">No tasks.</div>
-          <div id="task-detail"></div>
-        </section>
+        <div class="ledger-grid">
+          <section class="panel">
+            <h2>Stored tasks</h2>
+            <p class="panel-lede">Every step crosses the secure tool pipeline.</p>
+            <div class="ledger-scroll">
+              <div id="tasks" class="empty">No tasks.</div>
+            </div>
+          </section>
+          <section class="panel ledger-detail">
+            <h2>Task detail</h2>
+            <div id="task-detail" class="empty detail-placeholder">
+              Select a task to inspect its timeline.
+            </div>
+          </section>
+        </div>
       </section>
 
       <section id="view-approvals" class="view" data-view="approvals">
         <div class="view-head">
           <div>
+            <div class="eyebrow">THE SAGE'S OBSERVATORY · APPROVALS</div>
             <h2>Approvals</h2>
             <p class="muted">Only currently pending requests can be decided here.</p>
           </div>
         </div>
-        <section class="panel">
-          <h2>Pending approvals</h2>
-          <div id="approvals" class="empty">No pending approvals.</div>
-        </section>
+        <div class="approvals-grid">
+          <section class="panel">
+            <h2>Pending approvals</h2>
+            <p class="panel-lede">Only currently pending requests can be decided here.</p>
+            <div id="approvals" class="empty">No pending approvals.</div>
+          </section>
+          <section class="panel approval-guide">
+            <div class="eyebrow">THE GATE</div>
+            <h2>A human decision, every time</h2>
+            <p class="muted">
+              An agent may propose an action, but it can never approve one. When a
+              call needs permission the run pauses here until you decide.
+            </p>
+            <div class="guide-rule"></div>
+            <ul class="guide-list">
+              <li><b>Approve</b> runs the action once through the full security pipeline.</li>
+              <li>
+                <b>Reject</b> feeds a failed result back to the run; it is never
+                retried automatically.
+              </li>
+              <li><b>Critical</b> tools stay denied in every mode, even with approval.</li>
+            </ul>
+          </section>
+        </div>
       </section>
 
       <section id="view-memory" class="view" data-view="memory">
         <div class="view-head">
           <div>
+            <div class="eyebrow">THE SAGE'S OBSERVATORY · MEMORY</div>
             <h2>Memory</h2>
             <p class="muted">Curated facts and episodes. No automatic conversation storage.</p>
           </div>
@@ -468,7 +537,9 @@ __GREATSAGE_STYLES__
               Semantic search (requires local embeddings)
             </label>
           </form>
-          <div id="memory-list" class="empty">No memories.</div>
+          <div class="ledger-scroll">
+            <div id="memory-list" class="empty">No memories.</div>
+          </div>
           <div id="memory-detail"></div>
         </section>
         <section class="panel">
@@ -523,6 +594,7 @@ __GREATSAGE_STYLES__
       <section id="view-system" class="view" data-view="system">
         <div class="view-head">
           <div>
+            <div class="eyebrow">THE SAGE'S OBSERVATORY · SYSTEM</div>
             <h2>System</h2>
             <p class="muted">Component health, hardware, tools, and the effective configuration.</p>
           </div>
@@ -533,7 +605,10 @@ __GREATSAGE_STYLES__
         <div class="two-col">
           <section class="panel">
             <h2>Components</h2>
-            <div id="components" class="empty">Loading...</div>
+            <p class="panel-lede">Every core component and its current health.</p>
+            <div class="ledger-scroll">
+              <div id="components" class="empty">Loading...</div>
+            </div>
           </section>
           <section class="panel">
             <h2>Subsystems</h2>
@@ -571,14 +646,18 @@ __GREATSAGE_STYLES__
           </section>
           <section class="panel">
             <h2>Tools</h2>
-            <div id="tools-list" class="empty">Loading...</div>
+            <div class="ledger-scroll">
+              <div id="tools-list" class="empty">Loading...</div>
+            </div>
             <h2 class="panel-subhead">Recent tool activity</h2>
             <div id="tool-recent" class="empty scroll-list">No tool activity yet.</div>
           </section>
           <section class="panel">
             <h2>Configuration</h2>
             <div class="muted">Read-only view. Secret values are never included.</div>
-            <div id="config-summary" class="empty">Loading...</div>
+            <div class="ledger-scroll">
+              <div id="config-summary" class="empty">Loading...</div>
+            </div>
           </section>
         </div>
       </section>

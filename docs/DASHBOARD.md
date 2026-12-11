@@ -36,6 +36,13 @@ dashboard URL alone is not authority.
 | **Memory** | metadata-only list/search with type filter and semantic toggle | reveal, edit, add deliberately, delete with confirmation |
 | **System** | component/subsystem health, hardware, providers/models, tools, effective configuration, workspaces | refresh, scan a workspace |
 
+The shell uses the Observatory design language: a sage/gold palette, serif
+display type, layered glass panels, and a dark/light toggle. Navigation is
+grouped into **Observe** (Overview, Activity, Services), **Operate** (Agent,
+Plans, Tasks, Approvals), **Know** (Memory), and **System**. The Overview
+astrolabe mirrors overall health; the other views use the same panel rules,
+ledger lists, and sticky detail panes.
+
 ## 3. The normal workflows
 
 **Ask the agent.** Open Agent, describe the outcome, optionally set provider,
