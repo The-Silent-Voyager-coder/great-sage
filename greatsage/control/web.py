@@ -40,6 +40,7 @@ __GREATSAGE_STYLES__
       <nav id="nav" class="nav">
         <button class="nav-item active" type="button" data-view="overview"
                 aria-current="page">Overview</button>
+        <button class="nav-item" type="button" data-view="activity">Activity</button>
         <button class="nav-item" type="button" data-view="agent">Agent</button>
         <button class="nav-item" type="button" data-view="plans">Plans</button>
         <button class="nav-item" type="button" data-view="tasks">Tasks</button>
@@ -116,6 +117,57 @@ __GREATSAGE_STYLES__
             security pipeline.
           </p>
         </section>
+      </section>
+
+      <section id="view-activity" class="view" data-view="activity">
+        <div class="view-head">
+          <div>
+            <h2>Activity</h2>
+            <p class="muted">Read-only audit feed and bounded runtime log.</p>
+          </div>
+          <div class="actions">
+            <button id="activity-refresh" type="button">Refresh</button>
+          </div>
+        </div>
+        <div class="two-col">
+          <section class="panel">
+            <h2>Audit feed</h2>
+            <form id="activity-form" class="filters stacked">
+              <input id="activity-query" type="search"
+                     aria-label="Search audit entries"
+                     placeholder="Search audit entries">
+              <input id="activity-event" type="text"
+                     aria-label="Event name contains"
+                     placeholder="Event contains...">
+              <input id="activity-source" type="text"
+                     aria-label="Audit source"
+                     placeholder="Source">
+              <button id="activity-apply" type="submit" class="primary">Apply</button>
+            </form>
+            <div id="activity-note" class="muted"></div>
+            <div id="activity-list" class="empty scroll-list">Loading...</div>
+          </section>
+          <section class="panel">
+            <h2>Runtime log</h2>
+            <form id="logs-form" class="filters">
+              <select id="logs-level" aria-label="Log level">
+                <option value="">All levels</option>
+                <option value="DEBUG">Debug</option>
+                <option value="INFO">Info</option>
+                <option value="WARNING">Warning</option>
+                <option value="ERROR">Error</option>
+              </select>
+              <select id="logs-lines" aria-label="Log lines">
+                <option value="50">50 lines</option>
+                <option value="100" selected>100 lines</option>
+                <option value="200">200 lines</option>
+              </select>
+              <button id="logs-apply" type="submit" class="primary">Apply</button>
+            </form>
+            <div id="logs-note" class="muted"></div>
+            <div id="logs-list" class="empty scroll-list">Loading...</div>
+          </section>
+        </div>
       </section>
 
       <section id="view-agent" class="view" data-view="agent">
@@ -335,7 +387,10 @@ __GREATSAGE_STYLES__
         <div class="view-head">
           <div>
             <h2>System</h2>
-            <p class="muted">Component health, subsystem state, and safety rules.</p>
+            <p class="muted">Component health, hardware, tools, and the effective configuration.</p>
+          </div>
+          <div class="actions">
+            <button id="system-refresh" type="button">Refresh system data</button>
           </div>
         </div>
         <div class="two-col">
@@ -368,6 +423,25 @@ __GREATSAGE_STYLES__
               </div>
             </form>
             <div id="workspaces" class="empty">No workspaces scanned.</div>
+          </section>
+          <section class="panel">
+            <h2>Hardware</h2>
+            <div id="hardware" class="empty">Loading...</div>
+          </section>
+          <section class="panel">
+            <h2>AI providers</h2>
+            <div id="providers" class="empty">Loading...</div>
+          </section>
+          <section class="panel">
+            <h2>Tools</h2>
+            <div id="tools-list" class="empty">Loading...</div>
+            <h2 class="panel-subhead">Recent tool activity</h2>
+            <div id="tool-recent" class="empty scroll-list">No tool activity yet.</div>
+          </section>
+          <section class="panel">
+            <h2>Configuration</h2>
+            <div class="muted">Read-only view. Secret values are never included.</div>
+            <div id="config-summary" class="empty">Loading...</div>
           </section>
         </div>
       </section>

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import threading
 import time
@@ -14,6 +15,8 @@ from typing import Any
 
 import pytest
 
+from greatsage.configuration.defaults import DEFAULTS
+from greatsage.configuration.validation import build_config
 from greatsage.control.server import ControlServer
 from greatsage.control.state import ControlState, ControlValidationError
 from greatsage.events.bus import EventBus
@@ -638,6 +641,61 @@ class _FloodAgent(_FakeAgent):
         return _TimelineResult("completed")
 
 
+class _FakeProviderCapabilities:
+    model_ids = ("llama3:8b",)
+
+
+class _FakeProvider:
+    def capabilities(self) -> Any:
+        return _FakeProviderCapabilities()
+
+
+class _FakeProviderRegistry:
+    def snapshot(self) -> dict[str, dict[str, Any]]:
+        return {
+            "local": {
+                "class": "OllamaProvider",
+                "state": "ready",
+                "detail": None,
+                "capabilities": ["local", "text_generation"],
+            }
+        }
+
+    def get(self, provider_id: str) -> Any:
+        return _FakeProvider()
+
+
+class _FakeIntelligence:
+    def __init__(self) -> None:
+        self.registry = _FakeProviderRegistry()
+
+
+class _FakeToolRegistry:
+    _TOOLS = {
+        "system.info": ("System information", "safe", "system"),
+        "filesystem.read": ("Read a text file", "low", "filesystem"),
+    }
+
+    def list_ids(self) -> tuple[str, ...]:
+        return tuple(self._TOOLS)
+
+    def describe(self, tool_id: str) -> dict[str, Any]:
+        name, risk, category = self._TOOLS[tool_id]
+        return {
+            "id": tool_id,
+            "name": name,
+            "description": name + ".",
+            "risk_level": risk,
+            "category": category,
+            "capabilities": ["inspect"],
+        }
+
+
+class _FakeTools:
+    def registry(self) -> _FakeToolRegistry:
+        return _FakeToolRegistry()
+
+
 class _FakeRuntime:
     def __init__(self) -> None:
         self.agent = _FakeAgent()
@@ -646,6 +704,8 @@ class _FakeRuntime:
         self.memory = _FakeMemory()
         self.workspace = _FakeWorkspace()
         self.delegation = _FakeDelegation()
+        self.tools = _FakeTools()
+        self.intelligence = _FakeIntelligence()
         self.config = SimpleNamespace(
             agent=SimpleNamespace(max_wall_time_seconds=10.0)
         )
@@ -1273,3 +1333,177 @@ def test_agent_and_task_share_one_active_execution_slot(control_server: Any) -> 
     assert status == 409
     assert b"already active" in body
     _request(server, "POST", "/api/approvals/req_control_1/approve", payload={})
+
+def _audit_file(tmp_path: Any, entries: list[dict[str, Any]]) -> Any:
+    path = tmp_path / "sage-audit.log"
+    path.write_text(
+        "\n".join(json.dumps(entry) for entry in entries) + "\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_activity_feed_reads_audit_and_redacts(
+    control_server: Any, tmp_path: Any
+) -> None:
+    server, runtime = control_server
+    audit = _audit_file(
+        tmp_path,
+        [
+            {
+                "timestamp": "2026-12-11T10:00:00+00:00",
+                "event": "ToolRequested",
+                "source": "tools",
+                "risk_level": "low",
+                "payload": {"tool_id": "filesystem.read"},
+            },
+            {
+                "timestamp": "2026-12-11T10:01:00+00:00",
+                "event": "MemoryRetrieved",
+                "source": "memory",
+                "payload": {},
+            },
+            {
+                "timestamp": "2026-12-11T10:02:00+00:00",
+                "event": "ToolDenied",
+                "source": "tools",
+                "decision": "deny",
+                "error": "token sk-abcdefghijklmnopqrstuvwx",
+            },
+        ],
+    )
+    runtime.config.security = SimpleNamespace(audit_log=audit)
+
+    status, body = _request(
+        server, "GET", "/api/activity?event=tool&source=tools&limit=10"
+    )
+
+    assert status == 200
+    data = json.loads(body)
+    assert data["available"] is True
+    assert [entry["event"] for entry in data["entries"]] == [
+        "ToolDenied",
+        "ToolRequested",
+    ]
+    assert "sk-abcdefghijklmnopqrstuvwx" not in data["entries"][0]["error"]
+    assert "REDACTED" in data["entries"][0]["error"]
+
+
+def test_activity_reports_missing_audit_log(
+    control_server: Any, tmp_path: Any
+) -> None:
+    server, runtime = control_server
+    runtime.config.security = SimpleNamespace(audit_log=tmp_path / "missing.log")
+    status, body = _request(server, "GET", "/api/activity")
+    assert status == 200
+    data = json.loads(body)
+    assert data["available"] is False
+    assert data["entries"] == []
+    assert "not found" in data["detail"]
+
+
+def test_logs_tail_filters_level_and_reports_raw_lines(
+    control_server: Any, tmp_path: Any
+) -> None:
+    server, runtime = control_server
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir()
+    (logs_dir / "sage.log").write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "timestamp": "2026-12-11T10:00:00+00:00",
+                        "level": "INFO",
+                        "logger": "greatsage.core",
+                        "message": "started",
+                    }
+                ),
+                "not json",
+                json.dumps(
+                    {
+                        "timestamp": "2026-12-11T10:02:00+00:00",
+                        "level": "WARNING",
+                        "logger": "greatsage.core",
+                        "message": "token sk-abcdefghijklmnopqrstuvwx",
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    runtime.config.core = SimpleNamespace(logs_dir=logs_dir)
+
+    status, body = _request(server, "GET", "/api/logs?level=warning&lines=10")
+    assert status == 200
+    data = json.loads(body)
+    assert data["available"] is True
+    assert len(data["entries"]) == 1
+    assert data["entries"][0]["level"] == "WARNING"
+    assert "sk-" not in data["entries"][0]["message"]
+
+    status, body = _request(server, "GET", "/api/logs?lines=10")
+    entries = json.loads(body)["entries"]
+    assert len(entries) == 3
+    assert entries[-1]["level"] == "INFO"
+    assert any("raw" in entry for entry in entries)
+
+
+def test_tools_catalog_and_recent_executions(
+    control_server: Any, tmp_path: Any
+) -> None:
+    server, runtime = control_server
+    runtime.config.security = SimpleNamespace(
+        audit_log=_audit_file(
+            tmp_path,
+            [
+                {
+                    "timestamp": "2026-12-11T10:00:00+00:00",
+                    "event": "ToolCompleted",
+                    "source": "tools",
+                    "tool_id": "system.info",
+                    "risk_level": "safe",
+                    "duration_ms": 12.0,
+                },
+                {
+                    "timestamp": "2026-12-11T10:01:00+00:00",
+                    "event": "MemoryCreated",
+                    "source": "memory",
+                },
+            ],
+        )
+    )
+
+    status, body = _request(server, "GET", "/api/tools")
+
+    assert status == 200
+    data = json.loads(body)
+    assert data["available"] is True
+    assert [tool["id"] for tool in data["tools"]] == [
+        "system.info",
+        "filesystem.read",
+    ]
+    assert [entry["event"] for entry in data["recent"]] == ["ToolCompleted"]
+    assert "input_schema" not in data["tools"][0]
+
+
+def test_system_view_reports_hardware_providers_and_config(
+    control_server: Any, tmp_path: Any, monkeypatch: Any
+) -> None:
+    from greatsage import __version__
+
+    server, runtime = control_server
+    runtime.config = build_config(copy.deepcopy(DEFAULTS))
+    monkeypatch.setattr("greatsage.control.state.collect_gpu", lambda: [])
+
+    status, body = _request(server, "GET", "/api/system")
+
+    assert status == 200
+    data = json.loads(body)
+    assert data["sage_version"] == __version__
+    assert data["providers"][0]["id"] == "local"
+    assert data["providers"][0]["models"] == ["llama3:8b"]
+    assert data["config"]["security"]["mode"] == "normal"
+    assert data["config"]["memory"]["auto_save_conversations"] is False
+    assert "api_key_env" not in json.dumps(data)

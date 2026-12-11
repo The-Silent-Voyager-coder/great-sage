@@ -2,7 +2,7 @@
 
 > Working plan for the browser control plane (`greatsage serve`).
 > Branch: `main` · Phase 1 merged (PR #37) · Phase 2 merged (PR #40) ·
-> Phase 3 merged (PR #42) · Phase 4 in progress.
+> Phase 3 merged (PR #42) · Phase 4 merged (PR #43) · Phase 5 in progress.
 > Last updated: 2026-12-11.
 
 Legend: `[x]` done · `[~]` in progress · `[ ]` not started · `[!]` needs a decision.
@@ -131,12 +131,31 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` not started · `[!]` needs a de
 
 ## Phase 5 — Activity + System
 
-- [ ] Audit tail/search view.
-- [ ] Event/activity feed with filters.
-- [ ] Log viewer with bounded tail.
-- [ ] Tools catalog and recent tool executions (redacted).
-- [ ] System info: CPU/RAM/GPU/VRAM, providers, models, storage.
-- [ ] Read-only configuration summary with secrets redacted.
+- [x] Audit tail/search view (`GET /api/activity`; free-text search plus
+      event/source filters).
+- [x] Event/activity feed with filters. The audit log is the durable event
+      store — every bus event is appended there — so the feed reads it rather
+      than introducing a second history.
+- [x] Log viewer with bounded tail (`GET /api/logs`; level filter, raw-line
+      fallback, newest first).
+- [x] Tools catalog and recent tool executions (redacted; `GET /api/tools`).
+- [x] System info: CPU/RAM/GPU/VRAM, providers, models, storage
+      (`GET /api/system`).
+- [x] Read-only configuration summary with secrets redacted.
+
+### Phase 5 verification
+
+- [x] Control-plane tests cover audit search/filtering, redaction, missing
+      audit/log files, malformed log lines, the tool catalog without schemas,
+      and the system/config summary (`tests/unit/control/test_control_server.py`).
+- [x] Real-runtime smoke: activity feed (50 entries), log tail (100 entries),
+      tool catalog (24 tools, recent `Tool*` events), and system data
+      (RTX 4050 Laptop GPU, 15.61 GiB RAM, local/NIM/OpenCode provider states,
+      effective config with no secret values).
+- [x] Visual QA at 1280px and 375px: no horizontal overflow, badges stay on
+      one line, activity and log lists scroll inside their panels.
+- [x] Full suite green (1,478 passed, 3 skipped); ruff, mypy, and pip check
+      clean.
 
 ## Phase 6 — Voice / Vision / Delegation / Scheduler / Telegram
 

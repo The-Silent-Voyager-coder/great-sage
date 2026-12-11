@@ -113,6 +113,47 @@ def _plan_task_id(plan: dict[str, Any]) -> str | None:
     return _optional_text(task_id, 120)
 
 
+def _bounded_value(value: Any, depth: int = 0) -> Any:
+    if isinstance(value, str):
+        return safe_text(value, 400)
+    if value is None or isinstance(value, (int, float, bool)):
+        return value
+    if depth >= 2:
+        return "..."
+    if isinstance(value, dict):
+        return {
+            str(key)[:80]: _bounded_value(item, depth + 1)
+            for key, item in list(value.items())[:20]
+        }
+    if isinstance(value, (list, tuple)):
+        return [_bounded_value(item, depth + 1) for item in list(value)[:20]]
+    return safe_text(value, 200)
+
+
+def bounded_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    """One audit/log record with bounded values and redacted text."""
+    return {
+        str(key)[:80]: _bounded_value(value)
+        for key, value in list(entry.items())[:20]
+    }
+
+
+def tool_view(description: dict[str, Any]) -> dict[str, Any]:
+    capabilities = description.get("capabilities")
+    return {
+        "id": str(description.get("id", "")),
+        "name": safe_text(description.get("name", ""), 160),
+        "description": safe_text(description.get("description", ""), 300),
+        "risk_level": str(description.get("risk_level", "")),
+        "category": str(description.get("category", "")),
+        "capabilities": (
+            [safe_text(item, 80) for item in capabilities[:12]]
+            if isinstance(capabilities, (list, tuple))
+            else []
+        ),
+    }
+
+
 def workspace_summary(info: dict[str, Any]) -> dict[str, Any]:
     """Bounded summary of one stored workspace scan."""
     structure = info.get("structure")

@@ -32,7 +32,7 @@ def _sage_version() -> str:
         return __version__
 
 
-def _storage_summary() -> list[dict[str, Any]]:
+def storage_summary() -> list[dict[str, Any]]:
     summaries: list[dict[str, Any]] = []
     if sys.platform == "win32":
         import string
@@ -102,7 +102,7 @@ class SystemInfoTool(BaseTool):
                 "platform": collect_platform(),
                 "cpu": collect_cpu(),
                 "memory": collect_memory(),
-                "storage": _storage_summary(),
+                "storage": storage_summary(),
                 "gpu": gpus,
                 "gpu_detectable": bool(gpus),
             },

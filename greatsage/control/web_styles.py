@@ -273,10 +273,13 @@ STYLES = r"""    :root {
       border: 1px solid var(--line);
       background: var(--panel-2);
       color: var(--text);
+      white-space: nowrap;
+      flex: 0 0 auto;
     }
     .badge.healthy { color: var(--accent); border-color: var(--ok-line); }
     .badge.degraded { color: var(--warn); border-color: #6b532f; }
     .badge.unhealthy, .badge.unknown { color: var(--danger); border-color: #6b2f2f; }
+    .badge.neutral { color: var(--muted); border-color: var(--line); }
     button.badge { cursor: pointer; }
     .muted { color: var(--muted); }
     .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px; }
@@ -340,7 +343,12 @@ STYLES = r"""    :root {
     }
     .filters input { flex: 1 1 120px; min-width: 0; }
     .filters select { flex: 0 0 auto; width: auto; }
+    .filters.stacked input[type="search"] { flex: 1 1 100%; }
     .item-head strong { min-width: 0; overflow-wrap: anywhere; }
+    .item.static { cursor: default; }
+    .scroll-list { max-height: 460px; overflow-y: auto; padding-right: 4px; }
+    .mono.small { font-size: 11px; }
+    .component span { min-width: 0; overflow-wrap: anywhere; }
     .inline-check {
       display: flex;
       align-items: center;
