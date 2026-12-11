@@ -114,6 +114,25 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
       setNote("ov-health-note", components.length
         ? components.length + " component" + (components.length === 1 ? "" : "s") + " reporting"
         : (status.health_error || "No component health available."));
+      setText("hero-health", overall);
+      setText("hero-components", components.length
+        ? components.length + " reporting"
+        : "—");
+      const hour = new Date().getHours();
+      const greeting = hour < 12
+        ? "Good morning,"
+        : hour < 18
+          ? "Good afternoon,"
+          : "Good evening,";
+      setText("greeting", greeting);
+      setText("astro-health", overall);
+      const astrolabe = $("astrolabe");
+      if (astrolabe) astrolabe.className = "astrolabe " + badgeClass(overall);
+      setNote("hero-summary", overall === "HEALTHY"
+        ? "All systems are calm. The Sage is listening."
+        : overall === "DEGRADED"
+          ? "One instrument needs attention. The Sage is watching."
+          : "An instrument is out of alignment. The Sage is waiting.");
 
       const run = state.run || {};
       const current = (state.agent && state.agent.current) || {};
@@ -188,6 +207,14 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
       const tasks = state.tasks || [];
       setText("ov-tasks", tasks.length);
       setNote("ov-tasks-note", tasks.length ? (tasks[0].goal || tasks[0].id) : "No tasks yet.");
+
+      setText("hero-last", run.active
+        ? (run.kind === "task" ? "Task running" : "Agent running")
+        : run.result
+          ? "Last run: " + (run.result.state || "unknown")
+          : run.error
+            ? "Failed"
+            : "Idle");
     }
 
     function renderMemoryView(state) {
@@ -642,7 +669,7 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
       const root = $("run-detail");
       root.replaceChildren();
       root.className = "detail";
-      root.appendChild(text("div", run.task_id || "run", ""));
+      root.appendChild(text("div", run.task_id || "run", "detail-title"));
       root.appendChild(
         text(
           "div",
@@ -1231,6 +1258,7 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
     function renderHealth(id, health) {
       const root = $(id);
       root.replaceChildren();
+      root.className = "";
       const data = health || {};
       const status = subsystemStatus(data);
       const row = text("div", null, "component");
@@ -1528,7 +1556,7 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
       const root = $("plan-detail");
       root.replaceChildren();
       root.className = "detail";
-      root.appendChild(text("div", plan.goal || plan.id, ""));
+      root.appendChild(text("div", plan.goal || plan.id, "detail-title"));
       root.appendChild(
         text(
           "div",
@@ -1667,7 +1695,7 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
       const root = $("task-detail");
       root.replaceChildren();
       root.className = "detail";
-      root.appendChild(text("div", task.goal || task.id, ""));
+      root.appendChild(text("div", task.goal || task.id, "detail-title"));
       root.appendChild(
         text(
           "div",
@@ -1973,6 +2001,11 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
         $("run-state").textContent = "failed · " + run.error;
       } else {
         $("run-state").textContent = "idle";
+      }
+      const runNode = $("run-state");
+      if (runNode) {
+        runNode.className = "muted run-state" +
+          (run.active ? " running" : run.error ? " failed" : "");
       }
       renderOverview(state);
       renderMemoryView(state);

@@ -1,9 +1,8 @@
 # Dashboard UI Plan & Progress
 
 > Working plan for the browser control plane (`greatsage serve`).
-> Branch: `main` · Phase 1 merged (PR #37) · Phase 2 merged (PR #40) ·
-> Phase 3 merged (PR #42) · Phase 4 merged (PR #43) · Phase 5 merged (PR #44) ·
-> Phase 6 merged (PR #45) · Phase 7 in progress.
+> Branch: `feat/glass-observatory` · Phases 1–7 merged (PR #37–#47) ·
+> Phase 8 in progress.
 > Last updated: 2026-12-11.
 
 Legend: `[x]` done · `[~]` in progress · `[ ]` not started · `[!]` needs a decision.
@@ -215,6 +214,46 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` not started · `[!]` needs a de
       5.18, light warn 5.10, light accent 5.31, danger 5.65/6.55.
 - [x] Full suite green (1,484 passed, 3 skipped); ruff, mypy, and pip check
       clean.
+
+## Phase 8 — Observatory redesign (in progress)
+
+Visual direction: “Sage’s Observatory” — near-black green/teal atmosphere,
+sage and old-gold accents, serif display type, layered glass, and an
+astrolabe/constellation motif. Static HTML/CSS/vanilla JS only; no external
+assets, build step, or new execution path.
+
+- [x] Global skin: palette, display serif, glass panels with edge highlights,
+      gold hairlines, and illuminated navigation.
+- [x] Sidebar: circular GS sigil, spaced wordmark, a quiet observation quote,
+      and the loopback/token/audited footer.
+- [x] Overview hero: time-aware greeting, health sentence, last-action /
+      overall / components meta line, and a live astrolabe with six subsystem
+      labels and a status arc.
+- [x] Real wiring: hero and astrolabe state come from `/api/state`; polling,
+      actions, approvals, and security boundaries are unchanged.
+- [x] Responsive pass: astrolabe reorders above the greeting at phone width;
+      the sidebar quote is hidden on compact layouts; no horizontal overflow.
+- [x] Template tests cover the hero, astrolabe, sidebar quote, and greeting.
+- [x] Grouped navigation (Observe / Operate / Know / System) and branded view
+      headers across all nine views.
+- [x] Port the same visual language to the other eight views:
+      - Activity: matching audit/log panels with bounded scroll regions.
+      - Services: live health cards, explicit sensor and no-daemon notes.
+      - Agent: balanced command / run-state / history columns, scrollable runs.
+      - Plans and Tasks: ledger lists with sticky detail panes.
+      - Approvals: pending queue plus a plain-language gate guide.
+      - Memory: stats, ledger list, and deliberate-save form kept intact.
+      - System: component grid, scrollable tools/configuration, shared panels.
+- [ ] Add screenshot-based visual regression checks for both themes.
+- [ ] Final visual review, then merge to `main`.
+
+### Phase 8 verification (current)
+
+- [x] Full suite green (1,519 passed, 3 skipped).
+- [x] `ruff check greatsage tests`, `mypy greatsage`, `pip check` clean.
+- [x] Visual QA at 1280px dark/light, 768px dark, and 390px dark; no
+      horizontal overflow.
+- [x] Inline dashboard script passes `node --check`.
 
 ## Separate workstreams (not in Phase 1)
 
