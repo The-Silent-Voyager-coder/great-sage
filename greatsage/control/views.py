@@ -19,6 +19,43 @@ MAX_ARGUMENTS = 600
 MAX_ERROR = 1000
 MAX_SUMMARY = 1000
 MAX_ARTIFACTS = 20
+MAX_MEMORY_TEXT = 8000
+
+
+def memory_summary(item: dict[str, Any]) -> dict[str, Any]:
+    """Metadata-only memory row; content is never included here."""
+    return {
+        "id": str(item.get("id", "")),
+        "type": str(item.get("type", "")),
+        "source": safe_text(item.get("source", ""), 120),
+        "provenance": safe_text(item.get("provenance", ""), 120),
+        "confidence": item.get("confidence"),
+        "created_at": item.get("created_at"),
+        "updated_at": item.get("updated_at"),
+        "expires_at": item.get("expires_at"),
+        "session_id": _optional_text(item.get("session_id"), 120),
+        "score": item.get("score"),
+        "match_reason": _optional_text(item.get("match_reason"), 200),
+    }
+
+
+def memory_detail(
+    item: dict[str, Any], *, include_content: bool = False
+) -> dict[str, Any]:
+    """Memory metadata plus content only when the caller explicitly asked."""
+    view = memory_summary(item)
+    if include_content:
+        content = item.get("content")
+        if isinstance(content, str):
+            view["content"] = content[:MAX_MEMORY_TEXT]
+        elif isinstance(content, (dict, list)):
+            try:
+                view["content"] = json.dumps(
+                    content, ensure_ascii=True, sort_keys=True
+                )[:MAX_MEMORY_TEXT]
+            except (TypeError, ValueError):
+                view["content"] = "[unrenderable content]"
+    return view
 
 
 def safe_text(value: Any, limit: int) -> str:

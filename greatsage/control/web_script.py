@@ -214,12 +214,210 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
       ));
       setNote(
         "memory-note",
-        "Content is not shown here. Use the CLI to inspect selected memories."
+        "Content is never shown in lists; select a memory to reveal it explicitly."
       );
+    }
+
+    function memoryQueryString() {
+      const params = new URLSearchParams();
+      const query = $("memory-query").value.trim();
+      if (query) params.set("query", query);
+      const type = $("memory-type").value;
+      if (type) params.set("type", type);
+      if ($("memory-semantic").checked) params.set("semantic", "1");
+      params.set("limit", "50");
+      return params.toString();
+    }
+
+    async function loadMemories() {
+      const root = $("memory-list");
+      if (!root) return;
+      root.className = "empty";
+      root.textContent = "Loading memories...";
+      try {
+        renderMemoryList(await api("/api/memories?" + memoryQueryString()));
+      } catch (err) {
+        root.className = "empty";
+        root.textContent = err.message;
+      }
+    }
+
+    function renderMemoryList(data) {
+      const root = $("memory-list");
+      root.replaceChildren();
+      const items = data.items || [];
+      const total = data.total || 0;
+      if (!items.length) {
+        root.className = "empty";
+        root.textContent = total ? "No results on this page." : "No memories match.";
+        return;
+      }
+      root.className = "";
+      root.appendChild(
+        text(
+          "div",
+          total + (total === 1 ? " memory" : " memories") +
+            (data.semantic ? " \u00b7 semantic" : ""),
+          "group-head"
+        )
+      );
+      for (const item of items) {
+        const card = text("div", null, "item");
+        const head = text("div", null, "item-head");
+        head.appendChild(text("strong", item.id));
+        head.appendChild(text("span", item.type || "-", "badge"));
+        card.appendChild(head);
+        card.appendChild(
+          text(
+            "div",
+            (item.source || "-") + " \u00b7 " + (item.provenance || "-") +
+              " \u00b7 confidence " + (item.confidence ?? "-"),
+            "muted"
+          )
+        );
+        card.appendChild(
+          text(
+            "div",
+            "created " + (item.created_at || "-") +
+              (item.expires_at ? " \u00b7 expires " + item.expires_at : "") +
+              (item.match_reason && item.match_reason !== "listed"
+                ? " \u00b7 " + item.match_reason
+                : ""),
+            "muted"
+          )
+        );
+        card.addEventListener("click", () => showMemory(item.id, false));
+        root.appendChild(card);
+      }
+    }
+
+    async function showMemory(id, reveal) {
+      memoryOpenId = id;
+      const root = $("memory-detail");
+      root.replaceChildren();
+      root.className = "detail";
+      root.appendChild(text("div", "Loading memory...", "muted"));
+      try {
+        const data = await api(
+          "/api/memories/" + encodeURIComponent(id) + (reveal ? "?reveal=1" : "")
+        );
+        if (memoryOpenId !== id) return;
+        renderMemoryDetail(data.memory || {}, reveal);
+      } catch (err) {
+        if (memoryOpenId === id) {
+          root.replaceChildren(text("div", err.message, "error"));
+        }
+      }
+    }
+
+    function renderMemoryDetail(memory, revealed) {
+      const root = $("memory-detail");
+      root.replaceChildren();
+      root.className = "detail";
+      root.appendChild(text("div", memory.id || "memory", "mono"));
+      const rows = [
+        ["type", memory.type],
+        ["source", memory.source],
+        ["provenance", memory.provenance],
+        ["confidence", memory.confidence],
+        ["created", memory.created_at],
+        ["updated", memory.updated_at],
+        ["expires", memory.expires_at || "-"],
+        ["session", memory.session_id || "-"],
+      ];
+      for (const [key, value] of rows) {
+        if (value === undefined || value === null || value === "") continue;
+        const row = text("div", null, "component");
+        row.appendChild(text("span", key, "muted"));
+        row.appendChild(text("span", value));
+        root.appendChild(row);
+      }
+      if (revealed) {
+        const content = memory.content;
+        root.appendChild(
+          text(
+            "pre",
+            typeof content === "string" ? content : JSON.stringify(content, null, 2),
+            "mono"
+          )
+        );
+        const actions = text("div", null, "actions");
+        const edit = text("button", "Edit content", "");
+        edit.addEventListener("click", () => startMemoryEdit(memory));
+        const remove = text("button", "Delete memory", "danger");
+        remove.addEventListener("click", () => deleteMemory(memory.id));
+        actions.appendChild(edit);
+        actions.appendChild(remove);
+        root.appendChild(actions);
+      } else {
+        root.appendChild(
+          text("div", "Content is hidden until you reveal it.", "muted")
+        );
+        const actions = text("div", null, "actions");
+        const reveal = text("button", "Reveal content", "primary");
+        reveal.addEventListener("click", () => showMemory(memory.id, true));
+        const remove = text("button", "Delete memory", "danger");
+        remove.addEventListener("click", () => deleteMemory(memory.id));
+        actions.appendChild(reveal);
+        actions.appendChild(remove);
+        root.appendChild(actions);
+      }
+    }
+
+    function startMemoryEdit(memory) {
+      const root = $("memory-detail");
+      root.replaceChildren();
+      root.className = "detail";
+      root.appendChild(text("div", "Editing " + memory.id, "mono"));
+      const area = document.createElement("textarea");
+      area.value = typeof memory.content === "string"
+        ? memory.content
+        : JSON.stringify(memory.content, null, 2);
+      area.className = "memory-edit";
+      root.appendChild(area);
+      const actions = text("div", null, "actions");
+      const save = text("button", "Save changes", "primary");
+      const cancel = text("button", "Cancel", "");
+      save.addEventListener("click", async () => {
+        try {
+          await api(
+            "/api/memories/" + encodeURIComponent(memory.id) + "/update",
+            {method: "POST", body: JSON.stringify({content: area.value})}
+          );
+          await loadMemories();
+          await showMemory(memory.id, true);
+          await refresh();
+        } catch (err) {
+          showError(err.message);
+        }
+      });
+      cancel.addEventListener("click", () => showMemory(memory.id, true));
+      actions.appendChild(save);
+      actions.appendChild(cancel);
+      root.appendChild(actions);
+    }
+
+    async function deleteMemory(id) {
+      if (!confirm("Soft-delete this memory? It stays auditable but disappears from lists.")) {
+        return;
+      }
+      try {
+        await api(
+          "/api/memories/" + encodeURIComponent(id) + "/delete",
+          {method: "POST", body: JSON.stringify({confirm: true})}
+        );
+        memoryOpenId = null;
+        $("memory-detail").replaceChildren();
+        await loadMemories();
+        await refresh();
+      } catch (err) {
+        showError(err.message);
+      }
     }
 
     const VIEWS = ["overview", "agent", "plans", "tasks", "approvals", "memory", "system"];
     let activeView = "overview";
+    let memoryOpenId = null;
 
     function showView(name, updateHash = true) {
       const view = VIEWS.includes(name) ? name : "overview";
@@ -242,6 +440,7 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
         if (openPlanId) showPlan(openPlanId);
       }
       if (view === "tasks" && openTaskId) showTask(openTaskId);
+      if (view === "memory") loadMemories();
       if (view === "system") loadWorkspaces();
     }
 
@@ -1182,7 +1381,53 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
     });
     $("quick-approvals").addEventListener("click", () => showView("approvals"));
     $("approvals-count").addEventListener("click", () => showView("approvals"));
-    $("memory-refresh").addEventListener("click", () => refresh());
+    $("memory-refresh").addEventListener("click", () => {
+      loadMemories();
+      refresh();
+    });
+
+    $("memory-search-form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      loadMemories();
+    });
+
+    $("memory-add-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const content = $("memory-new-content").value.trim();
+      const note = $("memory-add-note");
+      if (!content) {
+        if (note) note.textContent = "Content must not be empty.";
+        return;
+      }
+      const payload = {
+        content,
+        type: $("memory-new-type").value,
+        source: $("memory-new-source").value.trim() || "dashboard",
+        provenance: $("memory-new-provenance").value.trim() || "user_explicit",
+      };
+      const confidence = $("memory-new-confidence").value.trim();
+      if (confidence) payload.confidence = Number(confidence);
+      const expires = $("memory-new-expires").value.trim();
+      if (expires) payload.expires_at = expires;
+      $("memory-add").disabled = true;
+      try {
+        const data = await api("/api/memories", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+        $("memory-new-content").value = "";
+        if (note) {
+          note.textContent = "Saved " + (data.memory ? data.memory.id : "memory") + ".";
+        }
+        await loadMemories();
+        await refresh();
+      } catch (err) {
+        if (note) note.textContent = err.message;
+        showError(err.message);
+      } finally {
+        $("memory-add").disabled = false;
+      }
+    });
     $("theme-toggle").addEventListener("click", () => {
       applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light");
     });

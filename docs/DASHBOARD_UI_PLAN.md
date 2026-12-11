@@ -2,8 +2,8 @@
 
 > Working plan for the browser control plane (`greatsage serve`).
 > Branch: `main` · Phase 1 merged (PR #37) · Phase 2 merged (PR #40) ·
-> Phase 3 in progress.
-> Last updated: 2026-12-10.
+> Phase 3 merged (PR #42) · Phase 4 in progress.
+> Last updated: 2026-12-11.
 
 Legend: `[x]` done · `[~]` in progress · `[ ]` not started · `[!]` needs a decision.
 
@@ -109,10 +109,25 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` not started · `[!]` needs a de
 
 - [x] Deliberate `memory add` CLI path — PR #39 merged (`--text`, type/source/
       provenance/confidence/session/expiry, hidden content by default).
-- [ ] Browse/search/filter memories.
-- [ ] Edit, delete, and reveal content with explicit confirmation.
-- [ ] Semantic-search toggle and reindex action.
-- [ ] Privacy notice; no automatic conversation storage.
+- [x] Browse/search/filter memories (metadata-only list; type filter; literal
+      search; semantic toggle when local embeddings are configured).
+- [x] Reveal content only on an explicit action; edit content; delete with an
+      explicit confirmation.
+- [ ] Reindex action from the UI (CLI `memory reindex` exists).
+- [x] Privacy notice; no automatic conversation storage.
+
+### Phase 4 verification
+
+- [x] Control-plane tests cover metadata-only lists, explicit reveal, add,
+      update, and confirm-gated delete.
+- [x] Found and fixed a real FTS bug during the smoke: searching with a
+      `source` filter failed with `ambiguous column name: source` (filter
+      clauses now qualify `memories.*`; regression test added).
+- [x] Real-runtime smoke: add → search + source filter → reveal → update →
+      confirm delete → 404.
+- [x] Full suite green (1,473 passed, 3 skipped); ruff, mypy, and pip
+      check clean.
+- [x] Visual QA at 1280px and 375px.
 
 ## Phase 5 — Activity + System
 

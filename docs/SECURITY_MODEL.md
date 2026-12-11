@@ -118,6 +118,10 @@ lines become redacted `raw` records rather than crashing the view.
   visible for verification; expired memories are swept into the deleted
   state. No unconfirmed bulk deletion: a filtered delete requires an
   explicit `--yes`.
+- **Dashboard content stays hidden by default.** The loopback dashboard lists
+  memory metadata only; stored content is returned only after an explicit
+  per-memory reveal. Editing is an explicit action, deletion requires
+  `{"confirm": true}`, and the dashboard never writes a memory automatically.
 - **Inspectability is a feature.** Every memory carries source, provenance,
   confidence, and timestamps so the user can audit why a fact exists — and
   remove it without AI services.

@@ -809,6 +809,18 @@ greatsage serve stop [--config PATH]
   step output is omitted, errors are redacted/bounded, and task detail carries
   a merged `timeline` of plan steps plus per-step status/duration/error
   (metadata only, never raw output).
+- `GET /api/memories` — metadata-only memory list/search (`query`, `type`,
+  `source`, `provenance`, `min_confidence`, `semantic`, `limit`, `offset`).
+  Content is never included in list responses.
+- `GET /api/memories/<memory_id>` — memory metadata; add `?reveal=1` to return
+  the stored content for an explicit user reveal.
+- `POST /api/memories` — body `{content, type?, source?, provenance?,
+  confidence?, expires_at?, session_id?}`; the deliberate save path
+  (`MemoryService.remember`), never automatic.
+- `POST /api/memories/<memory_id>/update` — edit `content`, `confidence`, or
+  `expires_at`; provenance/source/type/session are preserved.
+- `POST /api/memories/<memory_id>/delete` — body `{"confirm": true}` required;
+  performs the auditable soft delete (`MemoryService.forget`).
 - `POST /api/tasks/<task_id>/cancel` — request cancellation through
   `TaskService.cancel` (works for the active task and persisted pending/paused
   tasks).

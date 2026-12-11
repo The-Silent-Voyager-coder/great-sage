@@ -7,6 +7,8 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from dataclasses import replace
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -24,7 +26,17 @@ from greatsage.events.models import (
     AGENT_TOOL_CALL_REQUESTED,
     Event,
 )
-from greatsage.exceptions import PlanningValidationError, TaskValidationError
+from greatsage.exceptions import (
+    MemoryNotFoundError,
+    PlanningValidationError,
+    TaskValidationError,
+)
+from greatsage.memory.models import (
+    Memory,
+    MemoryRetrieval,
+    MemoryType,
+    RankedMemory,
+)
 from greatsage.tools.models import ApprovalOutcome, ToolRequest, ToolRisk
 
 
@@ -342,7 +354,44 @@ class _FakeTask:
         return {"available": True, "status": "healthy", "detail": ""}
 
 
+_FAKE_NOW = datetime(2026, 10, 21, tzinfo=UTC)
+_UNSET = object()
+
+
+def _make_memory(
+    memory_id: str,
+    content: Any,
+    *,
+    memory_type: MemoryType = MemoryType.LONG_TERM,
+    source: str = "dashboard",
+    provenance: str = "user_explicit",
+    confidence: float = 0.8,
+    session_id: str | None = None,
+) -> Memory:
+    return Memory(
+        id=memory_id,
+        memory_type=memory_type,
+        content=content,
+        source=source,
+        provenance=provenance,
+        confidence=confidence,
+        created_at=_FAKE_NOW,
+        updated_at=_FAKE_NOW,
+        session_id=session_id,
+    )
+
+
 class _FakeMemory:
+    def __init__(self) -> None:
+        self.items: dict[str, Memory] = {
+            "mem_1": _make_memory(
+                "mem_1", "user prefers dark mode", source="user"
+            )
+        }
+        self.added: list[Memory] = []
+        self.updated: list[Memory] = []
+        self.deleted: list[str] = []
+
     def stats(self) -> dict[str, Any]:
         return {
             "total": 3,
@@ -352,6 +401,106 @@ class _FakeMemory:
             "fts_enabled": True,
             "schema_version": 4,
         }
+
+    def retrieve(
+        self,
+        query: str | None = None,
+        *,
+        memory_type: MemoryType | None = None,
+        source: str | None = None,
+        provenance: str | None = None,
+        minimum_confidence: float | None = None,
+        session_id: str | None = None,
+        include_expired: bool = False,
+        include_deleted: bool = False,
+        limit: int | None = None,
+        offset: int = 0,
+        semantic: bool = False,
+    ) -> MemoryRetrieval:
+        matches = []
+        for memory in self.items.values():
+            if memory_type is not None and memory.memory_type is not memory_type:
+                continue
+            if source and memory.source != source:
+                continue
+            if provenance and memory.provenance != provenance:
+                continue
+            if minimum_confidence is not None and memory.confidence < minimum_confidence:
+                continue
+            if query and str(query).lower() not in str(memory.content).lower():
+                continue
+            matches.append(memory)
+        total = len(matches)
+        sliced = matches[offset : offset + limit] if limit is not None else matches[offset:]
+        reason = f"query match: {query}" if query else "listed"
+        return MemoryRetrieval(
+            items=[RankedMemory(memory, 0.9, reason) for memory in sliced],
+            total=total,
+        )
+
+    def get(
+        self,
+        memory_id: str,
+        *,
+        include_expired: bool = False,
+        include_deleted: bool = False,
+    ) -> Memory | None:
+        return self.items.get(memory_id)
+
+    def remember(
+        self,
+        content: Any,
+        *,
+        memory_type: MemoryType = MemoryType.LONG_TERM,
+        source: str = "dashboard",
+        provenance: str = "user_explicit",
+        confidence: float | None = None,
+        expires_at: Any = None,
+        metadata: Any = None,
+        session_id: str | None = None,
+    ) -> Memory:
+        memory = _make_memory(
+            f"mem_{len(self.items) + 1}",
+            content,
+            memory_type=memory_type,
+            source=source,
+            provenance=provenance,
+            confidence=0.8 if confidence is None else confidence,
+            session_id=session_id,
+        )
+        self.items[memory.id] = memory
+        self.added.append(memory)
+        return memory
+
+    def update(
+        self,
+        memory_id: str,
+        *,
+        content: Any = _UNSET,
+        confidence: Any = _UNSET,
+        expires_at: Any = _UNSET,
+        metadata: Any = _UNSET,
+    ) -> Memory:
+        memory = self.items.get(memory_id)
+        if memory is None:
+            raise MemoryNotFoundError(f"memory not found: {memory_id}")
+        changes: dict[str, Any] = {}
+        if content is not _UNSET:
+            changes["content"] = content
+        if confidence is not _UNSET:
+            changes["confidence"] = confidence
+        if expires_at is not _UNSET:
+            changes["expires_at"] = expires_at
+        updated = replace(memory, updated_at=datetime.now(UTC), **changes)
+        self.items[memory_id] = updated
+        self.updated.append(updated)
+        return updated
+
+    def forget(self, memory_id: str) -> None:
+        if memory_id not in self.items:
+            raise MemoryNotFoundError(f"memory not found: {memory_id}")
+        del self.items[memory_id]
+        self.deleted.append(memory_id)
 
 
 class _FakeWorkspace:
@@ -644,6 +793,102 @@ def test_control_page_and_token_gate(control_server: Any) -> None:
     assert hud["workspace"]["data"]["count"] == 1
     assert hud["delegation"]["available"] is True
     assert hud["delegation"]["data"]["count"] == 1
+
+
+def test_memory_list_hides_content_and_filters(control_server: Any) -> None:
+    server, _ = control_server
+    status, body = _request(server, "GET", "/api/memories")
+    assert status == 200
+    data = json.loads(body)
+    assert data["total"] == 1
+    item = data["items"][0]
+    assert item["id"] == "mem_1"
+    assert item["type"] == "long_term"
+    assert "content" not in item
+
+    status, body = _request(server, "GET", "/api/memories?query=dark")
+    assert status == 200
+    assert json.loads(body)["total"] == 1
+
+    status, body = _request(server, "GET", "/api/memories?query=absent")
+    assert status == 200
+    assert json.loads(body)["total"] == 0
+
+    status, body = _request(server, "GET", "/api/memories?type=bogus")
+    assert status == 400
+    status, body = _request(server, "GET", "/api/memories?limit=0")
+    assert status == 400
+
+
+def test_memory_detail_reveals_content_only_on_request(control_server: Any) -> None:
+    server, _ = control_server
+    status, body = _request(server, "GET", "/api/memories/mem_1")
+    assert status == 200
+    memory = json.loads(body)["memory"]
+    assert "content" not in memory
+    assert memory["source"] == "user"
+
+    status, body = _request(server, "GET", "/api/memories/mem_1?reveal=1")
+    assert status == 200
+    memory = json.loads(body)["memory"]
+    assert memory["content"] == "user prefers dark mode"
+
+    status, _ = _request(server, "GET", "/api/memories/mem_missing")
+    assert status == 404
+
+
+def test_memory_add_update_delete_requires_confirmation(control_server: Any) -> None:
+    server, runtime = control_server
+    status, body = _request(
+        server,
+        "POST",
+        "/api/memories",
+        payload={
+            "content": "prefers concise answers",
+            "type": "long_term",
+            "confidence": 0.9,
+        },
+    )
+    assert status == 201
+    created = json.loads(body)["memory"]
+    assert "content" not in created
+    assert runtime.memory.added[0].content == "prefers concise answers"
+
+    memory_id = created["id"]
+    status, _ = _request(
+        server,
+        "POST",
+        f"/api/memories/{memory_id}/update",
+        payload={"content": "updated text"},
+    )
+    assert status == 200
+    assert runtime.memory.items[memory_id].content == "updated text"
+
+    status, _ = _request(
+        server, "POST", f"/api/memories/{memory_id}/delete", payload={}
+    )
+    assert status == 400
+    assert memory_id in runtime.memory.items
+
+    status, body = _request(
+        server,
+        "POST",
+        f"/api/memories/{memory_id}/delete",
+        payload={"confirm": True},
+    )
+    assert status == 200
+    assert json.loads(body)["deleted"] == memory_id
+    assert memory_id not in runtime.memory.items
+
+    status, _ = _request(server, "POST", "/api/memories", payload={"content": ""})
+    assert status == 400
+    status, _ = _request(
+        server,
+        "POST",
+        "/api/memories",
+        payload={"content": "x", "expires_at": "not-a-date"},
+    )
+    assert status == 400
 
 
 def test_overview_sections_degrade_without_crashing() -> None:

@@ -13,12 +13,15 @@ import logging
 import threading
 import time
 import uuid
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from greatsage.agent.approval_broker import ApprovalBroker
 from greatsage.control.views import (
     agent_run_detail,
     agent_run_summary,
+    memory_detail,
+    memory_summary,
     plan_detail,
     plan_summary,
     task_detail,
@@ -40,6 +43,9 @@ from greatsage.events.models import (
     Event,
 )
 from greatsage.exceptions import (
+    MemoryNotFoundError,
+    MemoryUnavailableError,
+    MemoryValidationError,
     PlanningUnavailableError,
     PlanningValidationError,
     TaskUnavailableError,
@@ -48,6 +54,7 @@ from greatsage.exceptions import (
     WorkspaceValidationError,
 )
 from greatsage.interface.service import HudService
+from greatsage.memory.models import MemoryType
 from greatsage.tools.redaction import redact_secrets
 
 if TYPE_CHECKING:
@@ -66,6 +73,9 @@ _MAX_PLANS = 25
 _MAX_TASKS = 25
 _MAX_RUNS = 20
 _MAX_WORKSPACES = 25
+_MAX_MEMORIES = 50
+_MAX_MEMORY_CONTENT = 8000
+_UNSET = object()
 _MAX_TIMELINE = 200
 _HEALTH_CACHE_SECONDS = 2.0
 _OVERVIEW_CACHE_SECONDS = 2.0
@@ -375,6 +385,162 @@ class ControlState:
             "plans": plans,
             "tasks": tasks,
         }
+
+    # --- memory --------------------------------------------------------
+
+    def list_memories(
+        self,
+        *,
+        query: Any = None,
+        memory_type: Any = None,
+        source: Any = None,
+        provenance: Any = None,
+        minimum_confidence: Any = None,
+        semantic: Any = None,
+        limit: Any = None,
+        offset: Any = None,
+    ) -> dict[str, Any]:
+        """Bounded metadata-only search/list; content is never returned here."""
+        cleaned_query = _optional_text(query, "query")
+        parsed_type = _memory_type_arg(memory_type)
+        cleaned_source = _optional_text(source, "source")
+        cleaned_provenance = _optional_text(provenance, "provenance")
+        parsed_confidence = _confidence_arg(minimum_confidence, "minimum_confidence")
+        parsed_semantic = _bool_arg(semantic, "semantic", default=False)
+        parsed_limit = _int_arg(limit, "limit", 1, _MAX_MEMORIES, _MAX_MEMORIES)
+        parsed_offset = _int_arg(offset, "offset", 0, 1_000_000, 0)
+        try:
+            result = self._runtime.memory.retrieve(
+                query=cleaned_query or None,
+                memory_type=parsed_type,
+                source=cleaned_source,
+                provenance=cleaned_provenance,
+                minimum_confidence=parsed_confidence,
+                semantic=parsed_semantic,
+                limit=parsed_limit,
+                offset=parsed_offset,
+            )
+        except Exception as exc:
+            raise _memory_error(exc) from exc
+        return {
+            "items": [
+                memory_summary(item.to_dict(include_content=False))
+                for item in result.items
+            ],
+            "total": int(result.total),
+            "query": cleaned_query or None,
+            "semantic": parsed_semantic,
+        }
+
+    def get_memory(
+        self,
+        memory_id: Any,
+        *,
+        reveal: Any = None,
+        include_expired: Any = None,
+        include_deleted: Any = None,
+    ) -> dict[str, Any]:
+        identifier = _identifier(memory_id, "memory_id")
+        show_content = _bool_arg(reveal, "reveal", default=False)
+        include_expired_bool = _bool_arg(
+            include_expired, "include_expired", default=False
+        )
+        include_deleted_bool = _bool_arg(
+            include_deleted, "include_deleted", default=False
+        )
+        try:
+            memory = self._runtime.memory.get(
+                identifier,
+                include_expired=include_expired_bool,
+                include_deleted=include_deleted_bool,
+            )
+        except Exception as exc:
+            raise _memory_error(exc) from exc
+        if memory is None:
+            raise ControlNotFoundError(f"memory not found: {identifier}")
+        data = memory.to_dict(include_content=show_content)
+        return memory_detail(data, include_content=show_content)
+
+    def add_memory(
+        self,
+        content: Any,
+        *,
+        memory_type: Any = None,
+        source: Any = None,
+        provenance: Any = None,
+        confidence: Any = None,
+        expires_at: Any = None,
+        session_id: Any = None,
+    ) -> dict[str, Any]:
+        """Deliberate save through MemoryService.remember (never automatic)."""
+        cleaned_content = _text(content, "content", _MAX_MEMORY_CONTENT)
+        if not cleaned_content:
+            raise ControlValidationError("content must not be empty")
+        parsed_type = _memory_type_arg(memory_type) or MemoryType.LONG_TERM
+        cleaned_source = _optional_text(source, "source") or "dashboard"
+        cleaned_provenance = (
+            _optional_text(provenance, "provenance") or "user_explicit"
+        )
+        parsed_confidence = _confidence_arg(confidence, "confidence")
+        expiry = _future_timestamp(expires_at)
+        cleaned_session = _optional_text(session_id, "session_id")
+        try:
+            memory = self._runtime.memory.remember(
+                cleaned_content,
+                memory_type=parsed_type,
+                source=cleaned_source,
+                provenance=cleaned_provenance,
+                confidence=parsed_confidence,
+                expires_at=expiry,
+                session_id=cleaned_session,
+            )
+        except Exception as exc:
+            raise _memory_error(exc) from exc
+        return memory_detail(
+            memory.to_dict(include_content=False), include_content=False
+        )
+
+    def update_memory(
+        self,
+        memory_id: Any,
+        *,
+        content: Any = _UNSET,
+        confidence: Any = _UNSET,
+        expires_at: Any = _UNSET,
+    ) -> dict[str, Any]:
+        """Edit content/confidence/expiry; metadata and provenance are kept."""
+        identifier = _identifier(memory_id, "memory_id")
+        changes: dict[str, Any] = {}
+        if content is not _UNSET:
+            cleaned = _text(content, "content", _MAX_MEMORY_CONTENT)
+            if not cleaned:
+                raise ControlValidationError("content must not be empty")
+            changes["content"] = cleaned
+        if confidence is not _UNSET:
+            parsed = _confidence_arg(confidence, "confidence")
+            if parsed is None:
+                raise ControlValidationError("confidence must be between 0.0 and 1.0")
+            changes["confidence"] = parsed
+        if expires_at is not _UNSET:
+            changes["expires_at"] = _future_timestamp(expires_at)
+        if not changes:
+            raise ControlValidationError("no changes supplied")
+        try:
+            memory = self._runtime.memory.update(identifier, **changes)
+        except Exception as exc:
+            raise _memory_error(exc) from exc
+        return memory_detail(
+            memory.to_dict(include_content=False), include_content=False
+        )
+
+    def delete_memory(self, memory_id: Any) -> dict[str, Any]:
+        """Auditable soft delete; the server requires an explicit confirmation."""
+        identifier = _identifier(memory_id, "memory_id")
+        try:
+            self._runtime.memory.forget(identifier)
+        except Exception as exc:
+            raise _memory_error(exc) from exc
+        return {"deleted": identifier, "deleted_count": 1}
 
     # --- agent history -------------------------------------------------
 
@@ -824,3 +990,100 @@ def _safe_text(value: Any) -> str:
     if len(text) > _MAX_ERROR_TEXT:
         return text[:_MAX_ERROR_TEXT] + "... [truncated]"
     return text
+
+
+def _memory_error(exc: Exception) -> Exception:
+    """Map memory exceptions onto control-plane status classes."""
+    if isinstance(exc, MemoryNotFoundError):
+        return ControlNotFoundError(str(exc))
+    if isinstance(exc, MemoryValidationError):
+        return ControlValidationError(str(exc))
+    if isinstance(exc, MemoryUnavailableError):
+        return ControlUnavailableError(str(exc))
+    return ControlUnavailableError(f"memory unavailable: {exc}")
+
+
+def _memory_type_arg(value: Any) -> MemoryType | None:
+    if value is None or value == "" or value == "all":
+        return None
+    if not isinstance(value, str):
+        raise ControlValidationError("memory_type must be a string")
+    try:
+        return MemoryType(value.strip().lower())
+    except ValueError as exc:
+        allowed = ", ".join(item.value for item in MemoryType)
+        raise ControlValidationError(
+            f"memory_type must be one of: {allowed}"
+        ) from exc
+
+
+def _confidence_arg(value: Any, name: str) -> float | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        raise ControlValidationError(f"{name} must be a number between 0.0 and 1.0")
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ControlValidationError(
+            f"{name} must be a number between 0.0 and 1.0"
+        ) from exc
+    if not 0.0 <= parsed <= 1.0:
+        raise ControlValidationError(f"{name} must be between 0.0 and 1.0")
+    return parsed
+
+
+def _bool_arg(value: Any, name: str, *, default: bool) -> bool:
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in ("1", "true", "yes", "on"):
+        return True
+    if text in ("0", "false", "no", "off"):
+        return False
+    raise ControlValidationError(f"{name} must be a boolean")
+
+
+def _int_arg(
+    value: Any, name: str, minimum: int, maximum: int, default: int
+) -> int:
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        raise ControlValidationError(f"{name} must be an integer")
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ControlValidationError(f"{name} must be an integer") from exc
+    if not minimum <= parsed <= maximum:
+        raise ControlValidationError(
+            f"{name} must be between {minimum} and {maximum}"
+        )
+    return parsed
+
+
+def _future_timestamp(value: Any) -> datetime | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ControlValidationError("expires_at must be an ISO-8601 string")
+    text = value.strip()
+    if not text:
+        return None
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError as exc:
+        raise ControlValidationError(
+            "expires_at must be ISO-8601 "
+            "(e.g. 2027-01-01T00:00:00+00:00)"
+        ) from exc
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ControlValidationError("expires_at must include a timezone offset")
+    parsed = parsed.astimezone(UTC)
+    if parsed <= datetime.now(UTC):
+        raise ControlValidationError("expires_at must be in the future")
+    return parsed

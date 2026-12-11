@@ -16,7 +16,7 @@ import re
 import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, cast
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from greatsage.control.state import (
     ControlBusyError,
@@ -31,6 +31,9 @@ log = logging.getLogger("greatsage.control.server")
 
 MAX_BODY_BYTES = 64 * 1024
 _APPROVAL_PATH = re.compile(r"^/api/approvals/([A-Za-z0-9_-]+)/(approve|reject)$")
+_MEMORY_PATH = re.compile(r"^/api/memories/([A-Za-z0-9_-]+)$")
+_MEMORY_UPDATE_PATH = re.compile(r"^/api/memories/([A-Za-z0-9_-]+)/update$")
+_MEMORY_DELETE_PATH = re.compile(r"^/api/memories/([A-Za-z0-9_-]+)/delete$")
 _PLAN_PATH = re.compile(r"^/api/plans/([A-Za-z0-9_-]+)$")
 _PLAN_APPROVE_PATH = re.compile(r"^/api/plans/([A-Za-z0-9_-]+)/approve$")
 _PLAN_RUN_PATH = re.compile(r"^/api/plans/([A-Za-z0-9_-]+)/run$")
@@ -143,6 +146,17 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             self._handle_list(path)
             return
+        if path == "/api/memories":
+            if not self._authorized():
+                return
+            self._handle_memory_list()
+            return
+        match = _MEMORY_PATH.match(path)
+        if match:
+            if not self._authorized():
+                return
+            self._handle_memory_detail(unquote(match.group(1)))
+            return
         match = _RUN_PATH.match(path)
         if match:
             if not self._authorized():
@@ -176,6 +190,9 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/agent":
             self._handle_start()
             return
+        if path == "/api/memories":
+            self._handle_memory_add()
+            return
         if path == "/api/plans":
             self._handle_plan_create()
             return
@@ -195,6 +212,14 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send_json(404, {"error": "approval is not pending"})
                 return
             self._send_json(200, self._state.run_snapshot())
+            return
+        match = _MEMORY_UPDATE_PATH.match(path)
+        if match:
+            self._handle_memory_update(unquote(match.group(1)))
+            return
+        match = _MEMORY_DELETE_PATH.match(path)
+        if match:
+            self._handle_memory_delete(unquote(match.group(1)))
             return
         match = _PLAN_APPROVE_PATH.match(path)
         if match:
@@ -309,6 +334,87 @@ class _Handler(BaseHTTPRequestHandler):
             return
         self._send_json(200, {"task": task})
 
+    def _handle_memory_list(self) -> None:
+        query = self._query()
+        try:
+            data = self._state.list_memories(
+                query=query.get("query"),
+                memory_type=query.get("type"),
+                source=query.get("source"),
+                provenance=query.get("provenance"),
+                minimum_confidence=query.get("min_confidence"),
+                semantic=query.get("semantic"),
+                limit=query.get("limit"),
+                offset=query.get("offset"),
+            )
+        except Exception as exc:
+            self._send_state_error(exc)
+            return
+        self._send_json(200, data)
+
+    def _handle_memory_detail(self, memory_id: str) -> None:
+        query = self._query()
+        try:
+            memory = self._state.get_memory(
+                memory_id,
+                reveal=query.get("reveal"),
+                include_expired=query.get("include_expired"),
+                include_deleted=query.get("include_deleted"),
+            )
+        except Exception as exc:
+            self._send_state_error(exc)
+            return
+        self._send_json(200, {"memory": memory})
+
+    def _handle_memory_add(self) -> None:
+        payload = self._read_json()
+        if payload is None:
+            return
+        try:
+            memory = self._state.add_memory(
+                payload.get("content"),
+                memory_type=payload.get("type"),
+                source=payload.get("source"),
+                provenance=payload.get("provenance"),
+                confidence=payload.get("confidence"),
+                expires_at=payload.get("expires_at"),
+                session_id=payload.get("session_id"),
+            )
+        except Exception as exc:
+            self._send_state_error(exc)
+            return
+        self._send_json(201, {"memory": memory})
+
+    def _handle_memory_update(self, memory_id: str) -> None:
+        payload = self._read_json()
+        if payload is None:
+            return
+        changes = {
+            key: payload[key]
+            for key in ("content", "confidence", "expires_at")
+            if key in payload
+        }
+        try:
+            memory = self._state.update_memory(memory_id, **changes)
+        except Exception as exc:
+            self._send_state_error(exc)
+            return
+        self._send_json(200, {"memory": memory})
+
+    def _handle_memory_delete(self, memory_id: str) -> None:
+        payload = self._read_json()
+        if payload is None:
+            return
+        if payload.get("confirm") is not True:
+            self._send_json(400, {"error": "explicit confirmation required"})
+            return
+        try:
+            result = self._state.delete_memory(memory_id)
+        except Exception as exc:
+            self._send_state_error(exc)
+            return
+        self._send_json(200, result)
+
     def _handle_plan_approve(self, plan_id: str) -> None:
         if not self._read_approved():
             return
@@ -373,6 +479,11 @@ class _Handler(BaseHTTPRequestHandler):
             "control-plane request failed: %s", exc, extra={"component": "control"}
         )
         self._send_json(500, {"error": "control request failed"})
+
+    def _query(self) -> dict[str, str]:
+        """Last value for each query-string parameter (bounded by the URL)."""
+        parsed = parse_qs(urlparse(self.path).query)
+        return {key: values[-1] for key, values in parsed.items() if values}
 
     def _read_body(self) -> bool:
         raw_length = self.headers.get("Content-Length")

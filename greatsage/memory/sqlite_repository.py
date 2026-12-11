@@ -554,36 +554,44 @@ class SqliteMemoryRepository(MemoryRepository):
         )
 
     def _where_clause(self, filters: MemoryFilter) -> QueryParts:
+        # Columns are qualified because the FTS search joins memories_fts,
+        # which also has source/provenance columns.
         clauses: list[str] = []
         params: list[Any] = []
         if filters.memory_type is not None:
-            clauses.append("memory_type = ?")
+            clauses.append("memories.memory_type = ?")
             params.append(filters.memory_type.value)
         if filters.source is not None:
-            clauses.append("source = ?")
+            clauses.append("memories.source = ?")
             params.append(filters.source)
         if filters.provenance is not None:
-            clauses.append("provenance = ?")
+            clauses.append("memories.provenance = ?")
             params.append(filters.provenance)
         if filters.created_after is not None:
-            clauses.append("created_at > ?")
+            clauses.append("memories.created_at > ?")
             params.append(_encode_dt(filters.created_after))
         if filters.created_before is not None:
-            clauses.append("created_at < ?")
+            clauses.append("memories.created_at < ?")
             params.append(_encode_dt(filters.created_before))
         if filters.expires_before is not None:
-            clauses.append("expires_at IS NOT NULL AND expires_at < ?")
+            clauses.append(
+                "memories.expires_at IS NOT NULL AND memories.expires_at < ?"
+            )
             params.append(_encode_dt(filters.expires_before))
         if filters.minimum_confidence is not None:
-            clauses.append("confidence >= ?")
+            clauses.append("memories.confidence >= ?")
             params.append(float(filters.minimum_confidence))
         if not filters.include_deleted:
-            clauses.append("deleted_at IS NULL")
+            clauses.append("memories.deleted_at IS NULL")
         if not filters.include_expired:
-            clauses.append("(expires_at IS NULL OR expires_at > ?)")
+            clauses.append(
+                "(memories.expires_at IS NULL OR memories.expires_at > ?)"
+            )
             params.append(_encode_dt(utcnow()))
         if filters.session_id is not None:
-            clauses.append("(session_id IS NULL OR session_id = ?)")
+            clauses.append(
+                "(memories.session_id IS NULL OR memories.session_id = ?)"
+            )
             params.append(filters.session_id)
         if not clauses:
             return "1 = 1", params
