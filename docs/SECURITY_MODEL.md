@@ -108,6 +108,12 @@ lines become redacted `raw` records rather than crashing the view.
   enabled — validation refuses `true` with an explicit error. Memory writes
   always require a deliberate save decision (`greatsage memory add --text …`
   or a direct `remember()` call).
+- **Chat transcripts are not memory.** `greatsage chat` stores local
+  transcripts in `core.data_dir/sage-chat.db` (schema-versioned, local-only,
+  secret-redacted one-line titles). The store is never read by the memory
+  subsystem or the agent loop, is written only by the chat command, and is
+  opt-out (`--no-history`) and clearable (`--clear-history --yes`). It is not
+  an automatic conversation-to-memory path.
 - **Events and logs carry no content.** `MemoryCreated/Updated/Deleted/
   Expired/Retrieved` payloads and INFO-level logs contain only
   `memory_id`, `memory_type`, `source`, `provenance`, `session_id`. The CLI

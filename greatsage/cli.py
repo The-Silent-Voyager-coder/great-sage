@@ -55,10 +55,12 @@ Commands:
             transcribe one bounded turn
     greatsage voice speak --text TEXT [--out PATH] [--session-id ID]
             synthesize one bounded utterance (mock TTS, WAV)
-    greatsage chat [--config PATH] [--text] [--always-on]   conversation loop
+    greatsage chat [--config PATH] [--text] [--always-on] [--resume [ID]]   conversation loop
             (voice: mic -> transcribe -> generate -> speak -> repeat)
             (always-on: wake-word gated loop with barge-in)
             (text: type -> generate -> print -> repeat)
+            (transcripts persist locally; --history/--show/--forget/
+             --clear-history manage them, --no-history keeps a run RAM-only)
     greatsage serve [--background|status|stop] [--config PATH]
             loopback dashboard (foreground by default; status/stop manage a
             detached background process)
@@ -96,6 +98,7 @@ from greatsage.core.runtime import Runtime
 from greatsage.exceptions import (
     AgentUnavailableError,
     AgentValidationError,
+    ChatHistoryError,
     ConfigurationError,
     DelegationUnavailableError,
     DelegationValidationError,
@@ -282,6 +285,38 @@ def _build_parser() -> argparse.ArgumentParser:
     chat_parser.add_argument(
         "--always-on", action="store_true",
         help="wake-gated always-on voice loop with barge-in (say the wake word)",
+    )
+    chat_parser.add_argument(
+        "--resume", nargs="?", const="latest", default=None, metavar="SESSION_ID",
+        help="resume a stored conversation (default: the most recent session)",
+    )
+    chat_parser.add_argument(
+        "--no-history", action="store_true",
+        help="do not save this conversation to local chat history",
+    )
+    chat_parser.add_argument(
+        "--history", action="store_true",
+        help="list stored chat sessions and exit",
+    )
+    chat_parser.add_argument(
+        "--show", metavar="SESSION_ID", default=None,
+        help="print one stored conversation and exit",
+    )
+    chat_parser.add_argument(
+        "--forget", metavar="SESSION_ID", default=None,
+        help="delete one stored conversation and exit",
+    )
+    chat_parser.add_argument(
+        "--clear-history", action="store_true",
+        help="delete all stored conversations (requires --yes)",
+    )
+    chat_parser.add_argument(
+        "--yes", action="store_true",
+        help="confirm an explicit destructive history action",
+    )
+    chat_parser.add_argument(
+        "--json", action="store_true",
+        help="machine-readable output for --history or --show",
     )
 
     ai_parser = subparsers.add_parser("ai", help="AI provider commands")
@@ -3328,6 +3363,117 @@ def _cmd_briefing(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _format_chat_time(value: str) -> str:
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return value[:16]
+    return parsed.astimezone().strftime("%Y-%m-%d %H:%M")
+
+
+def _cmd_chat_history(args: argparse.Namespace) -> int:
+    """List, show, forget, or clear stored chat sessions (no runtime startup)."""
+    modes = (
+        bool(getattr(args, "history", False)),
+        bool(getattr(args, "show", None)),
+        bool(getattr(args, "forget", None)),
+        bool(getattr(args, "clear_history", False)),
+    )
+    if sum(modes) > 1:
+        print(
+            "greatsage chat: choose one of --history, --show, --forget, "
+            "--clear-history",
+            file=sys.stderr,
+        )
+        return EXIT_INVALID
+    try:
+        loaded = load_config(args.config)
+    except ConfigurationError as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_INVALID
+
+    from greatsage.chat_history import DATABASE_NAME, ChatHistoryStore
+
+    store = ChatHistoryStore(loaded.config.core.data_dir / DATABASE_NAME)
+    try:
+        store.open()
+        if args.history:
+            sessions = store.list_sessions(limit=50)
+            if args.json:
+                print(json.dumps([session.to_dict() for session in sessions], indent=2))
+                return EXIT_OK
+            if not sessions:
+                print("No stored chat sessions.")
+                return EXIT_OK
+            print(f"Stored chat sessions ({len(sessions)}):")
+            for session in sessions:
+                title = session.title or "(no title)"
+                turns = "1 turn" if session.turns == 1 else f"{session.turns} turns"
+                print(
+                    f"  {session.id}  {_format_chat_time(session.updated_at)}  "
+                    f"{turns:>7}  {title}"
+                )
+            print("\nResume with: greatsage chat --resume SESSION_ID")
+            return EXIT_OK
+
+        if args.show:
+            info = store.get_session(args.show)
+            if info is None:
+                print(f"greatsage chat: session not found: {args.show}", file=sys.stderr)
+                return EXIT_FAILURE
+            messages = store.messages(info.id)
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "session": info.to_dict(),
+                            "messages": [message.to_dict() for message in messages],
+                        },
+                        indent=2,
+                    )
+                )
+                return EXIT_OK
+            print(f"Session {info.id}")
+            print(
+                f"  started {_format_chat_time(info.started_at)} | "
+                f"updated {_format_chat_time(info.updated_at)} | "
+                f"{info.turns} turns"
+            )
+            if not messages:
+                print("  (no messages)")
+                return EXIT_OK
+            print()
+            for message in messages:
+                speaker = "you" if message.role == "user" else "great sage"
+                print(f"  {speaker}: {message.content}")
+            return EXIT_OK
+
+        if args.forget:
+            if not store.delete_session(args.forget):
+                print(f"greatsage chat: session not found: {args.forget}", file=sys.stderr)
+                return EXIT_FAILURE
+            print(f"Forgot chat session {args.forget}.")
+            return EXIT_OK
+
+        if args.clear_history:
+            if not args.yes:
+                print(
+                    "greatsage chat: refusing to clear all chat history "
+                    "without --yes",
+                    file=sys.stderr,
+                )
+                return EXIT_INVALID
+            removed = store.clear()
+            print(f"Cleared {removed} chat session(s).")
+            return EXIT_OK
+    except ChatHistoryError as exc:
+        print(f"greatsage chat: {exc}", file=sys.stderr)
+        return EXIT_FAILURE
+    finally:
+        store.close()
+    return EXIT_OK
+
+
 def _cmd_chat(args: argparse.Namespace) -> int:
     """Conversation loop: voice (mic -> transcribe -> generate -> speak) or text."""
     # Handle --list-devices before runtime startup
@@ -3388,6 +3534,14 @@ def _cmd_chat(args: argparse.Namespace) -> int:
             print("Mic OK — levels look good.")
         return EXIT_OK
 
+    if (
+        getattr(args, "history", False)
+        or getattr(args, "show", None)
+        or getattr(args, "forget", None)
+        or getattr(args, "clear_history", False)
+    ):
+        return _cmd_chat_history(args)
+
     from greatsage.chat import ChatSession
 
     text_mode = getattr(args, "text", False)
@@ -3403,6 +3557,30 @@ def _cmd_chat(args: argparse.Namespace) -> int:
         print(f"greatsage chat: runtime startup failed: {exc}", file=sys.stderr)
         return EXIT_FAILURE
 
+    history_store = None
+    resume_id: str | None = None
+    if not getattr(args, "no_history", False):
+        from greatsage.chat_history import DATABASE_NAME, ChatHistoryStore
+
+        try:
+            history_store = ChatHistoryStore(runtime.config.core.data_dir / DATABASE_NAME)
+            history_store.open()
+            requested = getattr(args, "resume", None)
+            if requested == "latest":
+                latest = history_store.latest_session()
+                if latest is None:
+                    print("  (no stored chat sessions; starting a new one)")
+                else:
+                    resume_id = latest.id
+            elif requested:
+                resume_id = requested
+        except ChatHistoryError as exc:
+            print(f"  (chat history unavailable: {exc}; continuing RAM-only)")
+            if history_store is not None:
+                history_store.close()
+            history_store = None
+            resume_id = None
+
     voice: VoiceService | None = None
     if not text_mode:
         voice = VoiceService()
@@ -3416,13 +3594,21 @@ def _cmd_chat(args: argparse.Namespace) -> int:
             # Fall through to text mode rather than failing
             text_mode = True
 
-    session = ChatSession(
-        runtime.config, runtime.intelligence, voice=voice, text_mode=text_mode,
-        device=device, provider=provider, always_on=bool(getattr(args, "always_on", False)),
-    )
     try:
+        try:
+            session = ChatSession(
+                runtime.config, runtime.intelligence, voice=voice, text_mode=text_mode,
+                device=device, provider=provider,
+                always_on=bool(getattr(args, "always_on", False)),
+                history_store=history_store, resume_id=resume_id,
+            )
+        except ChatHistoryError as exc:
+            print(f"greatsage chat: {exc}", file=sys.stderr)
+            return EXIT_FAILURE
         session.run()
     finally:
+        if history_store is not None:
+            history_store.close()
         if voice is not None:
             voice.shutdown()
         asyncio.run(runtime.stop())

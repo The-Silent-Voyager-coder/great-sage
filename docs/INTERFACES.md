@@ -311,7 +311,9 @@ greatsage tools health [--config PATH] [--json]               → service + mode
 greatsage tools execute ID [key=value ...] [--approve] [--json]
                         [--session-id SID] [--config PATH] → full pipeline
 greatsage briefing [--days N] [--content] [--config PATH] [--json]
-greatsage chat [--config PATH] [--text]           → conversation loop
+greatsage chat [--config PATH] [--text] [--always-on] [--resume [SESSION_ID]]
+        [--no-history] [--history | --show SESSION_ID | --forget SESSION_ID |
+         --clear-history --yes] [--json]          → conversation loop
         (voice: mic → transcribe → generate → speak → repeat)
         (text: type → generate → print → repeat; fallback when voice unavailable)
 greatsage voice health [--config PATH] [--json]   → voice subsystem health
@@ -327,6 +329,19 @@ greatsage telegram health|listen [--once] [--for SECONDS] [--config PATH] [--jso
 Exit codes: `0` success, `1` general failure (e.g. runtime failed to start,
 memory not found, memory subsystem unavailable), `2` invalid
 configuration/input.
+
+### Chat history
+
+`greatsage chat` stores transcripts in `core.data_dir/sage-chat.db`: a
+schema-versioned local SQLite file with session metadata and a
+secret-redacted one-line title. History is local-only, is never read by the
+memory subsystem or the agent loop, and is written only when the chat command
+runs. `--no-history` keeps a run RAM-only; `--resume [SESSION_ID]` loads the
+most recent session (or the named one); `--history`, `--show SESSION_ID`,
+`--forget SESSION_ID`, and `--clear-history --yes` manage stored sessions.
+A database failure degrades the session to RAM-only history rather than
+failing the conversation, and a newer schema version is refused without
+touching the file.
 
 ## 8. Provider Health Contract
 

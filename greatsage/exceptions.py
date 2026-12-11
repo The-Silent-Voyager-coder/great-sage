@@ -265,6 +265,14 @@ class SchedulerUnavailableError(SchedulerError):
     """The scheduler subsystem failed to start and cannot serve requests."""
 
 
+class ChatError(SageError):
+    """The chat subsystem failed (session history or resume)."""
+
+
+class ChatHistoryError(ChatError):
+    """Chat history storage failed (database, schema, or unknown session)."""
+
+
 # --- Previous-generation aliases (past life: Jarvis) ---
 # Kept for backward compatibility; new code must use SageError.
 JarvisError = SageError
