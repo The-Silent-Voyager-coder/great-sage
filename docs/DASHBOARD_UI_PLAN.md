@@ -2,7 +2,8 @@
 
 > Working plan for the browser control plane (`greatsage serve`).
 > Branch: `main` · Phase 1 merged (PR #37) · Phase 2 merged (PR #40) ·
-> Phase 3 merged (PR #42) · Phase 4 merged (PR #43) · Phase 5 in progress.
+> Phase 3 merged (PR #42) · Phase 4 merged (PR #43) · Phase 5 merged (PR #44) ·
+> Phase 6 in progress.
 > Last updated: 2026-12-11.
 
 Legend: `[x]` done · `[~]` in progress · `[ ]` not started · `[!]` needs a decision.
@@ -161,12 +162,32 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` not started · `[!]` needs a de
 
 - [x] Fix `vision.capture`/`vision.locate` risk: now `medium`/ASK-gated,
       matching `docs/SECURITY_MODEL.md` §11 (PR #38).
-- [ ] Voice panel: health, warmup, mic test, ephemeral transcript, TTS test.
-- [ ] Vision panel: health, explicit capture, describe/locate/compare.
-- [ ] Delegation panel: start, monitor, permission queue, cancel; requires
-      an explicit approval design.
-- [ ] Scheduler panel: list/add/tick, with clear “no daemon” wording.
-- [ ] Telegram panel: health/allowlist/listen status (never expose the token).
+- [~] Voice panel: health, explicit text transcript (mock STT only), TTS test.
+      Microphone capture and model warmup stay CLI-only (`voice listen
+      --audio-path`, `voice warmup`) because both are sensors/heavy actions.
+- [x] Vision panel: health plus recent capture metadata. The dashboard never
+      captures the screen; capture remains CLI/agent ASK-gated.
+- [~] Delegation panel: health, task list, and cancel shipped. Starting a
+      delegation still needs a scoped permission design, so it stays CLI-only.
+- [x] Scheduler panel: list plus an explicit, confirm-gated one-pass tick, with
+      clear “no daemon” wording. Tool schedules still pass the security
+      pipeline; ASK-level calls fail closed.
+- [x] Telegram panel: health and allowlist count; listening stays manual and
+      the token is never displayed or returned.
+
+### Phase 6 verification
+
+- [x] Control-plane tests cover the service snapshot, explicit voice
+      transcription/synthesis, confirm-gated scheduler ticks, and delegation
+      cancellation (`tests/unit/control/test_control_server.py`).
+- [x] Real-runtime smoke: voice `faster-whisper`/`piper` healthy with 10 recent
+      transcripts, vision `gdi`/`ollama` healthy with 8 captures, scheduler
+      healthy with no schedules, delegation/Telegram disabled, TTS produced a
+      66 KB WAV, and a tick without `{"confirm": true}` was refused.
+- [x] Visual QA at 1280px and 375px: no horizontal overflow; health badges,
+      transcript/capture metadata, and the voice test forms render cleanly.
+- [x] Full suite green (1,482 passed, 3 skipped); ruff, mypy, and pip check
+      clean.
 
 ## Phase 7 — Polish
 

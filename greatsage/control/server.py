@@ -41,6 +41,9 @@ _RUN_PATH = re.compile(r"^/api/runs/([A-Za-z0-9_-]+)$")
 _TASK_PATH = re.compile(r"^/api/tasks/([A-Za-z0-9_-]+)$")
 _TASK_CANCEL_PATH = re.compile(r"^/api/tasks/([A-Za-z0-9_-]+)/cancel$")
 _TASK_RESUME_PATH = re.compile(r"^/api/tasks/([A-Za-z0-9_-]+)/resume$")
+_DELEGATION_CANCEL_PATH = re.compile(
+    r"^/api/delegation/([A-Za-z0-9_-]+)/cancel$"
+)
 
 
 class ControlServer:
@@ -146,7 +149,13 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             self._handle_list(path)
             return
-        if path in ("/api/activity", "/api/logs", "/api/tools", "/api/system"):
+        if path in (
+            "/api/activity",
+            "/api/logs",
+            "/api/tools",
+            "/api/system",
+            "/api/services",
+        ):
             if not self._authorized():
                 return
             self._handle_read(path)
@@ -198,6 +207,15 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/memories":
             self._handle_memory_add()
             return
+        if path == "/api/voice/transcribe":
+            self._handle_voice_transcribe()
+            return
+        if path == "/api/voice/speak":
+            self._handle_voice_speak()
+            return
+        if path == "/api/schedules/tick":
+            self._handle_schedule_tick()
+            return
         if path == "/api/plans":
             self._handle_plan_create()
             return
@@ -241,6 +259,10 @@ class _Handler(BaseHTTPRequestHandler):
         match = _TASK_RESUME_PATH.match(path)
         if match:
             self._handle_task_resume(unquote(match.group(1)))
+            return
+        match = _DELEGATION_CANCEL_PATH.match(path)
+        if match:
+            self._handle_delegation_cancel(unquote(match.group(1)))
             return
         self._send_json(404, {"error": "not found"})
 
@@ -306,6 +328,8 @@ class _Handler(BaseHTTPRequestHandler):
                 )
             elif path == "/api/tools":
                 data = self._state.tools()
+            elif path == "/api/services":
+                data = self._state.services()
             else:
                 data = self._state.system()
         except Exception as exc:
@@ -482,12 +506,61 @@ class _Handler(BaseHTTPRequestHandler):
             return
         self._send_json(202, run)
 
+    def _handle_voice_transcribe(self) -> None:
+        payload = self._read_json()
+        if payload is None:
+            return
+        try:
+            transcript = self._state.voice_transcribe(payload.get("text"))
+        except Exception as exc:
+            self._send_state_error(exc)
+            return
+        self._send_json(200, {"transcript": transcript})
+
+    def _handle_voice_speak(self) -> None:
+        payload = self._read_json()
+        if payload is None:
+            return
+        try:
+            speech = self._state.voice_speak(payload.get("text"))
+        except Exception as exc:
+            self._send_state_error(exc)
+            return
+        self._send_json(200, {"speech": speech})
+
+    def _handle_schedule_tick(self) -> None:
+        if not self._read_confirmed():
+            return
+        try:
+            result = self._state.scheduler_tick()
+        except Exception as exc:
+            self._send_state_error(exc)
+            return
+        self._send_json(200, result)
+
+    def _handle_delegation_cancel(self, task_id: str) -> None:
+        try:
+            result = self._state.cancel_delegation(task_id)
+        except Exception as exc:
+            self._send_state_error(exc)
+            return
+        self._send_json(200, result)
+
     def _read_approved(self) -> bool:
         payload = self._read_json()
         if payload is None:
             return False
         if payload.get("approved") is not True:
             self._send_json(400, {"error": "explicit approval required"})
+            return False
+        return True
+
+    def _read_confirmed(self) -> bool:
+        payload = self._read_json()
+        if payload is None:
+            return False
+        if payload.get("confirm") is not True:
+            self._send_json(400, {"error": "explicit confirmation required"})
             return False
         return True
 

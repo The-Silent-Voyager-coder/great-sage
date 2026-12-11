@@ -349,6 +349,8 @@ STYLES = r"""    :root {
     .scroll-list { max-height: 460px; overflow-y: auto; padding-right: 4px; }
     .mono.small { font-size: 11px; }
     .component span { min-width: 0; overflow-wrap: anywhere; }
+    .component > span:first-child { flex: 0 0 auto; overflow-wrap: normal; }
+    .component > span:last-child { text-align: right; }
     .inline-check {
       display: flex;
       align-items: center;

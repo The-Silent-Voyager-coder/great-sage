@@ -420,7 +420,7 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
     }
 
     const VIEWS = [
-      "overview", "activity", "agent", "plans", "tasks",
+      "overview", "activity", "services", "agent", "plans", "tasks",
       "approvals", "memory", "system",
     ];
     let activeView = "overview";
@@ -446,6 +446,7 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
         loadActivity();
         loadLogs();
       }
+      if (view === "services") loadServices();
       if (view === "plans") {
         loadWorkspaces();
         if (openPlanId) showPlan(openPlanId);
@@ -1216,6 +1217,250 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
       }
     }
 
+    function renderHealth(id, health) {
+      const root = $(id);
+      root.replaceChildren();
+      const data = health || {};
+      const status = subsystemStatus(data);
+      const row = text("div", null, "component");
+      row.appendChild(text("span", "Status"));
+      row.appendChild(
+        text("span", status.toUpperCase(), "badge " + badgeClass(status))
+      );
+      root.appendChild(row);
+      if (data.detail) root.appendChild(kvRow("Detail", data.detail));
+    }
+
+    function renderVoice(data) {
+      const section = data.voice || {};
+      const health = section.health || {};
+      renderHealth("voice-health", health);
+      if (health.stt_backend) {
+        $("voice-health").appendChild(kvRow(
+          "STT",
+          health.stt_backend + (health.stt_available ? " ready" : " unavailable")
+        ));
+      }
+      if (health.tts_backend) {
+        $("voice-health").appendChild(kvRow(
+          "TTS",
+          health.tts_backend + (health.tts_available ? " ready" : " unavailable")
+        ));
+      }
+      const canText = health.stt_backend === "mock";
+      const form = $("voice-transcribe-form");
+      if (form) form.hidden = !canText;
+      const hint = $("voice-transcribe-hint");
+      if (hint) {
+        hint.textContent = canText ? "" :
+          "Configured STT (" + health.stt_backend +
+          ") transcribes audio, not text. Use greatsage voice listen --audio-path.";
+      }
+      const root = $("voice-transcripts");
+      root.replaceChildren();
+      const items = section.transcripts || [];
+      if (!items.length) {
+        root.className = "empty scroll-list";
+        root.textContent = "No transcripts.";
+        return;
+      }
+      root.className = "scroll-list";
+      for (const item of items) {
+        const row = text("div", null, "component");
+        row.appendChild(text(
+          "span",
+          (item.backend || "stt") + " · " + (item.text_chars || 0) + " chars",
+          "muted"
+        ));
+        row.appendChild(text("span", formatTime(item.created_at)));
+        root.appendChild(row);
+      }
+    }
+
+    function renderVision(data) {
+      const section = data.vision || {};
+      const health = section.health || {};
+      renderHealth("vision-health", health);
+      if (health.backend) {
+        $("vision-health").appendChild(kvRow(
+          "Capture",
+          health.backend + (health.backend_available ? " ready" : " unavailable")
+        ));
+      }
+      if (health.grounding) {
+        $("vision-health").appendChild(kvRow("Grounding", health.grounding));
+      }
+      const root = $("vision-captures");
+      root.replaceChildren();
+      const items = section.captures || [];
+      if (!items.length) {
+        root.className = "empty scroll-list";
+        root.textContent = "No captures.";
+        return;
+      }
+      root.className = "scroll-list";
+      for (const item of items) {
+        const row = text("div", null, "component");
+        const label = document.createElement("div");
+        label.appendChild(text("strong", item.id || "capture"));
+        label.appendChild(text(
+          "div",
+          (item.width || "?") + "x" + (item.height || "?") + " · " +
+            formatBytes(item.size_bytes) + " · " + (item.backend || "capture"),
+          "component-note"
+        ));
+        row.appendChild(label);
+        row.appendChild(text("span", formatTime(item.created_at), "muted"));
+        root.appendChild(row);
+      }
+    }
+
+    function renderDelegation(data) {
+      const section = data.delegation || {};
+      renderHealth("delegation-health", section.health || {});
+      const root = $("delegation-tasks");
+      root.replaceChildren();
+      const items = section.tasks || [];
+      if (!items.length) {
+        root.className = "empty scroll-list";
+        root.textContent = "No delegations.";
+        return;
+      }
+      root.className = "scroll-list";
+      for (const task of items) {
+        const item = text("div", null, "item static");
+        const head = text("div", null, "item-head");
+        head.appendChild(text("strong", task.task_id || "delegation"));
+        head.appendChild(
+          text("span", task.state || "unknown", "badge " + badgeClass(task.state))
+        );
+        item.appendChild(head);
+        const meta = [
+          task.provider,
+          task.files_changed !== undefined ? task.files_changed + " files" : "",
+          task.elapsed_ms ? Math.round(task.elapsed_ms) + " ms" : "",
+        ].filter(Boolean).join(" · ");
+        if (meta) item.appendChild(text("div", meta, "muted"));
+        if (task.error) item.appendChild(text("div", task.error, "error"));
+        const state = String(task.state || "");
+        if (["created", "starting", "running", "waiting_for_permission",
+             "completing"].includes(state)) {
+          const actions = text("div", null, "actions");
+          const cancel = text("button", "Cancel delegation", "danger");
+          cancel.addEventListener("click", () => cancelDelegation(task.task_id));
+          actions.appendChild(cancel);
+          item.appendChild(actions);
+        }
+        root.appendChild(item);
+      }
+    }
+
+    function renderScheduler(data) {
+      const section = data.scheduler || {};
+      renderHealth("scheduler-health", section.health || {});
+      const root = $("schedules");
+      root.replaceChildren();
+      const items = section.schedules || [];
+      if (!items.length) {
+        root.className = "empty scroll-list";
+        root.textContent = "No schedules.";
+        return;
+      }
+      root.className = "scroll-list";
+      for (const item of items) {
+        const row = text("div", null, "component");
+        const label = document.createElement("div");
+        const head = text("div", null, "item-head");
+        head.appendChild(text("strong", item.name || item.id));
+        head.appendChild(text("span", item.kind || "schedule", "badge neutral"));
+        label.appendChild(head);
+        const meta = [
+          "every " + (item.interval_seconds || "?") + " s",
+          item.next_run_at ? "next " + formatTime(item.next_run_at) : "",
+          item.last_status ? "last " + item.last_status : "",
+        ].filter(Boolean).join(" · ");
+        label.appendChild(text("div", meta, "component-note"));
+        if (item.last_summary) {
+          label.appendChild(text("div", item.last_summary, "component-note"));
+        }
+        row.appendChild(label);
+        root.appendChild(row);
+      }
+    }
+
+    function renderTelegram(data) {
+      const health = (data.telegram || {}).health || {};
+      renderHealth("telegram-health", health);
+      if (health.allowed_chats !== undefined) {
+        $("telegram-health").appendChild(
+          kvRow("Allowlisted chats", health.allowed_chats)
+        );
+      }
+    }
+
+    function renderServices(data) {
+      renderVoice(data);
+      renderVision(data);
+      renderDelegation(data);
+      renderScheduler(data);
+      renderTelegram(data);
+    }
+
+    async function loadServices() {
+      try {
+        renderServices(await api("/api/services"));
+      } catch (err) {
+        for (const id of [
+          "voice-health", "vision-health", "delegation-health",
+          "scheduler-health", "telegram-health",
+        ]) {
+          const node = $(id);
+          if (node) {
+            node.className = "empty";
+            node.textContent = err.message;
+          }
+        }
+      }
+    }
+
+    async function cancelDelegation(taskId) {
+      if (!taskId) return;
+      if (!window.confirm("Cancel delegation " + taskId + "?")) return;
+      try {
+        await api(
+          "/api/delegation/" + encodeURIComponent(taskId) + "/cancel",
+          {method: "POST", body: "{}"}
+        );
+        await loadServices();
+      } catch (err) {
+        showError(err.message);
+      }
+    }
+
+    async function tickSchedules() {
+      if (!window.confirm(
+        "Run every due schedule now? Tool schedules still pass the security pipeline."
+      )) return;
+      const note = $("schedules-note");
+      $("schedules-tick").disabled = true;
+      if (note) note.textContent = "Running due schedules...";
+      try {
+        const data = await api("/api/schedules/tick", {
+          method: "POST",
+          body: JSON.stringify({confirm: true}),
+        });
+        if (note) {
+          note.textContent = (data.ran_count || 0) + " schedule(s) ran.";
+        }
+        await loadServices();
+      } catch (err) {
+        if (note) note.textContent = err.message;
+        showError(err.message);
+      } finally {
+        $("schedules-tick").disabled = false;
+      }
+    }
+
     function renderPlans(items, health) {
       const root = $("plans");
       root.replaceChildren();
@@ -1585,8 +1830,8 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
 
     function subsystemStatus(health) {
       if (!health || Object.keys(health).length === 0) return "unknown";
-      if (health.available === false) return "unavailable";
       if (health.enabled === false) return "disabled";
+      if (health.available === false) return "unavailable";
       return health.status || "unknown";
     }
 
@@ -1941,6 +2186,72 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
     $("theme-toggle").addEventListener("click", () => {
       applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light");
     });
+
+    $("services-refresh").addEventListener("click", () => loadServices());
+
+    $("voice-transcribe-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const text = $("voice-transcribe-text").value.trim();
+      const note = $("voice-note");
+      if (!text) {
+        if (note) note.textContent = "Text must not be empty.";
+        return;
+      }
+      $("voice-transcribe").disabled = true;
+      if (note) note.textContent = "Transcribing...";
+      try {
+        const data = await api("/api/voice/transcribe", {
+          method: "POST",
+          body: JSON.stringify({text}),
+        });
+        const transcript = data.transcript || {};
+        if (note) {
+          note.textContent = "Transcribed: " + (transcript.text || "") +
+            " (" + (transcript.backend || "stt") + ", " +
+            (transcript.text_chars || 0) + " chars)";
+        }
+        $("voice-transcribe-text").value = "";
+        await loadServices();
+      } catch (err) {
+        if (note) note.textContent = err.message;
+        showError(err.message);
+      } finally {
+        $("voice-transcribe").disabled = false;
+      }
+    });
+
+    $("voice-speak-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const text = $("voice-speak-text").value.trim();
+      const note = $("voice-speak-note");
+      if (!text) {
+        if (note) note.textContent = "Text must not be empty.";
+        return;
+      }
+      $("voice-speak").disabled = true;
+      if (note) note.textContent = "Synthesizing...";
+      try {
+        const data = await api("/api/voice/speak", {
+          method: "POST",
+          body: JSON.stringify({text}),
+        });
+        const speech = data.speech || {};
+        if (note) {
+          note.textContent = "Synthesized " + formatBytes(speech.size_bytes) +
+            " (" + (speech.backend || "tts") + ", " +
+            (speech.format || "wav") + "), stored locally.";
+        }
+        $("voice-speak-text").value = "";
+        await loadServices();
+      } catch (err) {
+        if (note) note.textContent = err.message;
+        showError(err.message);
+      } finally {
+        $("voice-speak").disabled = false;
+      }
+    });
+
+    $("schedules-tick").addEventListener("click", tickSchedules);
 
     window.addEventListener("hashchange", () => {
       showView(location.hash.replace("#", ""), false);

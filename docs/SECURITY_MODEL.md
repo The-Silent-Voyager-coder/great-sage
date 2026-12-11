@@ -322,6 +322,15 @@ The interactive dashboard is a control surface, not a second execution path:
   read; the tool catalog omits schemas and argument values; the configuration
   summary carries public settings and paths only, never secret values or
   secret environment variables.
+- **Service panels do not become sensors.** `GET /api/services` only reports
+  health and bounded metadata. The voice test endpoints accept typed text (no
+  audio upload, no microphone), and TTS stores audio locally while returning
+  metadata only — the dashboard never plays it. Screen capture is never
+  exposed: `vision.capture`/`vision.locate` remain ASK-gated CLI/agent
+  actions. The scheduler tick requires `{"confirm": true}` and still executes
+  tool schedules through `ToolService` policy; with no stdio/UI provider an
+  `ASK` decision fails closed. Delegation exposes cancellation only, never a
+  start or a permission grant, and the Telegram token is never returned.
 - **No remote access by default.** There is no CORS, no static-file server,
   no arbitrary URL fetch, and no endpoint that grants a permission scope. A
   future remote surface would need explicit authentication and a separate
