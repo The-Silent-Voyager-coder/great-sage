@@ -238,6 +238,18 @@ python -m venv .venv
 .\.venv\Scripts\greatsage.exe agent history --limit 10
 # persisted metadata only: no prompts or model output
 
+# conversation (voice or text); transcripts stay local and resume later
+.\.venv\Scripts\greatsage.exe chat --text
+.\.venv\Scripts\greatsage.exe chat --resume          # most recent session
+.\.venv\Scripts\greatsage.exe chat --resume chat_<id>
+.\.venv\Scripts\greatsage.exe chat --history
+.\.venv\Scripts\greatsage.exe chat --show chat_<id>
+.\.venv\Scripts\greatsage.exe chat --no-history      # RAM-only run
+.\.venv\Scripts\greatsage.exe chat --forget chat_<id>
+.\.venv\Scripts\greatsage.exe chat --clear-history --yes
+# history lives in core.data_dir/sage-chat.db, is never read by memory,
+# and is written only when you run the chat command
+
 # local control plane: approvals + bounded agent runs + approved READY plans
 .\.venv\Scripts\greatsage.exe serve --port 8765
 # open http://127.0.0.1:8765/; prompt approvals still gate ASK-level tools

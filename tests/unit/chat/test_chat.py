@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from greatsage.chat import (
     EXIT_COMMANDS,
     MAX_HISTORY_TURNS,
@@ -14,7 +16,9 @@ from greatsage.chat import (
     _resample_mono,
     _rms,
 )
+from greatsage.chat_history import ChatHistoryStore
 from greatsage.configuration.loader import load_config
+from greatsage.exceptions import ChatHistoryError
 from greatsage.intelligence.models import AIResponse, FinishReason, Message
 from greatsage.intelligence.service import IntelligenceService
 
@@ -362,3 +366,138 @@ class TestProcessInput:
 
         result = session._process_input("hello")
         assert result is True
+
+
+class TestChatPersistence:
+    def test_persists_user_and_assistant_turns(self, tmp_path: Path) -> None:
+        cfg = load_config(write_config(tmp_path)).config
+        store = ChatHistoryStore(tmp_path / "chat.db")
+        store.open()
+        try:
+            session = ChatSession(
+                cfg, make_mock_intelligence("test reply"), text_mode=True,
+                history_store=store,
+            )
+            assert session._generate("hello") == "test reply"
+            messages = store.messages(session._session_id)
+            assert [(m.role, m.content) for m in messages] == [
+                ("user", "hello"),
+                ("assistant", "test reply"),
+            ]
+            info = store.get_session(session._session_id)
+            assert info is not None
+            assert info.turns == 1
+            assert info.title == "hello"
+        finally:
+            store.close()
+
+    def test_failed_generation_keeps_the_user_turn(self, tmp_path: Path) -> None:
+        from greatsage.exceptions import SageError
+
+        cfg = load_config(write_config(tmp_path)).config
+        intel = MagicMock(spec=IntelligenceService)
+        intel.generate.side_effect = SageError("provider down")
+        store = ChatHistoryStore(tmp_path / "chat.db")
+        store.open()
+        try:
+            session = ChatSession(
+                cfg, intel, text_mode=True, history_store=store
+            )
+            assert session._generate("hello") is None
+            messages = store.messages(session._session_id)
+            assert [m.content for m in messages] == ["hello"]
+            assert len(session._history) == 1  # RAM context stays clean
+        finally:
+            store.close()
+
+    def test_resume_loads_prior_messages_and_turn_count(self, tmp_path: Path) -> None:
+        cfg = load_config(write_config(tmp_path)).config
+        store = ChatHistoryStore(tmp_path / "chat.db")
+        store.open()
+        try:
+            session_id = "chat_resume000001"
+            store.start_session(session_id)
+            store.append(session_id, "user", "earlier question")
+            store.append(session_id, "assistant", "earlier answer")
+            intel = make_mock_intelligence("new answer")
+            session = ChatSession(
+                cfg, intel, text_mode=True, history_store=store,
+                resume_id=session_id,
+            )
+            assert session._session_id == session_id
+            assert session._turn == 1
+            assert session._resumed_messages == 2
+            assert [m.content for m in session._history] == [
+                SYSTEM_PROMPT, "earlier question", "earlier answer",
+            ]
+
+            session._generate("next question")
+            request = intel.generate.call_args.args[0]
+            assert [m.content for m in request.messages][-3:] == [
+                "earlier question", "earlier answer", "next question",
+            ]
+            messages = store.messages(session_id)
+            assert [m.content for m in messages][-2:] == [
+                "next question", "new answer",
+            ]
+        finally:
+            store.close()
+
+    def test_resume_unknown_session_raises(self, tmp_path: Path) -> None:
+        cfg = load_config(write_config(tmp_path)).config
+        store = ChatHistoryStore(tmp_path / "chat.db")
+        store.open()
+        try:
+            with pytest.raises(ChatHistoryError):
+                ChatSession(
+                    cfg, make_mock_intelligence(), text_mode=True,
+                    history_store=store, resume_id="chat_missing00001",
+                )
+        finally:
+            store.close()
+
+    def test_resume_without_a_store_raises(self, tmp_path: Path) -> None:
+        cfg = load_config(write_config(tmp_path)).config
+        with pytest.raises(ChatHistoryError):
+            ChatSession(
+                cfg, make_mock_intelligence(), text_mode=True,
+                resume_id="chat_missing00001",
+            )
+
+    def test_store_failure_degrades_without_breaking_chat(
+        self, tmp_path: Path
+    ) -> None:
+        cfg = load_config(write_config(tmp_path)).config
+        store = MagicMock(spec=ChatHistoryStore)
+        store.append.side_effect = ChatHistoryError("disk full")
+        session = ChatSession(
+            cfg, make_mock_intelligence("still works"), text_mode=True,
+            history_store=store,
+        )
+        assert session._generate("hello") == "still works"
+        assert session._history_broken is True
+        # Further turns are RAM-only; the broken store is not called again.
+        assert session._generate("again") == "still works"
+        assert store.append.call_count == 1
+
+
+class TestRunOutput:
+    def test_run_reports_resumed_messages(self, tmp_path: Path, capsys) -> None:
+        cfg = load_config(write_config(tmp_path)).config
+        store = ChatHistoryStore(tmp_path / "chat.db")
+        store.open()
+        try:
+            session_id = "chat_resume000002"
+            store.start_session(session_id)
+            store.append(session_id, "user", "hi")
+            session = ChatSession(
+                cfg, make_mock_intelligence(), text_mode=True,
+                history_store=store, resume_id=session_id,
+            )
+            with patch("builtins.input", side_effect=EOFError):
+                session.run()
+            output = capsys.readouterr().out
+            assert f"session: {session_id}" in output
+            assert "resumed 1 prior messages" in output
+        finally:
+            store.close()

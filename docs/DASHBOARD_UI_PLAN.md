@@ -224,6 +224,8 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` not started · `[!]` needs a de
 - [x] Durable event/activity store — the append-only audit log already
       receives every bus event; the Activity view reads it (PR #44).
 - [ ] Backup/archive service (Google Drive policy is docs-only today).
-- [ ] Session persistence and resume (chat history is RAM-only today).
+- [x] Session persistence and resume — `greatsage chat` stores local
+      transcripts (`sage-chat.db`) and supports `--resume`, `--history`,
+      `--show`, `--forget`, and `--clear-history`. It is never read as memory.
 - [ ] Structured output implementation and token/context budgets.
 - [ ] Real acoustic wake-word model (current wake check is transcript-based).

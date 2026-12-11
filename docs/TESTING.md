@@ -401,3 +401,20 @@ Coverage:
   crashing startup.
 - `tests/unit/interface/test_cli_console.py` proves model text the console
   cannot encode is replaced instead of crashing the report.
+
+## 6m. Chat history baseline
+
+- `tests/unit/chat/test_chat_history.py`: schema creation, chronological
+  load, bounded windows, title redaction/bounds, message truncation, session
+  delete/clear, newer-schema refusal, corrupt-file retention, invalid ids and
+  roles, and reopen persistence.
+- `tests/unit/chat/test_chat.py`: user/assistant persistence, a failed
+  generation keeps the user turn in history while RAM context stays clean,
+  resume restores context and turn count, unknown resumes raise, and a store
+  failure degrades the chat to RAM-only instead of breaking it.
+- `tests/integration/test_cli_chat_history.py`: `--history`, `--show`,
+  `--forget`, `--clear-history` (explicit `--yes` and mutual exclusion),
+  unknown-session exit codes, and JSON shapes; no runtime or network needed.
+- Real-runtime smoke: `chat --text` against local Ollama persisted one
+  exchange, `--show` printed it, `--resume` answered a follow-up with prior
+  context, and `--clear-history --yes` removed it.

@@ -9,6 +9,8 @@ Always-on mode:    wake-gated conversation loop with barge-in
 Text mode:         type input -> generate (LLM) -> print response -> repeat.
 
 No new config section: reuses voice.* and ai.* from the existing config.
+Transcripts persist in the local chat-history store (`greatsage/chat_history.py`)
+unless `--no-history` is passed; storage failures degrade to RAM-only history.
 Events carry ids/lengths only, never audio bytes or transcript content.
 """
 
@@ -20,8 +22,9 @@ import threading
 import time
 import uuid
 
+from greatsage.chat_history import ChatHistoryStore
 from greatsage.configuration.model import SageConfig
-from greatsage.exceptions import SageError, VoiceValidationError
+from greatsage.exceptions import ChatHistoryError, SageError, VoiceValidationError
 from greatsage.intelligence.models import AIRequest, Message
 from greatsage.intelligence.service import IntelligenceService
 from greatsage.voice.service import VoiceService
@@ -370,6 +373,8 @@ class ChatSession:
         device: int | None = None,
         provider: str | None = None,
         always_on: bool = False,
+        history_store: ChatHistoryStore | None = None,
+        resume_id: str | None = None,
     ) -> None:
         self._config = config
         self._intelligence = intelligence
@@ -379,15 +384,63 @@ class ChatSession:
         self._provider = provider
         self._always_on = always_on
         self._history: list[Message] = [Message.system(SYSTEM_PROMPT)]
+        self._history_store = history_store
+        self._history_broken = False
+        self._resumed_messages = 0
         self._session_id = f"chat_{uuid.uuid4().hex[:12]}"
         self._turn = 0
+        if resume_id is not None:
+            self._resume(resume_id)
+        elif history_store is not None:
+            self._start_stored_session()
         self._chat_dir = config.core.data_dir / "voice" / "chat"
         if not text_mode:
             self._chat_dir.mkdir(parents=True, exist_ok=True)
 
+    def _start_stored_session(self) -> None:
+        assert self._history_store is not None
+        try:
+            self._history_store.start_session(self._session_id)
+        except ChatHistoryError as exc:
+            self._disable_history(exc)
+
+    def _resume(self, session_id: str) -> None:
+        """Load a stored session into RAM; raise when it does not exist."""
+        if self._history_store is None:
+            raise ChatHistoryError("chat history is disabled for this run")
+        info = self._history_store.get_session(session_id)
+        if info is None:
+            raise ChatHistoryError(f"chat session not found: {session_id}")
+        self._session_id = info.id
+        self._turn = info.turns
+        messages = self._history_store.load_messages(
+            info.id, limit=MAX_HISTORY_TURNS * 2
+        )
+        for message in messages:
+            if message.role == "user":
+                self._history.append(Message.user(message.content))
+            else:
+                self._history.append(Message.assistant(message.content))
+        self._resumed_messages = len(messages)
+
+    def _disable_history(self, exc: Exception) -> None:
+        self._history_broken = True
+        log.warning("chat history disabled: %s", exc)
+        print("  (chat history unavailable; this session is RAM-only)")
+
+    def _record(self, role: str, content: str) -> None:
+        """Best-effort persistence: history failure never breaks the chat."""
+        if self._history_store is None or self._history_broken:
+            return
+        try:
+            self._history_store.append(self._session_id, role, content)
+        except Exception as exc:  # persistence is optional by design
+            self._disable_history(exc)
+
     def _generate(self, user_text: str) -> str | None:
         """Send user text to the LLM and return the reply, or None on error."""
         self._history.append(Message.user(user_text))
+        self._record("user", user_text)
         # `think=False` keeps interactive replies snappy on thinking models
         # (Spark-X2.5, qwen3); providers with no thinking mode ignore it.
         meta: dict = {"source": "chat", "session_id": self._session_id, "think": False}
@@ -414,6 +467,7 @@ class ChatSession:
         reply = (response.content or "").strip()
         if reply:
             self._history.append(Message.assistant(reply))
+            self._record("assistant", reply)
         return reply or None
 
     def _trim_history(self) -> None:
@@ -585,6 +639,8 @@ class ChatSession:
         if self._always_on and not self._text_mode:
             print("Great Sage Chat (always-on voice mode)")
             print(f"  session: {self._session_id}")
+            if self._resumed_messages:
+                print(f"  resumed {self._resumed_messages} prior messages")
             print()
             try:
                 self._run_always_on()
@@ -596,6 +652,8 @@ class ChatSession:
         mode = "text" if self._text_mode else "voice"
         print(f"Great Sage Chat ({mode} mode)")
         print(f"  session: {self._session_id}")
+        if self._resumed_messages:
+            print(f"  resumed {self._resumed_messages} prior messages")
         if self._text_mode:
             print("  type to talk, 'exit' to quit, Ctrl+C to interrupt")
         else:
