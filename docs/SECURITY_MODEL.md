@@ -315,6 +315,13 @@ The interactive dashboard is a control surface, not a second execution path:
   agent timeline (`run.timeline`) carries event type, step/sequence, tool id,
   success, duration, and redacted error text only — never prompts, model
   output, or tool-argument values. It is capped at 200 entries.
+- **Inspection endpoints stay read-only.** `GET /api/activity` (audit feed),
+  `GET /api/logs`, `GET /api/tools`, and `GET /api/system` only read local
+  files and in-memory state: no tool executes, no approval is granted, and no
+  permission scope changes. Audit/log records are re-redacted and bounded on
+  read; the tool catalog omits schemas and argument values; the configuration
+  summary carries public settings and paths only, never secret values or
+  secret environment variables.
 - **No remote access by default.** There is no CORS, no static-file server,
   no arbitrary URL fetch, and no endpoint that grants a permission scope. A
   future remote surface would need explicit authentication and a separate

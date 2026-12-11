@@ -788,6 +788,21 @@ greatsage serve stop [--config PATH]
   workspace, and delegation state (`hud.sections`), and a bounded
   metadata-only live timeline for the current/last agent run
   (`run.timeline`; no prompts or tool-argument values).
+- `GET /api/activity` — read-only audit feed (`query`, `event` substring,
+  `source`, `limit`). The audit log is the durable event store: every bus
+  event is appended there, so the feed shows runtime activity without a
+  second history. Records are redacted and bounded again on read; a missing
+  audit file reports `available: false` instead of an error.
+- `GET /api/logs` — newest-first bounded tail of `core.logs_dir/sage.log`
+  (`level`, `lines`). Parsed JSON records are redacted/bounded; malformed
+  lines surface as `raw` records with no crash.
+- `GET /api/tools` — registered tool declarations (id, name, description,
+  risk, category, capabilities — never schemas or argument values) plus
+  recent `Tool*` audit events. It does not execute a tool.
+- `GET /api/system` — read-only hardware (platform, CPU, RAM, GPU/VRAM,
+  storage), provider snapshot with advertised models, and a curated
+  effective-configuration summary. Secret values are never included; the
+  summary carries public settings and paths only.
 - `GET /api/runs` / `GET /api/runs/<task_id>` — read-only persisted agent-run
   metadata (state, counts, provider/model, timings, redacted error/reason,
   lengths). Prompts and model text are never returned.

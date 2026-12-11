@@ -146,6 +146,11 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             self._handle_list(path)
             return
+        if path in ("/api/activity", "/api/logs", "/api/tools", "/api/system"):
+            if not self._authorized():
+                return
+            self._handle_read(path)
+            return
         if path == "/api/memories":
             if not self._authorized():
                 return
@@ -283,6 +288,30 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send_json(200, {"tasks": self._state.list_tasks()})
         except Exception as exc:
             self._send_state_error(exc)
+
+    def _handle_read(self, path: str) -> None:
+        query = self._query()
+        try:
+            if path == "/api/activity":
+                data = self._state.activity(
+                    query=query.get("query"),
+                    event=query.get("event"),
+                    source=query.get("source"),
+                    limit=query.get("limit"),
+                )
+            elif path == "/api/logs":
+                data = self._state.logs(
+                    lines=query.get("lines"),
+                    level=query.get("level"),
+                )
+            elif path == "/api/tools":
+                data = self._state.tools()
+            else:
+                data = self._state.system()
+        except Exception as exc:
+            self._send_state_error(exc)
+            return
+        self._send_json(200, data)
 
     def _handle_plan_create(self) -> None:
         payload = self._read_json()

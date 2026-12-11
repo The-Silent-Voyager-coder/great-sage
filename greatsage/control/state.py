@@ -9,17 +9,20 @@ a tool or approves a request itself.
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
 import uuid
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from greatsage.agent.approval_broker import ApprovalBroker
 from greatsage.control.views import (
     agent_run_detail,
     agent_run_summary,
+    bounded_entry,
     memory_detail,
     memory_summary,
     plan_detail,
@@ -27,6 +30,7 @@ from greatsage.control.views import (
     task_detail,
     task_report,
     task_summary,
+    tool_view,
     workspace_summary,
 )
 from greatsage.events.models import (
@@ -53,9 +57,21 @@ from greatsage.exceptions import (
     WorkspaceUnavailableError,
     WorkspaceValidationError,
 )
+from greatsage.intelligence.benchmark import (
+    collect_cpu,
+    collect_gpu,
+    collect_memory,
+    collect_platform,
+)
 from greatsage.interface.service import HudService
 from greatsage.memory.models import MemoryType
+from greatsage.observability.audit_view import (
+    AuditLogError,
+    search_audit,
+    tail_audit,
+)
 from greatsage.tools.redaction import redact_secrets
+from greatsage.tools.system_tools import storage_summary
 
 if TYPE_CHECKING:
     from greatsage.core.runtime import Runtime
@@ -77,8 +93,15 @@ _MAX_MEMORIES = 50
 _MAX_MEMORY_CONTENT = 8000
 _UNSET = object()
 _MAX_TIMELINE = 200
+_MAX_ACTIVITY = 100
+_MAX_AUDIT_SCAN = 200
+_MAX_LOG_LINES = 200
+_MAX_LOG_SCAN_LINES = 1000
+_MAX_LOG_BYTES = 512 * 1024
+_MAX_TOOL_EXECUTIONS = 40
 _HEALTH_CACHE_SECONDS = 2.0
 _OVERVIEW_CACHE_SECONDS = 2.0
+_SYSTEM_CACHE_SECONDS = 15.0
 _OVERVIEW_LIMIT = 5
 
 # Live run timeline: agent-loop events only (metadata, never prompts or
@@ -151,6 +174,9 @@ class ControlState:
         self._overview_lock = threading.Lock()
         self._overview: dict[str, Any] = {}
         self._overview_at = 0.0
+        self._system_lock = threading.Lock()
+        self._system: dict[str, Any] = {}
+        self._system_at = 0.0
         self._timeline_lock = threading.Lock()
         self._timeline: list[dict[str, Any]] = []
         self._timeline_seq = 0
@@ -541,6 +567,323 @@ class ControlState:
         except Exception as exc:
             raise _memory_error(exc) from exc
         return {"deleted": identifier, "deleted_count": 1}
+
+    # --- activity / logs / tools / system -------------------------------
+
+    def activity(
+        self,
+        *,
+        query: Any = None,
+        event: Any = None,
+        source: Any = None,
+        limit: Any = None,
+    ) -> dict[str, Any]:
+        """Read-only audit feed; every field is already redacted on disk."""
+        cleaned_query = _optional_query(query, "query")
+        cleaned_event = _optional_filter(event, "event")
+        cleaned_source = _optional_filter(source, "source")
+        parsed_limit = _int_arg(limit, "limit", 1, _MAX_ACTIVITY, 50)
+        path = _audit_path(self._runtime)
+        if path is None:
+            return {
+                "entries": [],
+                "total": 0,
+                "available": False,
+                "detail": "no audit log configured",
+            }
+        try:
+            if cleaned_query:
+                entries = search_audit(path, cleaned_query, limit=_MAX_AUDIT_SCAN)
+            else:
+                entries = list(reversed(tail_audit(path, lines=_MAX_AUDIT_SCAN)))
+        except AuditLogError as exc:
+            return {
+                "entries": [],
+                "total": 0,
+                "available": False,
+                "detail": _safe_text(str(exc)),
+            }
+        matches: list[dict[str, Any]] = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            event_name = str(entry.get("event") or entry.get("action") or "")
+            if cleaned_event and cleaned_event.casefold() not in event_name.casefold():
+                continue
+            if (
+                cleaned_source
+                and cleaned_source.casefold() != str(entry.get("source") or "").casefold()
+            ):
+                continue
+            matches.append(bounded_entry(entry))
+            if len(matches) >= parsed_limit:
+                break
+        return {
+            "entries": matches,
+            "total": len(matches),
+            "available": True,
+            "detail": None,
+        }
+
+    def logs(self, *, lines: Any = None, level: Any = None) -> dict[str, Any]:
+        """Bounded tail of the structured runtime log (newest first)."""
+        parsed_lines = _int_arg(lines, "lines", 1, _MAX_LOG_LINES, 100)
+        cleaned_level = _optional_filter(level, "level")
+        config = getattr(self._runtime, "config", None)
+        logs_dir = getattr(getattr(config, "core", None), "logs_dir", None)
+        path = Path(logs_dir) / "sage.log" if logs_dir else None
+        if path is None or not path.is_file():
+            return {
+                "entries": [],
+                "available": False,
+                "detail": "log file not found",
+            }
+        try:
+            entries = _read_log_tail(path)
+        except OSError as exc:
+            return {
+                "entries": [],
+                "available": False,
+                "detail": _safe_text(str(exc)),
+            }
+        if cleaned_level:
+            expected = cleaned_level.upper()
+            entries = [
+                entry
+                for entry in entries
+                if str(entry.get("level", "")).upper() == expected
+            ]
+        return {
+            "entries": entries[:parsed_lines],
+            "available": True,
+            "detail": None,
+        }
+
+    def tools(self) -> dict[str, Any]:
+        """Registered tool declarations plus recent redacted executions."""
+        catalog: list[dict[str, Any]] = []
+        available = False
+        detail: str | None = None
+        registry = None
+        tools_service = getattr(self._runtime, "tools", None)
+        if tools_service is not None:
+            try:
+                registry = tools_service.registry()
+            except Exception as exc:
+                detail = _safe_text(str(exc))
+        if registry is not None:
+            try:
+                for tool_id in registry.list_ids():
+                    try:
+                        catalog.append(tool_view(registry.describe(tool_id)))
+                    except Exception:  # one bad declaration never hides the rest
+                        continue
+                available = True
+            except Exception as exc:
+                detail = _safe_text(str(exc))
+        return {
+            "tools": catalog,
+            "recent": self._recent_tool_events(),
+            "available": available,
+            "detail": detail,
+        }
+
+    def _recent_tool_events(self) -> list[dict[str, Any]]:
+        path = _audit_path(self._runtime)
+        if path is None:
+            return []
+        try:
+            entries = reversed(tail_audit(path, lines=_MAX_AUDIT_SCAN))
+        except AuditLogError:
+            return []
+        recent: list[dict[str, Any]] = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            if not str(entry.get("event") or "").startswith("Tool"):
+                continue
+            recent.append(bounded_entry(entry))
+            if len(recent) >= _MAX_TOOL_EXECUTIONS:
+                break
+        return recent
+
+    def system(self) -> dict[str, Any]:
+        """Read-only hardware, provider, and configuration summary."""
+        now = time.monotonic()
+        with self._system_lock:
+            if self._system and now - self._system_at < _SYSTEM_CACHE_SECONDS:
+                return dict(self._system)
+        data = {
+            "sage_version": _sage_version(),
+            "platform": collect_platform(),
+            "cpu": collect_cpu(),
+            "memory": collect_memory(),
+            "gpu": collect_gpu(),
+            "storage": storage_summary(),
+            "providers": self._provider_views(),
+            "config": self._config_summary(),
+        }
+        with self._system_lock:
+            self._system = data
+            self._system_at = now
+        return dict(data)
+
+    def _provider_views(self) -> list[dict[str, Any]]:
+        intelligence = getattr(self._runtime, "intelligence", None)
+        registry = getattr(intelligence, "registry", None)
+        if registry is None:
+            return []
+        try:
+            snapshot = registry.snapshot()
+        except Exception:
+            return []
+        views: list[dict[str, Any]] = []
+        for provider_id, info in sorted(snapshot.items()):
+            models: list[str] = []
+            try:
+                models = [
+                    str(item) for item in registry.get(provider_id).capabilities().model_ids
+                ][:20]
+            except Exception:
+                models = []
+            detail = info.get("detail")
+            views.append(
+                {
+                    "id": str(provider_id),
+                    "class": str(info.get("class", "")),
+                    "state": str(info.get("state", "")),
+                    "detail": _safe_text(detail) if detail else None,
+                    "capabilities": [
+                        str(item) for item in (info.get("capabilities") or [])
+                    ],
+                    "models": models,
+                }
+            )
+        return views
+
+    def _config_summary(self) -> dict[str, Any]:
+        """The operator-facing configuration surface, never secret values."""
+        config = getattr(self._runtime, "config", None)
+        if config is None:
+            return {}
+        core = getattr(config, "core", None)
+        ai = getattr(config, "ai", None)
+        memory = getattr(config, "memory", None)
+        security = getattr(config, "security", None)
+        tools = getattr(config, "tools", None)
+        agent = getattr(config, "agent", None)
+        voice = getattr(config, "voice", None)
+        scheduler = getattr(config, "scheduler", None)
+        telegram = getattr(config, "telegram", None)
+        mcp = getattr(config, "mcp", None)
+        providers: list[dict[str, Any]] = []
+        for name in ("local", "opencode", "nim"):
+            provider = getattr(ai, name, None)
+            if provider is None:
+                continue
+            providers.append(
+                {
+                    "name": name,
+                    "type": str(getattr(provider, "type", "") or ""),
+                    "enabled": bool(getattr(provider, "enabled", False)),
+                    "base_url": str(getattr(provider, "base_url", "") or ""),
+                    "model": str(getattr(provider, "model", "") or ""),
+                }
+            )
+        chat_ids = getattr(telegram, "allowed_chat_ids", ()) or ()
+        return {
+            "core": {
+                "name": str(getattr(core, "name", "") or ""),
+                "timezone": str(getattr(core, "timezone", "") or ""),
+                "data_dir": str(getattr(core, "data_dir", "") or ""),
+                "logs_dir": str(getattr(core, "logs_dir", "") or ""),
+            },
+            "ai": {
+                "default_provider": str(getattr(ai, "default_provider", "") or ""),
+                "fallback_provider": str(getattr(ai, "fallback_provider", "") or ""),
+                "providers": providers,
+            },
+            "memory": {
+                "enabled": bool(getattr(memory, "enabled", False)),
+                "database_path": str(getattr(memory, "database_path", "") or ""),
+                "embeddings_enabled": bool(
+                    getattr(memory, "embeddings_enabled", False)
+                ),
+                "embedding_model": str(getattr(memory, "embedding_model", "") or ""),
+                "auto_save_conversations": bool(
+                    getattr(memory, "auto_save_conversations", False)
+                ),
+            },
+            "security": {
+                "mode": str(getattr(security, "mode", "") or ""),
+                "auto_approve_read": bool(
+                    getattr(security, "allow_auto_approve_read", False)
+                ),
+                "audit_log": str(getattr(security, "audit_log", "") or ""),
+            },
+            "tools": {
+                "working_directory": str(
+                    getattr(tools, "working_directory", "") or ""
+                ),
+                "allowed_roots": [
+                    str(item) for item in (getattr(tools, "allowed_roots", ()) or ())
+                ],
+                "denied_roots": [
+                    str(item) for item in (getattr(tools, "denied_roots", ()) or ())
+                ],
+                "execution_timeout_seconds": getattr(
+                    tools, "execution_timeout_seconds", None
+                ),
+                "max_output_bytes": getattr(tools, "max_output_bytes", None),
+            },
+            "agent": {
+                "enabled": bool(getattr(agent, "enabled", False)),
+                "max_steps": getattr(agent, "max_steps", None),
+                "max_tool_calls": getattr(agent, "max_tool_calls", None),
+                "max_wall_time_seconds": getattr(
+                    agent, "max_wall_time_seconds", None
+                ),
+            },
+            "voice": {
+                "wake_word": {
+                    "enabled": bool(
+                        getattr(getattr(voice, "wake_word", None), "enabled", False)
+                    ),
+                    "model": str(
+                        getattr(getattr(voice, "wake_word", None), "model", "") or ""
+                    ),
+                },
+                "stt": {
+                    "engine": str(
+                        getattr(getattr(voice, "stt", None), "engine", "") or ""
+                    ),
+                    "model": str(
+                        getattr(getattr(voice, "stt", None), "model", "") or ""
+                    ),
+                },
+                "tts": {
+                    "engine": str(
+                        getattr(getattr(voice, "tts", None), "engine", "") or ""
+                    ),
+                    "voice": str(
+                        getattr(getattr(voice, "tts", None), "voice", "") or ""
+                    ),
+                },
+            },
+            "scheduler": {
+                "enabled": bool(getattr(scheduler, "enabled", False)),
+            },
+            "telegram": {
+                "enabled": bool(getattr(telegram, "enabled", False)),
+                "allowed_chat_count": len(chat_ids),
+            },
+            "mcp": {
+                "enabled": bool(getattr(mcp, "enabled", False)),
+                "allowed_tools": [
+                    str(item) for item in (getattr(mcp, "allowed_tools", ()) or ())
+                ],
+            },
+        }
 
     # --- agent history -------------------------------------------------
 
@@ -990,6 +1333,62 @@ def _safe_text(value: Any) -> str:
     if len(text) > _MAX_ERROR_TEXT:
         return text[:_MAX_ERROR_TEXT] + "... [truncated]"
     return text
+
+
+def _audit_path(runtime: Runtime) -> Path | None:
+    config = getattr(runtime, "config", None)
+    audit_log = getattr(getattr(config, "security", None), "audit_log", None)
+    if not audit_log:
+        return None
+    return Path(audit_log)
+
+
+def _sage_version() -> str:
+    from greatsage import __version__
+
+    return __version__
+
+
+def _optional_query(value: Any, name: str) -> str | None:
+    if value in (None, ""):
+        return None
+    cleaned = _text(value, name, 200).strip()
+    return cleaned or None
+
+
+def _optional_filter(value: Any, name: str) -> str | None:
+    if value in (None, ""):
+        return None
+    cleaned = _text(value, name, 80).strip()
+    return cleaned or None
+
+
+def _read_log_tail(path: Path) -> list[dict[str, Any]]:
+    """Newest-first bounded tail of the JSON log, parsed defensively."""
+    with path.open("rb") as handle:
+        handle.seek(0, 2)
+        size = handle.tell()
+        start = max(0, size - _MAX_LOG_BYTES)
+        handle.seek(start)
+        data = handle.read()
+    lines = data.decode("utf-8", errors="replace").splitlines()
+    if start > 0 and lines:
+        lines = lines[1:]
+    entries: list[dict[str, Any]] = []
+    for line in lines[-_MAX_LOG_SCAN_LINES:]:
+        if not line.strip():
+            continue
+        try:
+            parsed = json.loads(line)
+        except json.JSONDecodeError:
+            entries.append({"raw": _safe_text(line)})
+            continue
+        if isinstance(parsed, dict):
+            entries.append(bounded_entry(parsed))
+        else:
+            entries.append({"raw": _safe_text(line)})
+    entries.reverse()
+    return entries
 
 
 def _memory_error(exc: Exception) -> Exception:

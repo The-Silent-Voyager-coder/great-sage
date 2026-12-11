@@ -19,6 +19,10 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
     let timelineSeq = 0;
     let workspaces = [];
     let workspacesSignature = "";
+    let activitySignature = "";
+    let logsSignature = "";
+    let systemSignature = "";
+    let toolsSignature = "";
 
     function showError(message) {
       const node = $("run-error");
@@ -415,7 +419,10 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
       }
     }
 
-    const VIEWS = ["overview", "agent", "plans", "tasks", "approvals", "memory", "system"];
+    const VIEWS = [
+      "overview", "activity", "agent", "plans", "tasks",
+      "approvals", "memory", "system",
+    ];
     let activeView = "overview";
     let memoryOpenId = null;
 
@@ -435,13 +442,21 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
         try { history.replaceState(null, "", "#" + view); } catch (_) {}
       }
       if (view === "agent" && openRunId) showRun(openRunId);
+      if (view === "activity") {
+        loadActivity();
+        loadLogs();
+      }
       if (view === "plans") {
         loadWorkspaces();
         if (openPlanId) showPlan(openPlanId);
       }
       if (view === "tasks" && openTaskId) showTask(openTaskId);
       if (view === "memory") loadMemories();
-      if (view === "system") loadWorkspaces();
+      if (view === "system") {
+        loadWorkspaces();
+        loadSystem();
+        loadTools();
+      }
     }
 
     function storedTheme() {
@@ -722,6 +737,482 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
           root.className = "empty";
           root.textContent = err.message;
         }
+      }
+    }
+
+    function formatTime(value) {
+      if (!value) return "";
+      const date = new Date(value);
+      if (Number.isNaN(date.getTime())) return String(value);
+      return date.toLocaleString();
+    }
+
+    function formatBytes(value) {
+      const number = Number(value);
+      if (!Number.isFinite(number) || number < 0) return "—";
+      const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+      let size = number;
+      let unit = 0;
+      while (size >= 1024 && unit < units.length - 1) {
+        size /= 1024;
+        unit += 1;
+      }
+      const digits = unit === 0 || size >= 100 ? 0 : 1;
+      return size.toFixed(digits) + " " + units[unit];
+    }
+
+    function severityClass(value) {
+      const key = String(value || "").toLowerCase();
+      if (["allow", "allowed", "approved", "ok", "healthy", "completed",
+           "ready", "safe", "info", "read"].includes(key)) return "healthy";
+      if (["ask", "pending", "degraded", "running", "warning", "warn",
+           "restricted", "medium", "low"].includes(key)) return "degraded";
+      return "unhealthy";
+    }
+
+    function kvRow(label, value) {
+      const row = text("div", null, "component");
+      row.appendChild(text("span", label, "muted"));
+      row.appendChild(
+        text("span", value === undefined || value === null || value === ""
+          ? "—" : value)
+      );
+      return row;
+    }
+
+    function renderActivity(data) {
+      const entries = data.entries || [];
+      const signature = JSON.stringify([entries, data.available, data.detail]);
+      if (signature === activitySignature) return;
+      activitySignature = signature;
+      const root = $("activity-list");
+      const note = $("activity-note");
+      if (note) {
+        note.textContent = data.available === false
+          ? (data.detail || "Audit log unavailable.")
+          : entries.length + " entr" + (entries.length === 1 ? "y" : "ies");
+      }
+      root.replaceChildren();
+      if (data.available === false) {
+        root.className = "empty";
+        root.textContent = data.detail || "Audit log unavailable.";
+        return;
+      }
+      if (!entries.length) {
+        root.className = "empty";
+        root.textContent = "No matching audit entries.";
+        return;
+      }
+      root.className = "scroll-list";
+      for (const entry of entries) {
+        const item = text("div", null, "item static");
+        const head = text("div", null, "item-head");
+        head.appendChild(text("strong", entry.event || entry.action || "entry"));
+        const severity = entry.decision || entry.risk_level || entry.level;
+        const tone = severity || entry.source;
+        if (tone) {
+          head.appendChild(text(
+            "span", tone, "badge " + (severity ? severityClass(severity) : "neutral")
+          ));
+        }
+        item.appendChild(head);
+        const meta = [
+          formatTime(entry.timestamp),
+          entry.source,
+          entry.session_id ? "session " + entry.session_id : "",
+          entry.task_id ? "task " + entry.task_id : "",
+          entry.duration_ms ? Math.round(entry.duration_ms) + " ms" : "",
+        ].filter(Boolean).join(" · ");
+        if (meta) item.appendChild(text("div", meta, "muted"));
+        if (entry.error) item.appendChild(text("div", entry.error, "error"));
+        if (entry.payload && Object.keys(entry.payload).length) {
+          item.appendChild(
+            text("pre", JSON.stringify(entry.payload, null, 2), "mono small")
+          );
+        } else if (entry.raw) {
+          item.appendChild(text("pre", entry.raw, "mono small"));
+        }
+        root.appendChild(item);
+      }
+    }
+
+    async function loadActivity(force = false) {
+      const params = new URLSearchParams();
+      const query = $("activity-query").value.trim();
+      const event = $("activity-event").value.trim();
+      const source = $("activity-source").value.trim();
+      if (query) params.set("query", query);
+      if (event) params.set("event", event);
+      if (source) params.set("source", source);
+      params.set("limit", "50");
+      try {
+        const data = await api("/api/activity?" + params.toString());
+        if (force) activitySignature = "";
+        renderActivity(data);
+      } catch (err) {
+        const root = $("activity-list");
+        root.className = "empty";
+        root.textContent = err.message;
+      }
+    }
+
+    function renderLogs(data) {
+      const entries = data.entries || [];
+      const signature = JSON.stringify([entries, data.available, data.detail]);
+      if (signature === logsSignature) return;
+      logsSignature = signature;
+      const root = $("logs-list");
+      const note = $("logs-note");
+      if (note) {
+        note.textContent = data.available === false
+          ? (data.detail || "Runtime log unavailable.")
+          : entries.length + " entr" + (entries.length === 1 ? "y" : "ies");
+      }
+      root.replaceChildren();
+      if (data.available === false) {
+        root.className = "empty";
+        root.textContent = data.detail || "Runtime log unavailable.";
+        return;
+      }
+      if (!entries.length) {
+        root.className = "empty";
+        root.textContent = "No matching log entries.";
+        return;
+      }
+      root.className = "scroll-list";
+      for (const entry of entries) {
+        if (entry.raw) {
+          root.appendChild(text("pre", entry.raw, "mono small"));
+          continue;
+        }
+        const item = text("div", null, "item static");
+        const head = text("div", null, "item-head");
+        head.appendChild(text("strong", entry.logger || "greatsage"));
+        head.appendChild(
+          text("span", entry.level || "LOG", "badge " + severityClass(entry.level))
+        );
+        item.appendChild(head);
+        const meta = [
+          formatTime(entry.timestamp),
+          entry.component,
+          entry.event,
+          entry.session_id ? "session " + entry.session_id : "",
+          entry.task_id ? "task " + entry.task_id : "",
+        ].filter(Boolean).join(" · ");
+        if (meta) item.appendChild(text("div", meta, "muted"));
+        if (entry.message) item.appendChild(text("div", entry.message, "mono small"));
+        root.appendChild(item);
+      }
+    }
+
+    async function loadLogs(force = false) {
+      const params = new URLSearchParams();
+      const level = $("logs-level").value;
+      if (level) params.set("level", level);
+      params.set("lines", $("logs-lines").value || "100");
+      try {
+        const data = await api("/api/logs?" + params.toString());
+        if (force) logsSignature = "";
+        renderLogs(data);
+      } catch (err) {
+        const root = $("logs-list");
+        root.className = "empty";
+        root.textContent = err.message;
+      }
+    }
+
+    function renderHardware(data) {
+      const root = $("hardware");
+      root.replaceChildren();
+      root.className = "";
+      const platform = data.platform || {};
+      root.appendChild(kvRow("Platform", [
+        platform.system, platform.release, platform.machine,
+      ].filter(Boolean).join(" ")));
+      root.appendChild(kvRow("Python", platform.python));
+      const cpu = data.cpu || {};
+      root.appendChild(kvRow(
+        "CPU", cpu.logical_cpus ? cpu.logical_cpus + " logical cores" : "—"
+      ));
+      const memory = data.memory || {};
+      root.appendChild(kvRow(
+        "RAM", memory.total_gib ? memory.total_gib + " GiB" : "—"
+      ));
+      const gpus = data.gpu || [];
+      if (!gpus.length) {
+        root.appendChild(kvRow("GPU", "No NVIDIA GPU detected"));
+      } else {
+        for (const gpu of gpus.slice(0, 4)) {
+          const detail = [
+            gpu.name,
+            gpu.vram_total_mib ? gpu.vram_total_mib + " MiB VRAM" : "",
+            gpu.driver_version ? "driver " + gpu.driver_version : "",
+          ].filter(Boolean).join(" · ");
+          root.appendChild(kvRow("GPU", detail));
+        }
+      }
+      const storage = data.storage || [];
+      if (!storage.length) {
+        root.appendChild(kvRow("Storage", "—"));
+      } else {
+        for (const disk of storage.slice(0, 8)) {
+          root.appendChild(kvRow(
+            "Storage " + disk.mount,
+            formatBytes(disk.free_bytes) + " free of " + formatBytes(disk.total_bytes)
+          ));
+        }
+      }
+      root.appendChild(kvRow("Great Sage", data.sage_version));
+    }
+
+    function renderProviders(data) {
+      const root = $("providers");
+      root.replaceChildren();
+      const providers = data.providers || [];
+      if (!providers.length) {
+        root.className = "empty";
+        root.textContent = "No AI providers registered.";
+        return;
+      }
+      root.className = "";
+      for (const provider of providers) {
+        const row = text("div", null, "component");
+        const label = document.createElement("div");
+        const head = text("div", null, "item-head");
+        head.appendChild(text("strong", provider.id));
+        head.appendChild(
+          text("span", provider.state || "unknown",
+            "badge " + severityClass(provider.state))
+        );
+        label.appendChild(head);
+        if ((provider.models || []).length) {
+          label.appendChild(text(
+            "div", provider.models.slice(0, 4).join(", "), "component-note"
+          ));
+        }
+        if ((provider.capabilities || []).length) {
+          label.appendChild(text(
+            "div", provider.capabilities.join(", "), "component-note"
+          ));
+        }
+        if (provider.detail) {
+          label.appendChild(text("div", provider.detail, "component-note"));
+        }
+        row.appendChild(label);
+        root.appendChild(row);
+      }
+    }
+
+    function renderTools(data) {
+      const tools = data.tools || [];
+      const signature = JSON.stringify([
+        tools, data.recent || [], data.available, data.detail,
+      ]);
+      if (signature === toolsSignature) return;
+      toolsSignature = signature;
+      const root = $("tools-list");
+      root.replaceChildren();
+      if (data.available === false) {
+        root.className = "empty";
+        root.textContent = data.detail || "Tool inventory unavailable.";
+      } else if (!tools.length) {
+        root.className = "empty";
+        root.textContent = "No tools registered.";
+      } else {
+        root.className = "scroll-list";
+        for (const tool of tools) {
+          const row = text("div", null, "component");
+          const label = document.createElement("div");
+          const head = text("div", null, "item-head");
+          head.appendChild(text("strong", tool.name || tool.id));
+          head.appendChild(
+            text("span", tool.risk_level || "unknown",
+              "badge " + severityClass(tool.risk_level))
+          );
+          label.appendChild(head);
+          label.appendChild(text(
+            "div", tool.id + " · " + (tool.category || "other"), "component-note"
+          ));
+          if (tool.description) {
+            label.appendChild(text("div", tool.description, "component-note"));
+          }
+          row.appendChild(label);
+          root.appendChild(row);
+        }
+      }
+      const recent = $("tool-recent");
+      recent.replaceChildren();
+      const items = data.recent || [];
+      if (!items.length) {
+        recent.className = "empty";
+        recent.textContent = "No tool activity yet.";
+        return;
+      }
+      recent.className = "scroll-list";
+      for (const entry of items) {
+        const item = text("div", null, "item static");
+        const head = text("div", null, "item-head");
+        head.appendChild(text("strong", entry.event || "ToolEvent"));
+        if (entry.tool_id) head.appendChild(text("span", entry.tool_id, "muted"));
+        if (entry.decision) {
+          head.appendChild(
+            text("span", entry.decision, "badge " + severityClass(entry.decision))
+          );
+        }
+        item.appendChild(head);
+        const meta = [
+          formatTime(entry.timestamp),
+          entry.risk_level ? "risk " + entry.risk_level : "",
+          entry.source,
+          entry.duration_ms ? Math.round(entry.duration_ms) + " ms" : "",
+        ].filter(Boolean).join(" · ");
+        if (meta) item.appendChild(text("div", meta, "muted"));
+        if (entry.error) item.appendChild(text("div", entry.error, "error"));
+        recent.appendChild(item);
+      }
+    }
+
+    function renderConfig(data) {
+      const root = $("config-summary");
+      root.replaceChildren();
+      const config = data.config || {};
+      if (!Object.keys(config).length) {
+        root.className = "empty";
+        root.textContent = "Configuration unavailable.";
+        return;
+      }
+      root.className = "";
+      const core = config.core || {};
+      const ai = config.ai || {};
+      const memory = config.memory || {};
+      const security = config.security || {};
+      const tools = config.tools || {};
+      const agent = config.agent || {};
+      const voice = config.voice || {};
+      const scheduler = config.scheduler || {};
+      const telegram = config.telegram || {};
+      const mcp = config.mcp || {};
+      root.appendChild(kvRow(
+        "Instance",
+        [core.name, core.timezone].filter(Boolean).join(" · ")
+      ));
+      root.appendChild(kvRow("Data directory", core.data_dir));
+      root.appendChild(kvRow(
+        "Default provider",
+        [ai.default_provider,
+         ai.fallback_provider ? "fallback " + ai.fallback_provider : ""]
+          .filter(Boolean).join(" · ")
+      ));
+      for (const provider of ai.providers || []) {
+        root.appendChild(kvRow(
+          "Provider " + provider.name,
+          [
+            provider.enabled ? "enabled" : "disabled",
+            provider.type,
+            provider.model,
+            provider.base_url,
+          ].filter(Boolean).join(" · ")
+        ));
+      }
+      root.appendChild(kvRow(
+        "Memory",
+        (memory.enabled ? "enabled" : "disabled") +
+          (memory.embeddings_enabled
+            ? " · embeddings " + memory.embedding_model
+            : " · embeddings off")
+      ));
+      root.appendChild(kvRow(
+        "Automatic memory writes",
+        memory.auto_save_conversations
+          ? "ENABLED"
+          : "never (deliberate saves only)"
+      ));
+      root.appendChild(kvRow("Security mode", security.mode));
+      root.appendChild(kvRow(
+        "Auto-approve reads", security.auto_approve_read ? "yes" : "no"
+      ));
+      root.appendChild(kvRow("Audit log", security.audit_log));
+      root.appendChild(kvRow("Working directory", tools.working_directory));
+      root.appendChild(kvRow(
+        "Allowed roots", (tools.allowed_roots || []).join(", ")
+      ));
+      root.appendChild(kvRow(
+        "Denied roots", (tools.denied_roots || []).join(", ") || "none"
+      ));
+      root.appendChild(kvRow(
+        "Execution timeout",
+        tools.execution_timeout_seconds
+          ? tools.execution_timeout_seconds + " s" : ""
+      ));
+      root.appendChild(kvRow(
+        "Agent",
+        [
+          agent.enabled ? "enabled" : "disabled",
+          agent.max_steps ? agent.max_steps + " steps" : "",
+          agent.max_tool_calls ? agent.max_tool_calls + " tool calls" : "",
+          agent.max_wall_time_seconds
+            ? agent.max_wall_time_seconds + " s" : "",
+        ].filter(Boolean).join(" · ")
+      ));
+      const stt = voice.stt || {};
+      const tts = voice.tts || {};
+      const wake = voice.wake_word || {};
+      root.appendChild(kvRow(
+        "Voice",
+        [
+          "STT " + (stt.engine || "?"),
+          stt.model ? "(" + stt.model + ")" : "",
+          "· TTS " + (tts.engine || "?"),
+          tts.voice ? "(" + tts.voice + ")" : "",
+          "· wake " + (wake.enabled ? (wake.model || "on") : "off"),
+        ].join(" ")
+      ));
+      root.appendChild(kvRow(
+        "Scheduler",
+        scheduler.enabled ? "enabled (manual ticks, no daemon)" : "disabled"
+      ));
+      root.appendChild(kvRow(
+        "Telegram",
+        (telegram.enabled ? "enabled" : "disabled") + " · " +
+          (telegram.allowed_chat_count || 0) + " allowlisted chat(s)"
+      ));
+      root.appendChild(kvRow(
+        "MCP",
+        (mcp.enabled ? "enabled" : "disabled") + " · " +
+          (mcp.allowed_tools || []).length + " allowed tool(s)"
+      ));
+    }
+
+    function renderSystem(data) {
+      const signature = JSON.stringify(data);
+      if (signature === systemSignature) return;
+      systemSignature = signature;
+      renderHardware(data);
+      renderProviders(data);
+      renderConfig(data);
+    }
+
+    async function loadSystem(force = false) {
+      try {
+        const data = await api("/api/system");
+        if (force) systemSignature = "";
+        renderSystem(data);
+      } catch (err) {
+        const root = $("hardware");
+        root.className = "empty";
+        root.textContent = err.message;
+      }
+    }
+
+    async function loadTools(force = false) {
+      try {
+        const data = await api("/api/tools");
+        if (force) toolsSignature = "";
+        renderTools(data);
+      } catch (err) {
+        const root = $("tools-list");
+        root.className = "empty";
+        root.textContent = err.message;
       }
     }
 
@@ -1389,6 +1880,25 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
     $("memory-search-form").addEventListener("submit", (event) => {
       event.preventDefault();
       loadMemories();
+    });
+
+    $("activity-refresh").addEventListener("click", () => {
+      loadActivity(true);
+      loadLogs(true);
+    });
+    $("activity-form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      loadActivity(true);
+    });
+    $("logs-form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      loadLogs(true);
+    });
+    $("system-refresh").addEventListener("click", () => {
+      loadSystem(true);
+      loadTools(true);
+      loadWorkspaces(true);
+      refresh();
     });
 
     $("memory-add-form").addEventListener("submit", async (event) => {
