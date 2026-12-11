@@ -1,12 +1,13 @@
 # Dashboard UI Plan & Progress
 
 > Working plan for the browser control plane (`greatsage serve`).
-> Branch: `main` · Phase 1 merged (PR #37) · Phase 2 in progress.
-> Last updated: 2026-12-10.
+> Branch: `main` · Phase 1 merged (PR #37) · Phase 2 merged (PR #40) ·
+> Phase 3 merged (PR #42) · Phase 4 in progress.
+> Last updated: 2026-12-11.
 
 Legend: `[x]` done · `[~]` in progress · `[ ]` not started · `[!]` needs a decision.
 
-## Phase 1 — Shell + Overview (current PR)
+## Phase 1 — Shell + Overview (merged)
 
 ### Foundation
 
@@ -53,7 +54,7 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` not started · `[!]` needs a de
 - [x] Run the full suite (`pytest -o addopts="" -q`).
 - [x] Run `ruff check greatsage tests`, `mypy greatsage`, `pip check`.
 - [x] Smoke-test the `greatsage serve` page and `/api/state` against a real runtime.
-- [ ] Visual browser check at 1280px and 375px widths.
+- [x] Visual browser check at 1280px and 375px widths.
 - [x] Update `docs/INTERFACES.md` section 13 and `README.md` if the surface changes.
 - [x] Commit, push, and open PR #37.
 - [x] Wait for green CI, merge, return to `main` (PR #37, 2026-12-10).
@@ -74,20 +75,35 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` not started · `[!]` needs a de
       bounded, metadata-only event feed (`run.timeline` in `/api/state`).
 - [x] Approval inbox grouped by run, with risk explanation and redacted previews.
 - [x] Run history filters/search; final answer for the current/last run.
-- [~] Provider/model shown for the current/last run; token usage is not
-      reported by the local provider yet, so nothing is fabricated.
-- [~] Incremental polling: identical snapshots skip rendering and timeline
+- [x] Provider/model shown for the current/last run.
+- [ ] Token/context usage display — the local provider does not report usage
+      yet, so nothing is fabricated.
+- [x] Incremental polling: identical snapshots skip rendering and timeline
       entries append by sequence; SSE is not needed for the 1-second poll.
 - [x] Cancel and re-run-prompt controls that preserve the existing gates;
       a denied action is never retried automatically.
 
 ## Phase 3 — Plans + Tasks + Workspace
 
-- [ ] Create-plan wizard (goal → preview → approve → run).
-- [ ] Workspace scan/browse and recent-workspace list.
-- [ ] Plan detail with step graph and verification evidence.
-- [ ] Task timeline with step results, retries, resume, and cancel.
+- [x] Create-plan wizard: goal → deterministic draft → review → approve → run
+      (`POST /api/plans`, plan form in the Plans view).
+- [x] Workspace scan/browse and recent-workspace list (System view;
+      `GET /api/workspaces`, `POST /api/workspaces/scan`).
+- [~] Plan detail shows steps, dependencies, risk, and redacted argument
+      previews; a graphical step-graph rendering is still a polish item.
+- [x] Task timeline merges plan steps with per-step results, durations,
+      errors, and artifacts; resume/cancel stay explicit human actions.
 - [ ] Filters, search, and pagination for plans/tasks.
+
+### Phase 3 verification
+
+- [x] Control-plane tests cover plan creation, workspace scan/list, and the
+      merged task timeline (`tests/unit/control/test_control_server.py`).
+- [x] Real-runtime smoke: scan → create draft → approve → run → timeline shows
+      2/2 completed steps.
+- [x] Full suite green (1,469 passed, 3 skipped); ruff, mypy, and pip check
+      clean.
+- [x] Visual QA at 1280px and 375px (no horizontal overflow).
 
 ## Phase 4 — Memory
 
@@ -99,6 +115,19 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` not started · `[!]` needs a de
       explicit confirmation.
 - [ ] Reindex action from the UI (CLI `memory reindex` exists).
 - [x] Privacy notice; no automatic conversation storage.
+
+### Phase 4 verification
+
+- [x] Control-plane tests cover metadata-only lists, explicit reveal, add,
+      update, and confirm-gated delete.
+- [x] Found and fixed a real FTS bug during the smoke: searching with a
+      `source` filter failed with `ambiguous column name: source` (filter
+      clauses now qualify `memories.*`; regression test added).
+- [x] Real-runtime smoke: add → search + source filter → reveal → update →
+      confirm delete → 404.
+- [x] Full suite green (1,473 passed, 3 skipped); ruff, mypy, and pip
+      check clean.
+- [x] Visual QA at 1280px and 375px.
 
 ## Phase 5 — Activity + System
 

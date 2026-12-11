@@ -27,6 +27,7 @@ from greatsage.control.views import (
     task_detail,
     task_report,
     task_summary,
+    workspace_summary,
 )
 from greatsage.events.models import (
     AGENT_CANCELLED,
@@ -49,6 +50,8 @@ from greatsage.exceptions import (
     PlanningValidationError,
     TaskUnavailableError,
     TaskValidationError,
+    WorkspaceUnavailableError,
+    WorkspaceValidationError,
 )
 from greatsage.interface.service import HudService
 from greatsage.memory.models import MemoryType
@@ -62,11 +65,14 @@ log = logging.getLogger("greatsage.control.state")
 _MAX_PROMPT = 8000
 _MAX_IDENTIFIER = 128
 _MAX_STEPS = 25
+_MAX_GOAL = 600
+_MAX_PATH = 1000
 _MAX_FINAL_TEXT = 20_000
 _MAX_ERROR_TEXT = 4_000
 _MAX_PLANS = 25
 _MAX_TASKS = 25
 _MAX_RUNS = 20
+_MAX_WORKSPACES = 25
 _MAX_MEMORIES = 50
 _MAX_MEMORY_CONTENT = 8000
 _UNSET = object()
@@ -618,7 +624,9 @@ class ControlState:
 
     def get_task(self, task_id: Any) -> dict[str, Any]:
         identifier = _identifier(task_id, "task_id")
-        return task_detail(self._get_task_dict(identifier))
+        task = self._get_task_dict(identifier)
+        plan = self._plan_for_task(task)
+        return task_detail(task, plan)
 
     def cancel_task(self, task_id: Any) -> dict[str, Any]:
         identifier = _identifier(task_id, "task_id")
@@ -629,6 +637,78 @@ class ControlState:
             raise ControlValidationError(str(exc)) from exc
         except TaskUnavailableError as exc:
             raise ControlUnavailableError(str(exc)) from exc
+
+    # --- workspace -----------------------------------------------------
+
+    def list_workspaces(self) -> list[dict[str, Any]]:
+        try:
+            items = self._runtime.workspace.list()
+        except WorkspaceUnavailableError as exc:
+            raise ControlUnavailableError(str(exc)) from exc
+        except Exception as exc:
+            raise ControlUnavailableError(f"workspace unavailable: {exc}") from exc
+        # A rescan stores a new row per run; keep only the newest entry per
+        # root so the browser list stays about workspaces, not scan history.
+        views: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for item in items[: _MAX_WORKSPACES * 4]:
+            if not isinstance(item, dict):
+                continue
+            view = workspace_summary(item)
+            key = view.get("root") or view["id"]
+            if key in seen:
+                continue
+            seen.add(key)
+            views.append(view)
+            if len(views) >= _MAX_WORKSPACES:
+                break
+        return views
+
+    def scan_workspace(self, root: Any) -> dict[str, Any]:
+        """Run one bounded scan for an explicit path (already-root-checked)."""
+        path = _text(root, "root", _MAX_PATH)
+        if not path:
+            raise ControlValidationError("root must not be empty")
+        try:
+            info = self._runtime.workspace.scan(path)
+        except WorkspaceValidationError as exc:
+            raise ControlValidationError(str(exc)) from exc
+        except WorkspaceUnavailableError as exc:
+            raise ControlUnavailableError(str(exc)) from exc
+        except Exception as exc:
+            raise ControlUnavailableError(f"workspace unavailable: {exc}") from exc
+        return workspace_summary(info)
+
+    # --- plan creation -------------------------------------------------
+
+    def create_plan(
+        self,
+        goal: Any,
+        *,
+        workspace_id: Any = None,
+        workspace_root: Any = None,
+    ) -> dict[str, Any]:
+        """Create a deterministic draft plan (no AI call, no execution)."""
+        cleaned_goal = _text(goal, "goal", _MAX_GOAL)
+        if not cleaned_goal:
+            raise ControlValidationError("goal must not be empty")
+        workspace: dict[str, Any] | None = None
+        if workspace_id is not None:
+            identifier = _identifier(workspace_id, "workspace_id")
+            workspace = self._get_workspace(identifier)
+        elif workspace_root is not None:
+            root = _text(workspace_root, "workspace_root", _MAX_PATH)
+            if root:
+                workspace = self._get_workspace_by_root(root)
+        try:
+            plan = self._runtime.planning.create_plan(cleaned_goal, workspace=workspace)
+        except PlanningValidationError as exc:
+            raise ControlValidationError(str(exc)) from exc
+        except PlanningUnavailableError as exc:
+            raise ControlUnavailableError(str(exc)) from exc
+        except Exception as exc:
+            raise ControlUnavailableError(f"planning unavailable: {exc}") from exc
+        return plan_detail(plan)
 
     # --- internals -----------------------------------------------------
 
@@ -755,6 +835,43 @@ class ControlState:
         if plan is None:
             raise ControlNotFoundError(f"plan not found: {plan_id}")
         return plan
+
+    def _plan_for_task(self, task: dict[str, Any]) -> dict[str, Any] | None:
+        """Best-effort plan lookup for the merged task timeline."""
+        plan_id = str(task.get("plan_id") or "")
+        if not plan_id:
+            return None
+        try:
+            plan = self._runtime.planning.get(plan_id)
+        except Exception:
+            return None
+        return plan if isinstance(plan, dict) else None
+
+    def _get_workspace(self, workspace_id: str) -> dict[str, Any]:
+        try:
+            info = self._runtime.workspace.info(workspace_id=workspace_id)
+        except WorkspaceUnavailableError as exc:
+            raise ControlUnavailableError(str(exc)) from exc
+        except Exception as exc:
+            raise ControlUnavailableError(f"workspace unavailable: {exc}") from exc
+        if not info:
+            raise ControlNotFoundError(f"workspace not found: {workspace_id}")
+        return info
+
+    def _get_workspace_by_root(self, root: str) -> dict[str, Any]:
+        try:
+            info = self._runtime.workspace.info(root=root)
+        except WorkspaceValidationError as exc:
+            raise ControlValidationError(str(exc)) from exc
+        except WorkspaceUnavailableError as exc:
+            raise ControlUnavailableError(str(exc)) from exc
+        except Exception as exc:
+            raise ControlUnavailableError(f"workspace unavailable: {exc}") from exc
+        if not info:
+            raise ControlValidationError(
+                f"workspace not scanned yet: {root}; scan it before creating a plan"
+            )
+        return info
 
     def _get_task_dict(self, task_id: str) -> dict[str, Any]:
         try:

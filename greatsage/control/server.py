@@ -141,7 +141,7 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             self._send_json(200, payload)
             return
-        if path in ("/api/plans", "/api/tasks", "/api/runs"):
+        if path in ("/api/plans", "/api/tasks", "/api/runs", "/api/workspaces"):
             if not self._authorized():
                 return
             self._handle_list(path)
@@ -192,6 +192,12 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/memories":
             self._handle_memory_add()
+            return
+        if path == "/api/plans":
+            self._handle_plan_create()
+            return
+        if path == "/api/workspaces/scan":
+            self._handle_workspace_scan()
             return
         if path in ("/api/agent/cancel", "/api/run/cancel"):
             self._state.cancel()
@@ -269,12 +275,40 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             if path == "/api/plans":
                 self._send_json(200, {"plans": self._state.list_plans()})
+            elif path == "/api/workspaces":
+                self._send_json(200, {"workspaces": self._state.list_workspaces()})
             elif path == "/api/runs":
                 self._send_json(200, {"runs": self._state.list_agent_runs()})
             else:
                 self._send_json(200, {"tasks": self._state.list_tasks()})
         except Exception as exc:
             self._send_state_error(exc)
+
+    def _handle_plan_create(self) -> None:
+        payload = self._read_json()
+        if payload is None:
+            return
+        try:
+            plan = self._state.create_plan(
+                payload.get("goal"),
+                workspace_id=payload.get("workspace_id"),
+                workspace_root=payload.get("workspace_root"),
+            )
+        except Exception as exc:
+            self._send_state_error(exc)
+            return
+        self._send_json(201, {"plan": plan})
+
+    def _handle_workspace_scan(self) -> None:
+        payload = self._read_json()
+        if payload is None:
+            return
+        try:
+            workspace = self._state.scan_workspace(payload.get("root"))
+        except Exception as exc:
+            self._send_state_error(exc)
+            return
+        self._send_json(200, {"workspace": workspace})
 
     def _handle_run_detail(self, task_id: str) -> None:
         try:

@@ -794,12 +794,21 @@ greatsage serve stop [--config PATH]
 - `GET /api/plans` / `GET /api/plans/<plan_id>` — read-only plan summaries and
   detail (status, linked `task_id`, steps, tool ids, risk estimates,
   redacted/bounded argument previews).
+- `POST /api/plans` — body `{goal, workspace_id? | workspace_root?}`; creates a
+  deterministic DRAFT plan for a previously scanned workspace. It plans only:
+  no AI call, no tool execution, no approval authority.
+- `GET /api/workspaces` — bounded summaries of stored workspace scans.
+- `POST /api/workspaces/scan` — body `{root}`; runs one bounded scan through
+  `WorkspaceService.scan`, which applies the same allowed-root path checks as
+  the CLI. Returns the bounded summary.
 - `POST /api/plans/<plan_id>/approve` — body `{"approved": true}`; runs the
   existing planning verification/human gate (DRAFT → READY).
 - `POST /api/plans/<plan_id>/run` — body `{"approved": true}`; only READY
   plans, starts `TaskService.run(plan_id, approved=True)`, returns `202`.
 - `GET /api/tasks` / `GET /api/tasks/<task_id>` — read-only task history/detail;
-  step output is omitted, and errors are redacted/bounded.
+  step output is omitted, errors are redacted/bounded, and task detail carries
+  a merged `timeline` of plan steps plus per-step status/duration/error
+  (metadata only, never raw output).
 - `GET /api/memories` — metadata-only memory list/search (`query`, `type`,
   `source`, `provenance`, `min_confidence`, `semantic`, `limit`, `offset`).
   Content is never included in list responses.

@@ -336,9 +336,11 @@ STYLES = r"""    :root {
       gap: 10px;
       margin: 8px 0;
       align-items: center;
+      flex-wrap: wrap;
     }
-    .filters input { flex: 1 1 auto; }
+    .filters input { flex: 1 1 120px; min-width: 0; }
     .filters select { flex: 0 0 auto; width: auto; }
+    .item-head strong { min-width: 0; overflow-wrap: anywhere; }
     .inline-check {
       display: flex;
       align-items: center;

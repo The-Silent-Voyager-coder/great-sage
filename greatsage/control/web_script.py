@@ -17,6 +17,8 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
     let runStateFilter = "";
     let timelineTaskId = null;
     let timelineSeq = 0;
+    let workspaces = [];
+    let workspacesSignature = "";
 
     function showError(message) {
       const node = $("run-error");
@@ -212,7 +214,7 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
       ));
       setNote(
         "memory-note",
-        "Content is not shown here. Use the CLI to inspect selected memories."
+        "Content is never shown in lists; select a memory to reveal it explicitly."
       );
     }
 
@@ -433,9 +435,13 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
         try { history.replaceState(null, "", "#" + view); } catch (_) {}
       }
       if (view === "agent" && openRunId) showRun(openRunId);
-      if (view === "plans" && openPlanId) showPlan(openPlanId);
+      if (view === "plans") {
+        loadWorkspaces();
+        if (openPlanId) showPlan(openPlanId);
+      }
       if (view === "tasks" && openTaskId) showTask(openTaskId);
       if (view === "memory") loadMemories();
+      if (view === "system") loadWorkspaces();
     }
 
     function storedTheme() {
@@ -642,6 +648,81 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
       root.appendChild(
         text("div", "Prompts and model output are not stored in run history.", "muted")
       );
+    }
+
+    function renderWorkspaces(items) {
+      const root = $("workspaces");
+      if (!root) return;
+      root.replaceChildren();
+      if (!items || items.length === 0) {
+        root.className = "empty";
+        root.textContent = "No workspaces scanned. Scan a root above.";
+        return;
+      }
+      root.className = "";
+      for (const item of items) {
+        const card = text("div", null, "item");
+        const head = text("div", null, "item-head");
+        head.appendChild(text("strong", item.name || item.root || item.id));
+        head.appendChild(text("span", item.project_type || "unknown", "badge"));
+        card.appendChild(head);
+        card.appendChild(text("div", item.root || "-", "muted mono"));
+        card.appendChild(
+          text(
+            "div",
+            (item.total_files || 0) + " files \u00b7 " +
+              (item.total_dirs || 0) + " dirs \u00b7 " +
+              (item.entry_points || 0) + " entry points",
+            "muted"
+          )
+        );
+        card.addEventListener("click", () => useWorkspace(item));
+        root.appendChild(card);
+      }
+    }
+
+    function renderWorkspaceOptions(items) {
+      const select = $("plan-workspace");
+      if (!select) return;
+      const selected = select.value;
+      select.replaceChildren();
+      select.appendChild(text("option", "No workspace", ""));
+      select.lastChild.value = "";
+      for (const item of items || []) {
+        const option = text("option", item.name || item.root || item.id, "");
+        option.value = item.id;
+        select.appendChild(option);
+      }
+      if (selected && Array.from(select.options).some((o) => o.value === selected)) {
+        select.value = selected;
+      }
+    }
+
+    function useWorkspace(item) {
+      renderWorkspaceOptions(workspaces);
+      const select = $("plan-workspace");
+      if (select) select.value = item.id;
+      showView("plans");
+      $("plan-goal").focus();
+    }
+
+    async function loadWorkspaces(force = false) {
+      try {
+        const data = await api("/api/workspaces");
+        const items = data.workspaces || [];
+        const signature = JSON.stringify(items);
+        if (!force && signature === workspacesSignature) return;
+        workspacesSignature = signature;
+        workspaces = items;
+        renderWorkspaces(items);
+        renderWorkspaceOptions(items);
+      } catch (err) {
+        const root = $("workspaces");
+        if (root) {
+          root.className = "empty";
+          root.textContent = err.message;
+        }
+      }
     }
 
     function renderPlans(items, health) {
@@ -854,7 +935,43 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
         )
       );
       if (task.error) root.appendChild(text("div", task.error, "error"));
-      for (const result of task.step_results || []) {
+      const timeline = task.timeline || [];
+      if (timeline.length) {
+        root.appendChild(text("div", "Step timeline", "group-head"));
+        const list = text("div", null, "timeline");
+        for (const step of timeline) {
+          const card = text("div", null, "step " + badgeClass(step.status));
+          const head = text("div", null, "item-head");
+          head.appendChild(
+            text(
+              "span",
+              "#" + step.sequence + " " + (step.tool_id || "-")
+            )
+          );
+          head.appendChild(
+            text("span", step.status || "-", "badge " + badgeClass(step.status))
+          );
+          card.appendChild(head);
+          if (step.description) {
+            card.appendChild(text("div", step.description, "meta"));
+          }
+          const meta = [];
+          if (step.risk_estimate) meta.push("risk " + step.risk_estimate);
+          if (step.duration_ms !== null && step.duration_ms !== undefined) {
+            meta.push(Math.round(step.duration_ms) + " ms");
+          }
+          if (meta.length) card.appendChild(text("div", meta.join(" | "), "meta"));
+          if (step.error) card.appendChild(text("div", step.error, "error"));
+          if (step.artifacts && step.artifacts.length) {
+            card.appendChild(
+              text("div", "artifacts: " + step.artifacts.join(", "), "meta")
+            );
+          }
+          list.appendChild(card);
+        }
+        root.appendChild(list);
+      }
+      for (const result of (timeline.length ? [] : task.step_results || [])) {
         const card = text("div", null, "step " + (result.success ? "ok" : "bad"));
         card.appendChild(
           text(
@@ -1135,6 +1252,68 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
         refreshing = false;
       }
     }
+
+    $("plan-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const goal = $("plan-goal").value.trim();
+      const note = $("plan-create-note");
+      if (!goal) {
+        if (note) note.textContent = "Goal must not be empty.";
+        return;
+      }
+      const payload = {goal};
+      const workspaceId = $("plan-workspace").value;
+      if (workspaceId) payload.workspace_id = workspaceId;
+      $("plan-create").disabled = true;
+      if (note) note.textContent = "Creating draft plan...";
+      try {
+        const data = await api("/api/plans", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+        const plan = data.plan || {};
+        $("plan-goal").value = "";
+        if (note) note.textContent = "Draft plan created. Review and approve it.";
+        openPlanId = plan.id || null;
+        await refresh();
+        if (openPlanId) showPlan(openPlanId);
+      } catch (err) {
+        if (note) note.textContent = err.message;
+        showError(err.message);
+      } finally {
+        $("plan-create").disabled = false;
+      }
+    });
+
+    $("workspace-scan-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const root = $("workspace-root").value.trim();
+      const note = $("workspace-note");
+      if (!root) {
+        if (note) note.textContent = "Root must not be empty.";
+        return;
+      }
+      $("workspace-scan").disabled = true;
+      if (note) note.textContent = "Scanning...";
+      try {
+        const data = await api("/api/workspaces/scan", {
+          method: "POST",
+          body: JSON.stringify({root}),
+        });
+        const workspace = data.workspace || {};
+        if (note) {
+          note.textContent = "Scanned " + (workspace.name || workspace.root || "workspace") + ".";
+        }
+        $("workspace-root").value = "";
+        await loadWorkspaces(true);
+        await refresh();
+      } catch (err) {
+        if (note) note.textContent = err.message;
+        showError(err.message);
+      } finally {
+        $("workspace-scan").disabled = false;
+      }
+    });
 
     $("run-form").addEventListener("submit", async (event) => {
       event.preventDefault();
