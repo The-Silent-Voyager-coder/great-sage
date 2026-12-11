@@ -244,11 +244,72 @@ __GREATSAGE_STYLES__
           <p id="memory-note" class="muted"></p>
         </section>
         <section class="panel">
-          <h2>Managing memories</h2>
+          <h2>Find memories</h2>
+          <form id="memory-search-form">
+            <div class="filters">
+              <input id="memory-query" type="search" placeholder="Search memories (optional)">
+              <select id="memory-type">
+                <option value="">All types</option>
+                <option value="working">working</option>
+                <option value="long_term">long_term</option>
+                <option value="episodic">episodic</option>
+                <option value="semantic">semantic</option>
+              </select>
+              <button type="submit">Search</button>
+            </div>
+            <label class="inline-check">
+              <input id="memory-semantic" type="checkbox">
+              Semantic search (requires local embeddings)
+            </label>
+          </form>
+          <div id="memory-list" class="empty">No memories.</div>
+          <div id="memory-detail"></div>
+        </section>
+        <section class="panel">
+          <h2>Add a memory</h2>
+          <form id="memory-add-form">
+            <label for="memory-new-content">Content</label>
+            <textarea id="memory-new-content" required
+                      placeholder="A fact or preference worth keeping..."></textarea>
+            <div class="row">
+              <div>
+                <label for="memory-new-type">Type</label>
+                <select id="memory-new-type">
+                  <option value="long_term">long_term</option>
+                  <option value="working">working</option>
+                  <option value="episodic">episodic</option>
+                  <option value="semantic">semantic</option>
+                </select>
+              </div>
+              <div>
+                <label for="memory-new-source">Source</label>
+                <input id="memory-new-source" type="text" value="dashboard">
+              </div>
+              <div>
+                <label for="memory-new-provenance">Provenance</label>
+                <input id="memory-new-provenance" type="text" value="user_explicit">
+              </div>
+            </div>
+            <div class="row">
+              <div>
+                <label for="memory-new-confidence">Confidence</label>
+                <input id="memory-new-confidence" type="number"
+                       min="0" max="1" step="0.05" value="0.8">
+              </div>
+              <div>
+                <label for="memory-new-expires">Expires (optional ISO-8601)</label>
+                <input id="memory-new-expires" type="text"
+                       placeholder="2027-01-01T00:00:00+00:00">
+              </div>
+            </div>
+            <div class="actions">
+              <button id="memory-add" type="submit" class="primary">Save memory</button>
+              <span id="memory-add-note" class="muted"></span>
+            </div>
+          </form>
           <p class="muted">
-            Browsing, adding, editing, and deleting memories arrive in the next
-            UI phase. For now, use <span class="mono">greatsage memory search</span>
-            and <span class="mono">greatsage memory get</span> from the CLI.
+            Saves are always deliberate. Content stays hidden in lists and is
+            shown only when you choose to reveal it.
           </p>
         </section>
       </section>

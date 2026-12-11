@@ -212,6 +212,23 @@ def test_search_matches_source(repo: SqliteMemoryRepository) -> None:
     assert len(repo.search("archive-42", MemoryFilter())) == 1
 
 
+def test_search_with_source_filter_is_unambiguous(
+    repo: SqliteMemoryRepository,
+) -> None:
+    repo.create(_memory(content="alpha bravo", source="docs"))
+    repo.create(_memory(content="alpha bravo", source="notes"))
+    hits = repo.search("alpha", MemoryFilter(source="docs"))
+    assert len(hits) == 1
+    assert hits[0].source == "docs"
+    hits = repo.search(
+        "alpha",
+        MemoryFilter(
+            source="docs", provenance=Provenance.USER_EXPLICIT.value
+        ),
+    )
+    assert len(hits) == 1
+
+
 def test_search_excludes_deleted(repo: SqliteMemoryRepository) -> None:
     memory = _memory(content="vanishing text")
     repo.create(memory)

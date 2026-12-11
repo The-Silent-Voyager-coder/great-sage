@@ -339,6 +339,15 @@ STYLES = r"""    :root {
     }
     .filters input { flex: 1 1 auto; }
     .filters select { flex: 0 0 auto; width: auto; }
+    .inline-check {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 8px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .inline-check input { width: auto; }
     .timeline {
       max-height: 340px;
       overflow: auto;

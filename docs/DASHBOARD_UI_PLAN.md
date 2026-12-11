@@ -93,10 +93,12 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` not started · `[!]` needs a de
 
 - [x] Deliberate `memory add` CLI path — PR #39 merged (`--text`, type/source/
       provenance/confidence/session/expiry, hidden content by default).
-- [ ] Browse/search/filter memories.
-- [ ] Edit, delete, and reveal content with explicit confirmation.
-- [ ] Semantic-search toggle and reindex action.
-- [ ] Privacy notice; no automatic conversation storage.
+- [x] Browse/search/filter memories (metadata-only list; type filter; literal
+      search; semantic toggle when local embeddings are configured).
+- [x] Reveal content only on an explicit action; edit content; delete with an
+      explicit confirmation.
+- [ ] Reindex action from the UI (CLI `memory reindex` exists).
+- [x] Privacy notice; no automatic conversation storage.
 
 ## Phase 5 — Activity + System
 
