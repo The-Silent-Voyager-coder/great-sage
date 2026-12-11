@@ -218,10 +218,11 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` not started · `[!]` needs a de
 
 ## Separate workstreams (not in Phase 1)
 
-- [ ] Memory write path (CLI + API + UI) — see Phase 4.
+- [x] Memory write path (CLI + API + UI) — PRs #39 and #43.
 - [ ] Delegation start command and UI — see Phase 6.
 - [ ] Background scheduler/Telegram execution (no daemon today).
-- [ ] Durable event/activity store (only logs + audit today).
+- [x] Durable event/activity store — the append-only audit log already
+      receives every bus event; the Activity view reads it (PR #44).
 - [ ] Backup/archive service (Google Drive policy is docs-only today).
 - [ ] Session persistence and resume (chat history is RAM-only today).
 - [ ] Structured output implementation and token/context budgets.
