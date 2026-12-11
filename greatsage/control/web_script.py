@@ -114,6 +114,25 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
       setNote("ov-health-note", components.length
         ? components.length + " component" + (components.length === 1 ? "" : "s") + " reporting"
         : (status.health_error || "No component health available."));
+      setText("hero-health", overall);
+      setText("hero-components", components.length
+        ? components.length + " reporting"
+        : "—");
+      const hour = new Date().getHours();
+      const greeting = hour < 12
+        ? "Good morning,"
+        : hour < 18
+          ? "Good afternoon,"
+          : "Good evening,";
+      setText("greeting", greeting);
+      setText("astro-health", overall);
+      const astrolabe = $("astrolabe");
+      if (astrolabe) astrolabe.className = "astrolabe " + badgeClass(overall);
+      setNote("hero-summary", overall === "HEALTHY"
+        ? "All systems are calm. The Sage is listening."
+        : overall === "DEGRADED"
+          ? "One instrument needs attention. The Sage is watching."
+          : "An instrument is out of alignment. The Sage is waiting.");
 
       const run = state.run || {};
       const current = (state.agent && state.agent.current) || {};
@@ -188,6 +207,14 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
       const tasks = state.tasks || [];
       setText("ov-tasks", tasks.length);
       setNote("ov-tasks-note", tasks.length ? (tasks[0].goal || tasks[0].id) : "No tasks yet.");
+
+      setText("hero-last", run.active
+        ? (run.kind === "task" ? "Task running" : "Agent running")
+        : run.result
+          ? "Last run: " + (run.result.state || "unknown")
+          : run.error
+            ? "Failed"
+            : "Idle");
     }
 
     function renderMemoryView(state) {

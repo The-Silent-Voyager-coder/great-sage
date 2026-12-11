@@ -40,6 +40,24 @@ def test_dashboard_has_navigation_shell_and_overview() -> None:
     assert "showView(location.hash" in INDEX_HTML
 
 
+def test_dashboard_observatory_overview_shell() -> None:
+    assert 'class="hero"' in INDEX_HTML
+    for target in ("hero-summary", "hero-last", "hero-health", "hero-components"):
+        assert f'id="{target}"' in INDEX_HTML
+    assert 'id="greeting"' in INDEX_HTML
+    assert "hour < 12" in INDEX_HTML
+    assert 'id="astrolabe"' in INDEX_HTML
+    assert 'role="img"' in INDEX_HTML
+    assert 'aria-label="Great Sage subsystem constellation"' in INDEX_HTML
+    assert 'class="sidebar-quote"' in INDEX_HTML
+    assert "The Sage does not hurry, yet everything is accomplished." in INDEX_HTML
+    assert 'setText("hero-last"' in INDEX_HTML
+    assert 'setText("astro-health"' in INDEX_HTML
+    assert '"astrolabe " + badgeClass(overall)' in INDEX_HTML
+    assert "--display:" in INDEX_HTML
+    assert "--gold:" in INDEX_HTML
+
+
 def test_dashboard_agent_view_has_timeline_and_run_filters() -> None:
     for target in ("timeline", "run-search", "run-state-filter", "runs-note", "retry"):
         assert f'id="{target}"' in INDEX_HTML

@@ -55,6 +55,10 @@ __GREATSAGE_STYLES__
         <button class="nav-item" type="button" data-view="memory">Memory</button>
         <button class="nav-item" type="button" data-view="system">System</button>
       </nav>
+      <div class="sidebar-quote" aria-hidden="true">
+        <span>&ldquo;</span>
+        <p>The Sage does not hurry, yet everything is accomplished.</p>
+      </div>
       <div class="sidebar-note">
         <div class="sub">Loopback only</div>
         <div class="sub">Token-gated · audited</div>
@@ -63,16 +67,64 @@ __GREATSAGE_STYLES__
 
     <main id="main" class="content">
       <section id="view-overview" class="view active" data-view="overview">
-        <div class="view-head">
-          <div>
-            <h2>Overview</h2>
-            <p class="muted">Health, current work, and what needs your decision.</p>
+        <section class="hero">
+          <div class="hero-copy">
+            <div class="eyebrow">THE SAGE'S OBSERVATORY · OVERVIEW</div>
+            <h2><span id="greeting">Good evening,</span> <em>Master.</em></h2>
+            <p id="hero-summary">All systems are calm. The Sage is listening.</p>
+            <div class="hero-rule"></div>
+            <div class="hero-meta">
+              <span>LAST ACTION <b id="hero-last">—</b></span>
+              <span>OVERALL <b id="hero-health">—</b></span>
+              <span>COMPONENTS <b id="hero-components">—</b></span>
+            </div>
+            <div class="actions">
+              <button id="quick-run" class="primary" type="button">New agent run</button>
+              <button id="quick-approvals" type="button">Review approvals</button>
+            </div>
           </div>
-          <div class="actions">
-            <button id="quick-run" class="primary" type="button">New agent run</button>
-            <button id="quick-approvals" type="button">Review approvals</button>
+          <div class="astrolabe" id="astrolabe" role="img"
+               aria-label="Great Sage subsystem constellation">
+            <svg viewBox="0 0 340 340" aria-hidden="true">
+              <g class="astro-orbit">
+                <circle class="astro-outer" cx="170" cy="170" r="154"/>
+                <circle class="astro-ticks" cx="170" cy="170" r="145"/>
+                <circle class="astro-dash" cx="170" cy="170" r="132"/>
+                <g class="astro-cross" stroke="currentColor" stroke-width="1">
+                  <path d="M170 16v8M170 316v8M16 170h8M316 170h8"/>
+                  <path d="M61 61l6 6M279 279l6 6M279 61l-6 6M61 279l6-6"/>
+                </g>
+              </g>
+              <circle class="astro-mid" cx="170" cy="170" r="112"/>
+              <circle class="astro-arc" cx="170" cy="170" r="112" transform="rotate(-90 170 170)"/>
+              <g class="astro-line">
+                <path d="M170 58 233 112 233 228 170 282 107 228 107 112Z"/>
+                <path d="M170 58v224M107 112l126 116M233 112 107 228"/>
+              </g>
+              <g class="astro-nodes">
+                <circle cx="170" cy="58" r="3.5"/>
+                <circle cx="233" cy="112" r="3.5"/>
+                <circle cx="233" cy="228" r="3.5"/>
+                <circle cx="170" cy="282" r="3.5"/>
+                <circle cx="107" cy="228" r="3.5"/>
+                <circle cx="107" cy="112" r="3.5"/>
+              </g>
+              <circle class="astro-core" cx="170" cy="170" r="48"/>
+              <path class="astro-eye" d="M170 126c6.6 3.9 10.9 7.3 10.9 10
+                s-4.3 6.1-10.9 10c-6.6-3.9-10.9-6.1-10.9-10s4.3-6.1 10.9-10Z"/>
+              <circle cx="170" cy="136" r="2" fill="currentColor"/>
+            </svg>
+            <div class="astro-center">
+              <strong id="astro-health">—</strong><span>SYSTEMS</span><i></i>
+            </div>
+            <span class="astro-label l-core"><b>CORE</b></span>
+            <span class="astro-label l-mind"><b>MIND</b></span>
+            <span class="astro-label l-memory"><b>MEMORY</b></span>
+            <span class="astro-label l-tools"><b>TOOLS</b></span>
+            <span class="astro-label l-agent"><b>AGENT</b></span>
+            <span class="astro-label l-control"><b>CONTROL</b></span>
           </div>
-        </div>
+        </section>
         <div class="overview-grid">
           <article class="card stat">
             <div class="stat-label">Overall health</div>
