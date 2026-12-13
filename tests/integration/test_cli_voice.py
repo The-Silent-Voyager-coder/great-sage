@@ -179,6 +179,51 @@ def test_voice_speak_writes_wav(tmp_path: Path, capsys: pytest.CaptureFixture[st
     assert target.read_bytes()[0:4] == b"RIFF"
 
 
+def test_voice_shortcut_install_and_remove(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(tmp_path)
+    desktop = tmp_path / "Desktop"
+    desktop.mkdir()
+
+    code = main(
+        [
+            "voice",
+            "shortcut",
+            "--desktop",
+            str(desktop),
+            "--config",
+            str(config),
+            "--json",
+        ]
+    )
+    assert code == EXIT_OK
+    data = json.loads(capsys.readouterr().out)
+    target = Path(data["path"])
+    assert data["installed"] is True
+    assert target.is_file()
+    script = target.read_text(encoding="utf-8")
+    assert "chat --always-on" in script
+    assert str(config) in script
+
+    code = main(
+        [
+            "voice",
+            "shortcut",
+            "--desktop",
+            str(desktop),
+            "--config",
+            str(config),
+            "--remove",
+            "--json",
+        ]
+    )
+    assert code == EXIT_OK
+    removed = json.loads(capsys.readouterr().out)
+    assert removed["removed"] is True
+    assert not target.exists()
+
+
 def test_voice_requires_subcommand(tmp_path: Path) -> None:
     config = write_config(tmp_path)
     with pytest.raises(SystemExit):

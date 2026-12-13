@@ -11,6 +11,7 @@ from greatsage.chat import (
     EXIT_COMMANDS,
     MAX_HISTORY_TURNS,
     SAMPLE_RATE,
+    SPOKEN_STYLE_PROMPT,
     SYSTEM_PROMPT,
     ChatSession,
     _resample_mono,
@@ -18,8 +19,13 @@ from greatsage.chat import (
 )
 from greatsage.chat_history import ChatHistoryStore
 from greatsage.configuration.loader import load_config
-from greatsage.exceptions import ChatHistoryError
-from greatsage.intelligence.models import AIResponse, FinishReason, Message
+from greatsage.exceptions import ChatHistoryError, ProviderCapabilityError
+from greatsage.intelligence.models import (
+    AIResponse,
+    FinishReason,
+    Message,
+    StreamChunk,
+)
 from greatsage.intelligence.service import IntelligenceService
 
 
@@ -111,6 +117,15 @@ class TestChatSessionInit:
         cfg = load_config(write_config(tmp_path)).config
         session = ChatSession(cfg, make_mock_intelligence(), text_mode=True)
         assert session._session_id.startswith("chat_")
+
+    def test_barge_in_is_opt_in(self, tmp_path: Path) -> None:
+        cfg = load_config(write_config(tmp_path)).config
+        quiet = ChatSession(cfg, make_mock_intelligence(), text_mode=True)
+        headphones = ChatSession(
+            cfg, make_mock_intelligence(), text_mode=True, barge_in=True
+        )
+        assert quiet._barge_in is False
+        assert headphones._barge_in is True
 
     def test_history_starts_with_system_prompt(self, tmp_path: Path) -> None:
         cfg = load_config(write_config(tmp_path)).config
@@ -351,6 +366,92 @@ class TestGenerate:
         assert request.tools is None
         assert request.metadata["source"] == "chat"
 
+    def test_spoken_generation_requests_plain_prose(self, tmp_path: Path) -> None:
+        cfg = load_config(write_config(tmp_path)).config
+        intel = make_mock_intelligence("plain reply")
+        session = ChatSession(
+            cfg, intel, voice=make_mock_voice(), always_on=True
+        )
+
+        assert session._generate("hello", spoken=True) == "plain reply"
+        request = intel.generate.call_args.args[0]
+        assert request.system_prompt == SPOKEN_STYLE_PROMPT
+        assert request.tools is None
+
+    def test_text_generation_has_no_spoken_style(self, tmp_path: Path) -> None:
+        cfg = load_config(write_config(tmp_path)).config
+        intel = make_mock_intelligence("plain reply")
+        session = ChatSession(cfg, intel, text_mode=True)
+
+        session._generate("hello")
+        assert intel.generate.call_args.args[0].system_prompt is None
+
+
+class TestStreamingReply:
+    def test_speaks_sentences_while_streaming(self, tmp_path: Path) -> None:
+        cfg = load_config(write_config(tmp_path)).config
+        intel = make_mock_intelligence()
+        intel.stream.side_effect = lambda request: _stream_of(
+            [
+                StreamChunk.text_delta("Hello there."),
+                StreamChunk.text_delta(" How are you?"),
+                StreamChunk.completion(FinishReason.STOP),
+            ]
+        )
+        session = ChatSession(cfg, intel, voice=make_mock_voice(), always_on=True)
+        spoken: list[str] = []
+
+        reply = session._stream_reply(
+            "hi", lambda text: spoken.append(text) or True
+        )
+
+        assert reply == "Hello there. How are you?"
+        assert spoken == ["Hello there.", "How are you?"]
+        assert session._history[-1] == Message.assistant(reply)
+
+    def test_falls_back_when_provider_cannot_stream(self, tmp_path: Path) -> None:
+        cfg = load_config(write_config(tmp_path)).config
+        intel = make_mock_intelligence("Fallback answer.")
+        intel.stream.side_effect = ProviderCapabilityError("no streaming")
+        session = ChatSession(cfg, intel, voice=make_mock_voice(), always_on=True)
+        spoken: list[str] = []
+
+        reply = session._stream_reply(
+            "hi", lambda text: spoken.append(text) or True
+        )
+
+        assert reply == "Fallback answer."
+        assert spoken == ["Fallback answer."]
+        assert session._history[-1] == Message.assistant("Fallback answer.")
+
+    def test_barge_in_stops_remaining_sentences(self, tmp_path: Path) -> None:
+        cfg = load_config(write_config(tmp_path)).config
+        intel = make_mock_intelligence()
+        intel.stream.side_effect = lambda request: _stream_of(
+            [
+                StreamChunk.text_delta("First sentence."),
+                StreamChunk.text_delta(" Second sentence."),
+                StreamChunk.completion(FinishReason.STOP),
+            ]
+        )
+        session = ChatSession(cfg, intel, voice=make_mock_voice(), always_on=True)
+        spoken: list[str] = []
+
+        reply = session._stream_reply(
+            "hi", lambda text: spoken.append(text) and False
+        )
+
+        assert reply == "First sentence. Second sentence."
+        assert spoken == ["First sentence."]
+
+
+def _stream_of(chunks: list[StreamChunk]):
+    async def gen():
+        for chunk in chunks:
+            yield chunk
+
+    return gen()
+
 
 class TestProcessInput:
     def test_process_input_returns_false_on_exit(self, tmp_path: Path) -> None:
@@ -359,6 +460,27 @@ class TestProcessInput:
 
         result = session._process_input("goodbye")
         assert result is False
+
+    @pytest.mark.parametrize(
+        "text", ["Goodbye.", "STOP!", "  quit.  ", "Shut down!", "bye!"]
+    )
+    def test_punctuated_exit_commands_end_chat(
+        self, tmp_path: Path, text: str
+    ) -> None:
+        cfg = load_config(write_config(tmp_path)).config
+        intel = make_mock_intelligence()
+        session = ChatSession(cfg, intel, text_mode=True)
+
+        assert session._process_input(text) is False
+        intel.generate.assert_not_called()
+
+    def test_exit_word_inside_a_sentence_is_a_prompt(self, tmp_path: Path) -> None:
+        cfg = load_config(write_config(tmp_path)).config
+        intel = make_mock_intelligence("ok")
+        session = ChatSession(cfg, intel, text_mode=True)
+
+        assert session._process_input("Stop the music.") is True
+        intel.generate.assert_called_once()
 
     def test_process_input_returns_true_on_normal(self, tmp_path: Path) -> None:
         cfg = load_config(write_config(tmp_path)).config

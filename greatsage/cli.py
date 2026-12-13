@@ -54,10 +54,13 @@ Commands:
     greatsage voice listen (--text TEXT | --audio-path PATH) [--session-id ID]
             transcribe one bounded turn
     greatsage voice speak --text TEXT [--out PATH] [--session-id ID]
-            synthesize one bounded utterance (mock TTS, WAV)
-    greatsage chat [--config PATH] [--text] [--always-on] [--resume [ID]]   conversation loop
+            synthesize one bounded utterance (local TTS, WAV)
+    greatsage voice shortcut [--name NAME] [--remove] [--config PATH]
+            install/remove a Desktop launcher for hands-free voice
+    greatsage chat [--config PATH] [--text] [--always-on] [--barge-in]
+            [--resume [ID]]   conversation loop
             (voice: mic -> transcribe -> generate -> speak -> repeat)
-            (always-on: wake-word gated loop with barge-in)
+            (always-on: wake-word gated loop; --barge-in needs headphones)
             (text: type -> generate -> print -> repeat)
             (transcripts persist locally; --history/--show/--forget/
              --clear-history manage them, --no-history keeps a run RAM-only)
@@ -284,7 +287,12 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     chat_parser.add_argument(
         "--always-on", action="store_true",
-        help="wake-gated always-on voice loop with barge-in (say the wake word)",
+        help="wake-gated always-on voice loop (say the wake word)",
+    )
+    chat_parser.add_argument(
+        "--barge-in", action="store_true",
+        help="stop a reply when you talk over it (headphones; off by default "
+        "because speakers feed the voice back into the mic)",
     )
     chat_parser.add_argument(
         "--resume", nargs="?", const="latest", default=None, metavar="SESSION_ID",
@@ -813,6 +821,15 @@ def _build_parser() -> argparse.ArgumentParser:
     voice_speak.add_argument("--text", required=True, help="text to synthesize (bounded)")  # noqa: E501
     voice_speak.add_argument("--out", metavar="PATH", default=None, help="extra .wav copy (must be inside allowed roots)")  # noqa: E501
     voice_speak.add_argument("--session-id", default=None, help="session turn-budget context")  # noqa: E501
+
+    voice_shortcut = voice_sub.add_parser(
+        "shortcut", help="install/remove a Desktop launcher for hands-free voice"
+    )
+    voice_shortcut.add_argument("--config", metavar="PATH", default=None, help="configuration file to use")  # noqa: E501
+    voice_shortcut.add_argument("--json", action="store_true", help="machine-readable output")  # noqa: E501
+    voice_shortcut.add_argument("--name", default="Great Sage Voice", help="shortcut name (default: Great Sage Voice)")  # noqa: E501
+    voice_shortcut.add_argument("--remove", action="store_true", help="remove the shortcut instead of installing it")  # noqa: E501
+    voice_shortcut.add_argument("--desktop", metavar="PATH", default=None, help="override the Desktop directory (testing/portable use)")  # noqa: E501
 
     return parser
 
@@ -3136,6 +3153,45 @@ def _cmd_voice_warmup(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_voice_shortcut(args: argparse.Namespace) -> int:
+    try:
+        loaded = load_config(args.config)
+    except ConfigurationError as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_INVALID
+    from greatsage.voice.launcher import (
+        install_desktop_shortcut,
+        remove_desktop_shortcut,
+    )
+
+    try:
+        if args.remove:
+            data = remove_desktop_shortcut(
+                name=args.name, desktop_dir=args.desktop
+            )
+        else:
+            data = install_desktop_shortcut(
+                config_path=loaded.config_path,
+                name=args.name,
+                desktop_dir=args.desktop,
+            )
+    except VoiceValidationError as exc:
+        print(f"greatsage voice shortcut: {exc}", file=sys.stderr)
+        return EXIT_INVALID
+    if args.json:
+        print(json.dumps(data, indent=2))
+    elif args.remove:
+        if data["removed"]:
+            print(f"Removed {data['path']}")
+        else:
+            print(f"No shortcut at {data['path']}")
+    else:
+        print("Great Sage Voice shortcut installed")
+        print(f"  path   {data['path']}")
+        print("  double-click it, then say 'Great Sage' or 'Great Sage, <question>'")
+    return EXIT_OK
+
+
 def _cmd_voice_listen(args: argparse.Namespace) -> int:
     if (args.text is None) == (args.audio_path is None):
         print(
@@ -3600,6 +3656,7 @@ def _cmd_chat(args: argparse.Namespace) -> int:
                 runtime.config, runtime.intelligence, voice=voice, text_mode=text_mode,
                 device=device, provider=provider,
                 always_on=bool(getattr(args, "always_on", False)),
+                barge_in=bool(getattr(args, "barge_in", False)),
                 history_store=history_store, resume_id=resume_id,
             )
         except ChatHistoryError as exc:
@@ -3800,7 +3857,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_voice_listen(args)
         if args.voice_command == "speak":
             return _cmd_voice_speak(args)
-        parser.error("voice requires a subcommand: health, warmup, listen, speak")
+        if args.voice_command == "shortcut":
+            return _cmd_voice_shortcut(args)
+        parser.error(
+            "voice requires a subcommand: health, warmup, listen, speak, shortcut"
+        )
 
     parser.print_help()
     return EXIT_OK

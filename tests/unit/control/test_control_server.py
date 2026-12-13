@@ -897,6 +897,10 @@ def test_control_page_and_token_gate(control_server: Any) -> None:
         server, "GET", "/", token=None, host="attacker.example"
     )
     assert status == 403
+    # A non-ASCII header must be a clean 403, never a handler-thread crash.
+    status, body = _request(server, "GET", "/api/state", token="café")
+    assert status == 403
+    assert b"forbidden" in body
 
     status, body = _request(server, "GET", "/api/state")
     assert status == 200

@@ -7,13 +7,13 @@ capability gating, and the tool-name wire map. No internet, no real NIM.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
 import pytest
 
 from greatsage.exceptions import (
-    ProviderCapabilityError,
     ProviderError,
     ProviderUnavailableError,
 )
@@ -84,6 +84,7 @@ def test_init_ready_when_models_are_listed(fake_server) -> None:
     assert provider.state is ProviderState.READY
     capabilities = provider.capabilities()
     assert capabilities.supports(Capability.TEXT_GENERATION)
+    assert capabilities.supports(Capability.STREAMING)
     assert capabilities.supports(Capability.TOOL_CALLING)
     assert capabilities.supports(Capability.REMOTE)
     assert MODEL in capabilities.model_ids
@@ -373,10 +374,56 @@ def test_generate_skips_malformed_tool_call_entries(fake_server) -> None:
     assert response.tool_calls[0].arguments == {}
 
 
-def test_stream_is_capability_gated(fake_server) -> None:
+def test_stream_yields_text_deltas_and_disables_thinking(fake_server) -> None:
+    sse = "\n".join(
+        [
+            'data: {"choices":[{"index":0,"delta":{"content":"Hello"},"finish_reason":null}]}',
+            'data: {"choices":[{"index":0,"delta":{"content":" there"},"finish_reason":null}]}',
+            'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],'
+            '"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}',
+            "data: [DONE]",
+            "",
+        ]
+    )
+    fake_server.route("POST", "/chat/completions", 200, sse)
     provider = _ready(fake_server)
-    with pytest.raises(ProviderCapabilityError):
-        provider.stream(AIRequest(messages=[Message.user("hi")]))
+    request = AIRequest(
+        messages=[Message.user("hi")],
+        metadata={"think": False},
+    )
+
+    chunks = asyncio.run(_collect(provider.stream(request)))
+
+    assert [chunk.text for chunk in chunks if chunk.kind == "text"] == [
+        "Hello",
+        " there",
+    ]
+    assert chunks[-1].kind == "completion"
+    assert chunks[-1].finish_reason is not None
+    assert chunks[-1].finish_reason.value == "stop"
+    assert chunks[-1].usage is not None
+    assert chunks[-1].usage.completion_tokens == 2
+    body = json.loads(fake_server.requests[-1]["body"])
+    assert body["stream"] is True
+    assert body["chat_template_kwargs"] == {"enable_thinking": False}
+
+
+def test_stream_rejects_tool_requests(fake_server) -> None:
+    provider = _ready(fake_server)
+    request = AIRequest(
+        messages=[Message.user("read")],
+        tools=[
+            ToolDefinition(
+                name="filesystem.read", description="read", input_schema=READ_SCHEMA
+            )
+        ],
+    )
+    with pytest.raises(ProviderError, match="does not support tool calls"):
+        asyncio.run(_collect(provider.stream(request)))
+
+
+async def _collect(stream: Any) -> list[Any]:
+    return [chunk async for chunk in stream]
 
 
 # --- wire-name map ------------------------------------------------------

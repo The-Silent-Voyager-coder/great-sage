@@ -25,7 +25,17 @@ def serve_stdio(
     A malformed line is answered with a JSON-RPC error and does not terminate
     the session.
     """
-    source = stdin or sys.stdin
+    source = stdin
+    if source is None:
+        # A stray invalid byte on the pipe must not kill the whole server;
+        # decode errors become U+FFFD and then a normal parse error.
+        reconfigure = getattr(sys.stdin, "reconfigure", None)
+        if reconfigure is not None:
+            try:
+                reconfigure(errors="replace")
+            except (OSError, ValueError):
+                pass
+        source = sys.stdin
     sink = stdout or sys.stdout
     try:
         for line in source:
@@ -34,7 +44,7 @@ def serve_stdio(
             response: dict[str, Any] | None
             try:
                 payload = json.loads(line)
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, RecursionError):
                 response = {
                     "jsonrpc": "2.0",
                     "id": None,

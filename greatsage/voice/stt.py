@@ -166,11 +166,15 @@ class FasterWhisperSTTBackend(STTBackend):
         import numpy as np
 
         sample_rate, channels, bits, pcm = parse_wav_pcm(audio)
-        if sample_rate != 16000 or channels != 1 or bits != 16:
+        if bits != 16:
             raise VoiceValidationError(
-                "faster-whisper needs 16 kHz mono 16-bit PCM WAV "
+                "faster-whisper needs 16-bit PCM WAV "
                 f"(got {sample_rate} Hz, {channels} ch, {bits}-bit)"
             )
+        source_rate, source_channels = sample_rate, channels
+        if sample_rate != 16000 or channels != 1:
+            pcm = resample_pcm16(pcm, sample_rate, channels)
+            sample_rate, channels = 16000, 1
         model = self._load()
         samples = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
         try:
@@ -196,9 +200,43 @@ class FasterWhisperSTTBackend(STTBackend):
                 "source": "faster-whisper",
                 "model": self._model_name,
                 "sample_rate": sample_rate,
+                "source_sample_rate": source_rate,
+                "source_channels": source_channels,
                 "audio_bytes": len(audio),
             },
         )
+
+
+def resample_pcm16(
+    pcm: bytes,
+    src_rate: int,
+    src_channels: int,
+    dst_rate: int = 16000,
+) -> bytes:
+    """Convert 16-bit PCM to mono at ``dst_rate`` (linear interpolation)."""
+    import numpy as np
+
+    if not pcm:
+        return b""
+    usable = len(pcm) // 2
+    samples = np.frombuffer(pcm[: usable * 2], dtype=np.int16).astype(np.float32)
+    if src_channels > 1:
+        usable = len(samples) - (len(samples) % src_channels)
+        if usable <= 0:
+            return b""
+        samples = samples[:usable].reshape(-1, src_channels).mean(axis=1)
+    if samples.size == 0:
+        return b""
+    if src_rate == dst_rate:
+        return np.clip(samples, -32768, 32767).astype(np.int16).tobytes()
+    src_n = len(samples)
+    dst_n = max(1, int(src_n * dst_rate / src_rate))
+    positions = np.linspace(0, src_n - 1, dst_n)
+    lower = np.floor(positions).astype(np.int64)
+    upper = np.minimum(lower + 1, src_n - 1)
+    fraction = (positions - lower).astype(np.float32)
+    out = samples[lower] * (1.0 - fraction) + samples[upper] * fraction
+    return np.clip(out, -32768, 32767).astype(np.int16).tobytes()
 
 
 def parse_wav_pcm(audio: bytes) -> tuple[int, int, int, bytes]:

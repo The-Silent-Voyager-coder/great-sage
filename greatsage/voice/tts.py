@@ -1,15 +1,19 @@
 """Text-to-speech abstraction (Phase 6 + real offline engines).
 
 Backends: `mock` (deterministic sine WAV, always available), `piper`
-(real offline neural synthesis via a local `.onnx` voice under
-`{models_dir}/piper/`).
+(offline neural synthesis via a local `.onnx` voice under
+``{models_dir}/piper/``), and `kokoro` (Kokoro-82M ONNX under
+``{models_dir}/kokoro/``; GPU-accelerated when onnxruntime-gpu and the
+CUDA runtime DLLs are present, CPU otherwise).
 """
 
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import logging
 import math
+import os
 import struct
 import time
 from abc import ABC, abstractmethod
@@ -192,6 +196,151 @@ class PiperTTSBackend(TTSBackend):
         )
 
 
+class KokoroTTSBackend(TTSBackend):
+    """Kokoro-82M ONNX synthesis (GPU-accelerated when available).
+
+    Models are runtime assets under ``{models_dir}/kokoro/``:
+    ``kokoro-v1.0.onnx`` and ``voices-v1.0.bin``. The voice name is a
+    Kokoro voice id (default ``af_heart``). Synthesis is fully local; the
+    engine never downloads anything at runtime.
+    """
+
+    name = "kokoro"
+    backend = VoiceBackend.OFFLINE
+    _MODEL_FILE = "kokoro-v1.0.onnx"
+    _VOICES_FILE = "voices-v1.0.bin"
+
+    def __init__(
+        self,
+        models_dir: str | Path,
+        voice: str = "af_heart",
+        *,
+        speed: float = 1.0,
+        language: str | None = None,
+    ) -> None:
+        root = Path(models_dir) / "kokoro"
+        self._model_path = root / self._MODEL_FILE
+        self._voices_path = root / self._VOICES_FILE
+        self._voice_name = (voice or "af_heart").strip() or "af_heart"
+        self._speed = min(2.0, max(0.5, float(speed)))
+        self._language = language.strip() if language else None
+        self._engine: Any = None
+        self._device = "cpu"
+        self._dll_handles: list[Any] = []
+
+    def is_available(self) -> bool:
+        try:
+            import kokoro_onnx  # noqa: F401
+        except Exception:
+            return False
+        return self._model_path.is_file() and self._voices_path.is_file()
+
+    def _language_for_voice(self) -> str:
+        if self._language:
+            return self._language
+        return "en-gb" if self._voice_name.startswith(("bf_", "bm_")) else "en-us"
+
+    def _prepare_cuda_dlls(self) -> None:
+        """Expose pip-installed CUDA/cuDNN DLLs to onnxruntime-gpu on Windows."""
+        if os.name != "nt":
+            return
+        spec = importlib.util.find_spec("nvidia")
+        if spec is None or not spec.submodule_search_locations:
+            return
+        for base in spec.submodule_search_locations:
+            try:
+                children = list(Path(base).iterdir())
+            except OSError:
+                continue
+            for child in children:
+                bin_dir = child / "bin"
+                if not bin_dir.is_dir():
+                    continue
+                try:
+                    handle = os.add_dll_directory(str(bin_dir))
+                except (AttributeError, OSError):
+                    continue
+                self._dll_handles.append(handle)
+                os.environ["PATH"] = (
+                    str(bin_dir) + os.pathsep + os.environ.get("PATH", "")
+                )
+
+    def _load(self) -> Any:
+        if self._engine is not None:
+            return self._engine
+        if not self._model_path.is_file() or not self._voices_path.is_file():
+            raise VoiceValidationError(
+                "kokoro voice files are missing: expected "
+                f"{self._model_path} and {self._voices_path} "
+                "(download kokoro-v1.0.onnx and voices-v1.0.bin into "
+                "{models_dir}/kokoro/)"
+            )
+        try:
+            self._prepare_cuda_dlls()
+            import onnxruntime as ort
+            from kokoro_onnx import Kokoro
+        except ImportError as exc:
+            raise VoiceValidationError(
+                "kokoro engine needs the 'kokoro-onnx' package "
+                "(pip install kokoro-onnx)"
+            ) from exc
+        try:
+            ort.set_default_logger_severity(3)
+            options = ort.SessionOptions()
+            options.log_severity_level = 3
+            available = ort.get_available_providers()
+            providers = (
+                ["CUDAExecutionProvider", "CPUExecutionProvider"]
+                if "CUDAExecutionProvider" in available
+                else ["CPUExecutionProvider"]
+            )
+            session = ort.InferenceSession(
+                str(self._model_path), sess_options=options, providers=providers
+            )
+            self._device = session.get_providers()[0]
+            # Kokoro.from_session reads this private attribute for its config.
+            setattr(session, "_model_path", str(self._model_path))
+            self._engine = Kokoro.from_session(session, str(self._voices_path))
+        except Exception as exc:
+            raise VoiceValidationError(f"kokoro voice failed to load: {exc}") from exc
+        return self._engine
+
+    def warmup(self) -> str:
+        self._load()
+        return self._voice_name
+
+    def synthesize(self, text: str) -> tuple[bytes, dict[str, Any]]:
+        import numpy as np
+
+        engine = self._load()
+        try:
+            samples, sample_rate = engine.create(
+                text,
+                voice=self._voice_name,
+                speed=self._speed,
+                lang=self._language_for_voice(),
+            )
+        except Exception as exc:
+            raise VoiceValidationError(f"kokoro synthesis failed: {exc}") from exc
+        audio = np.asarray(samples, dtype=np.float32)
+        if audio.size == 0:
+            raise VoiceValidationError("kokoro synthesized no audio")
+        audio = np.clip(audio, -1.0, 1.0)
+        pcm = (audio * 32767.0).astype(np.int16).tobytes()
+        sample_rate = int(sample_rate)
+        seconds = round(len(pcm) / 2 / sample_rate, 3)
+        return (
+            encode_pcm_wav(pcm, sample_rate=sample_rate),
+            {
+                "source": "kokoro",
+                "voice": self._voice_name,
+                "sample_rate": sample_rate,
+                "seconds": seconds,
+                "device": self._device,
+            },
+        )
+
+
 class TTSManager:
     """Bounded synthesis: char caps, byte caps, wall-clock timeout."""
 
@@ -213,6 +362,13 @@ class TTSManager:
             return self._backend.is_available()
         except Exception:
             return False
+
+    def warmup(self) -> str | None:
+        """Load the backend's model when it supports explicit warmup."""
+        warmup = getattr(self._backend, "warmup", None)
+        if not callable(warmup):
+            return None
+        return warmup()
 
     def speak(self, text: str) -> tuple[bytes, SpeechResult]:
         """Synthesize bounded WAV bytes for `text`; returns (bytes, metadata)."""

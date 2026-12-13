@@ -44,7 +44,7 @@ Top-level sections:
 | `delegation.*` | executor delegation limits (wall clock, output bytes, permissions, sessions, depth) + default provider |
 | `tools.*` | working directory, execution timeout, output cap, allowed/denied roots, per-category default risk |
 | `security.*` | mode (`normal`/`lockdown`/`development`), auto-approve rules, audit log path |
-| `voice.*` | wake word / STT / TTS engine + model selections (mock default; faster-whisper/piper/fuzzy opt-in) |
+| `voice.*` | wake word / STT / TTS engine + model selections (mock default; faster-whisper/kokoro/piper/fuzzy opt-in) |
 
 Unknown keys or invalid values → validation errors at startup.
 
@@ -65,7 +65,7 @@ Defaults assume `C:\GREATSAGE\` as the data root (config override supported):
 
 ```text
 C:\GREATSAGE\data\         SQLite DBs (memory, tasks), audit log
-C:\GREATSAGE\models\       local models (Ollama files, whisper, piper voices)
+C:\GREATSAGE\models\       local models (Ollama files, whisper, kokoro, piper voices)
 C:\GREATSAGE\workspaces\   active dev workspaces
 C:\GREATSAGE\cache\        transient caches
 C:\GREATSAGE\logs\         structured logs
@@ -374,6 +374,49 @@ add no new config sections by design: Phase 7 ships as
 `greatsage/planning/graph.py` + `verify.py` over the Phase 6 `planning:` /
 `task:` blocks, and Phase 9 ships as `tools/redaction.py` + policy
 tightening under the existing `security:` / `tools:` blocks.
+
+## 11.1 Voice Section (natural hands-free voice)
+
+```yaml
+voice:
+  wake_word:
+    enabled: true
+    model: "fuzzy"            # keyword | fuzzy | mock
+  stt:
+    engine: "faster-whisper"  # mock | faster-whisper
+    model: "base.en"
+    language: "en"
+  tts:
+    engine: "kokoro"          # mock | kokoro | piper | offline
+    voice: "af_heart"
+```
+
+- **Kokoro is the default TTS engine.** Kokoro-82M ONNX produces 24 kHz
+  speech; `af_heart` is a warm American female voice selected after an
+  operator audition. Model assets are runtime files under
+  `{models_dir}/kokoro/`: `kokoro-v1.0.onnx` and `voices-v1.0.bin`. They are
+  downloaded once by the operator, never at synthesis time.
+- **GPU is optional.** `pip install -e ".[voice-gpu]"` installs
+  `onnxruntime-gpu` 1.22 (CUDA 12 / cuDNN 9) and the NVIDIA runtime wheels;
+  the backend exposes their DLL directories automatically and selects
+  `CUDAExecutionProvider`. Without it Kokoro runs on CPU — roughly 9–12 s per
+  sentence on the reference laptop, usable for tests but not conversation.
+- **Warmup.** `greatsage voice warmup` loads the STT model (Whisper base.en is
+  cached under `{models_dir}/whisper/`); the always-on loop warms TTS at
+  start. `greatsage voice speak --text ...` synthesizes one utterance, and
+  `greatsage voice listen --audio-path ...` transcribes one file.
+- **Hands-free conversation.** `greatsage chat --always-on` (or
+  `python -m greatsage chat --always-on`) enters the wake-gated loop: say
+  "Great Sage" and it answers "Yes?", or "Great Sage, <question>" in one
+  breath. `greatsage voice shortcut` installs a Desktop launcher for the same
+  command (`.cmd`; `--remove` deletes it).
+- **Bounded audio.** Wake mode never records continuously: each utterance is a
+  one-shot microphone capture with speech-onset detection, a 1 s pre-roll, and
+  a 1.2 s silence close. Barge-in (stopping a reply when you speak) is opt-in
+  with `--barge-in`: it is off by default because laptop speakers feed the
+  reply back into the microphone. Use headphones when enabling it.
+- **Piper remains selectable** for older voices under `{models_dir}/piper/`,
+  but it is no longer the default.
 
 ## 12. Scheduler / Telegram Sections (roadmap)
 

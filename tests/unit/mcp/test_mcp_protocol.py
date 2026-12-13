@@ -182,6 +182,56 @@ def test_stdio_transport_handles_bad_json_and_requests() -> None:
     assert responses[1]["error"]["code"] == -32700
 
 
+def test_stdio_survives_recursion_error(monkeypatch: Any) -> None:
+    service = FakeToolService(FakeRegistry([]))
+    server = McpToolServer(cast(ToolService, service), ())
+    import greatsage.mcp.stdio as stdio_module
+
+    real_loads = json.loads
+
+    def loads(value: str) -> Any:
+        if value == "too-deep":
+            raise RecursionError("maximum recursion depth exceeded")
+        return real_loads(value)
+
+    monkeypatch.setattr(stdio_module.json, "loads", loads)
+    source = io.StringIO(
+        "too-deep\n" + json.dumps(_request("ping", request_id=9)) + "\n"
+    )
+    sink = io.StringIO()
+
+    assert serve_stdio(server, stdin=source, stdout=sink) == 0
+
+    responses = [json.loads(line) for line in sink.getvalue().splitlines()]
+    assert responses[0]["error"]["code"] == -32700
+    assert responses[1]["id"] == 9
+
+
+class _FakeStdin:
+    def __init__(self, lines: list[str]) -> None:
+        self._lines = lines
+        self.errors: str | None = None
+
+    def reconfigure(self, *, errors: str) -> None:
+        self.errors = errors
+
+    def __iter__(self):
+        return iter(self._lines)
+
+
+def test_stdio_reconfigures_stdin_for_invalid_utf8(monkeypatch: Any) -> None:
+    service = FakeToolService(FakeRegistry([]))
+    server = McpToolServer(cast(ToolService, service), ())
+    fake = _FakeStdin([json.dumps(_request("ping", request_id=7)) + "\n"])
+    monkeypatch.setattr("sys.stdin", fake)
+    sink = io.StringIO()
+
+    assert serve_stdio(server, stdout=sink) == 0
+
+    assert fake.errors == "replace"
+    assert json.loads(sink.getvalue())["id"] == 7
+
+
 def test_real_tool_pipeline_serves_system_info(valid_config_yaml: Path) -> None:
     config = load_config(valid_config_yaml).config
     service = ToolService()

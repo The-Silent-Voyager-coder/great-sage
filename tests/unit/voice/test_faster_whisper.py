@@ -17,10 +17,14 @@ from greatsage.voice.limits import default_limits
 from greatsage.voice.stt import FasterWhisperSTTBackend
 
 
-def _wav(sample_rate: int = 16000, frames: bytes | None = None) -> bytes:
+def _wav(
+    sample_rate: int = 16000,
+    frames: bytes | None = None,
+    channels: int = 1,
+) -> bytes:
     buffer = io.BytesIO()
     with wave.open(buffer, "wb") as handle:
-        handle.setnchannels(1)
+        handle.setnchannels(channels)
         handle.setsampwidth(2)
         handle.setframerate(sample_rate)
         handle.writeframes(frames if frames is not None else b"\x00\x00" * 1600)
@@ -119,11 +123,29 @@ def test_transcribe_joins_segments_and_metadata(
     assert kwargs["condition_on_previous_text"] is False
 
 
-def test_rejects_non_16k_audio(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_resamples_non_16k_audio(monkeypatch: pytest.MonkeyPatch) -> None:
     _install_fake(monkeypatch)
     backend = FasterWhisperSTTBackend(Path("C:/models"))
-    with pytest.raises(VoiceValidationError, match="16 kHz mono"):
-        backend.transcribe_audio(_wav(sample_rate=22050))
+    text, metadata = backend.transcribe_audio(_wav(sample_rate=22050))
+    assert text == "Hello, I am Naman."
+    assert metadata["sample_rate"] == 16000
+    assert metadata["source_sample_rate"] == 22050
+    assert metadata["source_channels"] == 1
+    samples, _kwargs = _FakeModel.instances[0].calls[0]
+    assert 1000 < len(samples) < 1200
+
+
+def test_resamples_stereo_to_mono(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_fake(monkeypatch)
+    backend = FasterWhisperSTTBackend(Path("C:/models"))
+    frames = b"\x00\x01\x00\x01" * 2400
+    text, metadata = backend.transcribe_audio(
+        _wav(sample_rate=24000, frames=frames, channels=2)
+    )
+    assert text == "Hello, I am Naman."
+    assert metadata["sample_rate"] == 16000
+    assert metadata["source_sample_rate"] == 24000
+    assert metadata["source_channels"] == 2
 
 
 def test_empty_transcript_raises(monkeypatch: pytest.MonkeyPatch) -> None:

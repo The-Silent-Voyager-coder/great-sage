@@ -318,6 +318,11 @@ class VoiceService:
         )
         return record
 
+    def warmup_tts(self) -> str | None:
+        """Load the configured TTS model early so the first reply is prompt."""
+        self._require_available()
+        return self._tts.warmup()
+
     def get_transcript(self, utterance_id: str) -> Transcript | None:
         return self._require_available().get_transcript(utterance_id)
 

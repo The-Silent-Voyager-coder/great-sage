@@ -31,6 +31,7 @@ class _Scripted:
         self.spoken: list[str] = []
         self.replied: list[str] = []
         self.modes: list[LoopMode] = []
+        self.wakes = 0
         self.stopped = 0
 
     def listen(self) -> str | None:
@@ -63,6 +64,9 @@ class _Scripted:
     def on_mode(self, mode: LoopMode) -> None:
         self.modes.append(mode)
 
+    def on_wake(self) -> None:
+        self.wakes += 1
+
 
 def _loop(script: _Scripted, **kwargs: object) -> AlwaysOnVoiceLoop:
     return AlwaysOnVoiceLoop(
@@ -74,6 +78,7 @@ def _loop(script: _Scripted, **kwargs: object) -> AlwaysOnVoiceLoop:
         barge_detected=script.barge_detected,
         is_exit=script.is_exit,
         on_mode=script.on_mode,
+        on_wake=script.on_wake,
         poll_seconds=0.01,
         **kwargs,  # type: ignore[arg-type]
     )
@@ -97,6 +102,17 @@ def test_wake_and_command_in_one_utterance() -> None:
     _loop(script, max_turns=1).run()
     assert script.replied == ["what is two plus two"]  # wake phrase stripped
     assert script.spoken == ["answer to what is two plus two"]
+
+
+def test_wake_only_acknowledges_then_listens() -> None:
+    script = _Scripted(
+        listens=["great sage", "what time is it", "exit"],
+        exits={"exit"},
+    )
+    _loop(script, max_turns=2).run()
+    assert script.wakes == 1
+    assert script.replied == ["what time is it"]
+    assert script.spoken == ["answer to what time is it"]
 
 
 def test_idle_turns_return_to_wake_mode() -> None:
