@@ -450,3 +450,25 @@ Coverage:
 - No test loads a real model or captures audio; Kokoro synthesis was verified
   separately on the operator machine (GPU `CUDAExecutionProvider`, ~0.4–0.9 s
   per sentence) and the 24 kHz output was transcribed back word-for-word.
+
+## 6o. Desktop control baseline
+
+- `tests/unit/tools/test_browser_tools.py`: Chrome discovery (PATH, standard
+  install dir, missing), public-URL policy (schemes, credentials, loopback,
+  private hosts, overlong URLs), Chrome launch recording, missing-Chrome and
+  launch-failure paths, and DuckDuckGo query construction/caps. No test starts
+  a real browser.
+- `tests/unit/tools/test_control_session.py`: session bounds, case-insensitive
+  window matching, exact-title requirement, monotonic expiry, action cap,
+  metadata-only screen reads, out-of-scope denial, fallback delegation, and
+  snapshot state.
+- `tests/unit/tools/test_gui_tools.py`: a mismatched foreground window blocks
+  the click before input, a case-insensitive match proceeds, typing obeys the
+  same guard, invalid/long window names are rejected, and omitting `window`
+  never reads the foreground title.
+- `tests/integration/test_cli_agent.py`: `--interactive` and
+  `--control-window` are mutually exclusive, and invalid control bounds exit
+  `2` before any runtime starts.
+- Live smoke on the operator machine: `browser.open` without `--approve` was
+  denied by the ASK gate; with `--approve` it opened Chrome at
+  `https://example.com`.

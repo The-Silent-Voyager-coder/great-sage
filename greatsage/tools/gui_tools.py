@@ -126,6 +126,58 @@ def _click_at(x: int, y: int, right: bool) -> None:
     user32.mouse_event(up, 0, 0, 0, 0)
 
 
+def foreground_window_title() -> str:
+    """Return the title of the current foreground window (empty if none)."""
+    user32 = _windll().user32
+    handle = user32.GetForegroundWindow()
+    if not handle:
+        return ""
+    length = user32.GetWindowTextLengthW(handle)
+    if length <= 0:
+        return ""
+    buffer = ctypes.create_unicode_buffer(length + 1)
+    user32.GetWindowTextW(handle, buffer, length + 1)
+    return buffer.value
+
+
+def _window_guard(
+    tool_id: str,
+    arguments: dict[str, Any],
+    title_getter: Callable[[], str],
+) -> ToolResult | None:
+    """Fail closed unless the requested window is currently in front."""
+    expected = arguments.get("window")
+    if expected is None:
+        return None
+    if not isinstance(expected, str) or not expected.strip():
+        return ToolResult(
+            request_id="", tool_id=tool_id, success=False,
+            error=f"{tool_id} window must be a non-empty string",
+        )
+    expected = expected.strip()
+    if len(expected) > 200:
+        return ToolResult(
+            request_id="", tool_id=tool_id, success=False,
+            error=f"{tool_id} window is capped at 200 characters",
+        )
+    try:
+        title = title_getter()
+    except OSError as exc:
+        return ToolResult(
+            request_id="", tool_id=tool_id, success=False,
+            error=f"{tool_id} could not read the foreground window: {exc}",
+        )
+    if expected.casefold() not in title.casefold():
+        return ToolResult(
+            request_id="", tool_id=tool_id, success=False,
+            error=(
+                f"{tool_id} refused: foreground window {title!r} does not "
+                f"match {expected!r}"
+            ),
+        )
+    return None
+
+
 def _type_text(text: str, enter: bool) -> None:
     user32 = _windll().user32
     KEYEVENTF_KEYUP = 0x0002
@@ -272,9 +324,10 @@ class GuiClickTool(BaseTool):
     name = "GUI click"
     description = (
         "Click at screen coordinates (acts on the machine; always ASK-gated). "
-        "Set verify=true to capture before/after and report whether the screen changed."
+        "Set verify=true to capture before/after and report whether the screen changed. "
+        "Optional window binds the click to a foreground window title."
     )
-    version = "1.1.0"
+    version = "1.2.0"
     risk_level = ToolRisk.HIGH
     category = ToolCategory.GUI
     capabilities = ("act",)
@@ -284,6 +337,7 @@ class GuiClickTool(BaseTool):
             "x": {"type": "integer"},
             "y": {"type": "integer"},
             "button": {"type": "string"},
+            "window": {"type": "string"},
             "verify": {"type": "boolean"},
             "wait_ms": {"type": "integer"},
         },
@@ -310,10 +364,12 @@ class GuiClickTool(BaseTool):
         capture: Callable[[], tuple[int, int, bytes]] | None = None,
         click: Callable[[int, int, bool], None] | None = None,
         sleep: Callable[[float], None] | None = None,
+        window_title: Callable[[], str] | None = None,
     ) -> None:
         self._capture = capture or capture_primary_monitor_bmp
         self._click = click or _click_at
         self._sleep = sleep or time.sleep
+        self._window_title = window_title or foreground_window_title
 
     def execute(self, arguments: dict[str, Any], context: ToolContext) -> ToolResult:
         gated = _windows_only(self.id)
@@ -333,6 +389,9 @@ class GuiClickTool(BaseTool):
         if button not in ("left", "right"):
             return ToolResult(request_id="", tool_id=self.id, success=False,
                               error="gui.click button must be left or right")
+        window_error = _window_guard(self.id, arguments, self._window_title)
+        if window_error is not None:
+            return window_error
         verify, wait_ms, invalid = _verify_options(self.id, arguments)
         if invalid is not None:
             return invalid
@@ -359,9 +418,10 @@ class GuiTypeTool(BaseTool):
     name = "GUI type"
     description = (
         "Type text into the focused window (acts on the machine; always ASK-gated). "
-        "Set verify=true to capture before/after and report whether the screen changed."
+        "Set verify=true to capture before/after and report whether the screen changed. "
+        "Optional window binds the typing to a foreground window title."
     )
-    version = "1.1.0"
+    version = "1.2.0"
     risk_level = ToolRisk.HIGH
     category = ToolCategory.GUI
     capabilities = ("act",)
@@ -370,6 +430,7 @@ class GuiTypeTool(BaseTool):
         "properties": {
             "text": {"type": "string"},
             "enter": {"type": "boolean"},
+            "window": {"type": "string"},
             "verify": {"type": "boolean"},
             "wait_ms": {"type": "integer"},
         },
@@ -395,10 +456,12 @@ class GuiTypeTool(BaseTool):
         capture: Callable[[], tuple[int, int, bytes]] | None = None,
         type_text: Callable[[str, bool], None] | None = None,
         sleep: Callable[[float], None] | None = None,
+        window_title: Callable[[], str] | None = None,
     ) -> None:
         self._capture = capture or capture_primary_monitor_bmp
         self._type_text = type_text or _type_text
         self._sleep = sleep or time.sleep
+        self._window_title = window_title or foreground_window_title
 
     def execute(self, arguments: dict[str, Any], context: ToolContext) -> ToolResult:
         gated = _windows_only(self.id)
@@ -415,6 +478,9 @@ class GuiTypeTool(BaseTool):
         if not isinstance(enter, bool):
             return ToolResult(request_id="", tool_id=self.id, success=False,
                               error="gui.type enter must be a boolean")
+        window_error = _window_guard(self.id, arguments, self._window_title)
+        if window_error is not None:
+            return window_error
         verify, wait_ms, invalid = _verify_options(self.id, arguments)
         if invalid is not None:
             return invalid

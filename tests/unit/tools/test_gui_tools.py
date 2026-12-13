@@ -77,6 +77,95 @@ def test_type_validation(tmp_path: Path) -> None:
     assert tool.execute({"text": "hi", "enter": "yes"}, _context(tmp_path)).success is False
 
 
+def test_click_window_guard_blocks_wrong_foreground(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    clicks: list[tuple[int, int, bool]] = []
+    tool = GuiClickTool(
+        click=lambda x, y, right: clicks.append((x, y, right)),
+        window_title=lambda: "Untitled - Notepad",
+    )
+
+    result = tool.execute(
+        {"x": 10, "y": 20, "window": "Chrome"}, _context(tmp_path)
+    )
+
+    assert result.success is False
+    assert "does not match" in (result.error or "")
+    assert clicks == []
+
+
+def test_click_window_guard_accepts_case_insensitive_match(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    clicks: list[tuple[int, int, bool]] = []
+    tool = GuiClickTool(
+        click=lambda x, y, right: clicks.append((x, y, right)),
+        window_title=lambda: "New Tab - Google Chrome",
+    )
+
+    result = tool.execute(
+        {"x": 10, "y": 20, "window": "google chrome"}, _context(tmp_path)
+    )
+
+    assert result.success is True
+    assert clicks == [(10, 20, False)]
+
+
+def test_type_window_guard_blocks_and_types_when_matched(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    typed: list[tuple[str, bool]] = []
+    title = {"value": "Notepad"}
+    tool = GuiTypeTool(
+        type_text=lambda text, enter: typed.append((text, enter)),
+        window_title=lambda: title["value"],
+    )
+
+    blocked = tool.execute(
+        {"text": "hello", "window": "Chrome"}, _context(tmp_path)
+    )
+    assert blocked.success is False
+    assert typed == []
+
+    title["value"] = "Google Chrome"
+    allowed = tool.execute(
+        {"text": "hello", "window": "Chrome"}, _context(tmp_path)
+    )
+    assert allowed.success is True
+    assert typed == [("hello", False)]
+
+
+def test_window_guard_validates_the_argument(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    tool = GuiClickTool(click=lambda x, y, right: None, window_title=lambda: "")
+    context = _context(tmp_path)
+
+    assert tool.execute({"x": 1, "y": 1, "window": ""}, context).success is False
+    assert tool.execute({"x": 1, "y": 1, "window": 5}, context).success is False
+    assert (
+        tool.execute({"x": 1, "y": 1, "window": "x" * 201}, context).success
+        is False
+    )
+
+
+def test_window_guard_is_skipped_when_omitted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    def unexpected() -> str:
+        raise AssertionError("window title must not be read without a window")
+
+    tool = GuiClickTool(click=lambda x, y, right: None, window_title=unexpected)
+    assert tool.execute({"x": 1, "y": 1}, _context(tmp_path)).success is True
+
+
 @pytest.mark.skipif(not WIN32, reason="Windows-only capture")
 def test_screenshot_live(tmp_path: Path) -> None:
     tool = GuiScreenshotTool()

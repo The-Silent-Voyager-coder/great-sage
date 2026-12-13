@@ -36,7 +36,7 @@ same code path.
 | `ToolContext` | `working_directory`, `environment` (scrubbed), `timeout_seconds`, `max_output_bytes` — built by the service from config |
 | `ToolResult` | `request_id`, `tool_id`, `success`, `output`, `error`, `metadata`, `duration_ms` |
 | `ToolRisk` | `safe` / `low` / `medium` / `high` / `critical` |
-| `ToolCategory` | `filesystem`, `process`, `system`, `shell` (implemented); `network`, `gui` (implemented, roadmap); `browser` reserved for a later phase |
+| `ToolCategory` | `filesystem`, `process`, `system`, `shell` (implemented); `network`, `gui`, `browser` (implemented, roadmap) |
 | `ToolDecision` | `allow` / `ask` / `deny` |
 | `ApprovalOutcome` | `approved` / `denied` / `timeout` / `cancelled` |
 
@@ -171,11 +171,13 @@ the request is denied — a fail-closed default.
 |---|---|---|
 | `network.fetch` | medium | bounded read-only HTTP(S) GET; text only, no credentials, binary refused |
 | `network.webfetch` | medium | fetch a page and return readable content (`markdown`/`text`, stdlib HTML extraction, download+char caps, secrets redacted) |
+| `browser.open` | medium | open one validated public http(s) URL in a Google Chrome tab; no shell, no page automation |
+| `browser.search` | medium | open a fixed DuckDuckGo search in Chrome for a bounded query |
 | `homeassistant.states` | low | read entity states (needs `HA_BASE_URL` + `HA_TOKEN` env) |
 | `homeassistant.call` | high | invoke a service — acts on the home, always ASK-gated |
 | `gui.screenshot` | medium | capture primary monitor; metadata unless saved inside allowed roots |
-| `gui.click` | high | click at coordinates (Windows-only, always ASK-gated); optional `verify=true` reports whether the screen changed |
-| `gui.type` | high | type into focused window, capped (Windows-only, always ASK-gated); optional `verify=true` reports whether the screen changed |
+| `gui.click` | high | click at coordinates (Windows-only, always ASK-gated); optional `verify=true` reports whether the screen changed; optional `window` binds the action to a foreground title |
+| `gui.type` | high | type into focused window, capped (Windows-only, always ASK-gated); optional `verify=true` reports whether the screen changed; optional `window` binds the action to a foreground title |
 | `voice.listen`/`speak`/`wake` | safe | transcription, synthesis, wake-word check (bounded, metadata-only outputs) |
 | `vision.capture`/`locate` | medium | capture a bounded screen frame + local VLM grounding (metadata + regions, never pixels); `locate` captures and grounds in one ask-gated call with numbered pixel centers |
 | `vision.describe`/`compare` | safe | ground or compare BMP frames the caller already has (metadata + regions, never pixels) |
@@ -213,6 +215,16 @@ non-global addresses (loopback, private, link-local, metadata, multicast,
 reserved); redirect targets are revalidated before they are followed. They
 never send credentials and never accept non-HTTP(S) schemes.
 
+`browser.open` and `browser.search` share the same URL policy but hand the
+validated URL to Google Chrome instead of fetching it. Chrome is located via
+PATH, the Windows App Paths entry, or the standard install directories, and is
+started with an explicit argument vector (never a shell). Both tools are
+`medium` risk and therefore ASK-gated in `normal` mode. They open a tab only:
+no page reading, clicking, form filling, or CDP automation yet. Chrome follows
+redirects itself, so the initial URL is validated but a public page may still
+redirect to a local target visible in the browser; the user sees the final
+address. A search uses a fixed DuckDuckGo URL and a 500-character query cap.
+
 `vision.capture` and `vision.locate` are `medium` risk: in the default
 `normal` security mode they require approval, matching `gui.screenshot` and
 `docs/SECURITY_MODEL.md` section 11. A capture inside an agent run therefore
@@ -237,14 +249,32 @@ capture aborts the action; a failed post-action capture still reports the
 action as successful but `verified=false` with `verify_error`. Regions are
 bounded (default 6, max 32) and ordered by changed-pixel count.
 
+`gui.click`/`gui.type` also accept an optional `window` title substring. When
+present, the tool reads the foreground window title and fails before acting if
+the title does not contain the expected text (case-insensitive). This binds an
+approved action to the window the operator intended; it does not grant
+approval by itself.
+
+A **scoped control session** is an explicit operator grant:
+`greatsage agent run --control-window TITLE` installs
+`ScopedControlApprovalProvider` for that run. It auto-approves `gui.click` and
+`gui.type` only when the request names exactly that window, plus metadata-only
+`gui.screenshot` / `vision.capture` / `vision.locate` calls (no saved pixels),
+for at most `--control-minutes` (default 5, max 15) and
+`--control-actions` (default 20, max 100). Every other ASK-level tool is
+denied, and the GUI tool still verifies the foreground window before acting.
+The grant lives only in that process: `Ctrl+C` cancels the run and the session
+ends. `--control-window` and `--interactive` are mutually exclusive.
+
 Game-automation note: the `gui.*` tools are hands, not a player. Botting
 violates most games' terms (Supercell bans CoC botting accounts), so
 unattended game loops need explicit per-game operator approval — see
 `docs/ROADMAP.md` rule 6. There is deliberately no silent auto-play path.
 
 Intentional absences: **no `filesystem.delete`/`remove` tool** and **no
-`process.terminate`/`kill` tool** (spec §20, §22). The `browser`
-category remains reserved for a later phase.
+`process.terminate`/`kill` tool** (spec §20, §22). Browser page automation
+(CDP), tab management, and form filling are not implemented yet; `browser.*`
+opens validated URLs only.
 
 ## 8. Configuration
 
@@ -261,7 +291,7 @@ tools:
   terminal:
     default_risk: LOW_WRITE                 # base risk for shell.execute
   browser:
-    default_risk: READ                      # reserved category
+    default_risk: READ                      # base risk (browser tools: medium)
 ```
 
 Environment overrides use the double-underscore convention, e.g.
@@ -319,7 +349,8 @@ The AI tool-calling loop (model chooses tools from `AIRequest.tools`) shipped
 as Phase 5A (`docs/AGENTS.md`) and OpenCode delegation of tool calls shipped
 as Phase 5B (`greatsage/delegation/`). Network tools (`network.fetch`,
 `network.webfetch`, `homeassistant.*`) and GUI tools (`gui.*`) shipped as
-roadmap additions (§7b); the `browser` category remains reserved. Deleting
+roadmap additions (§7b); browser open/search tools were added later and still
+open validated URLs only. Deleting
 files and killing processes are intentionally impossible through the tool
 system.
 

@@ -84,6 +84,31 @@ def ensure_public_url(
             )
 
 
+def validate_http_url(url: object) -> str:
+    """Validate and normalize an outbound http(s) URL for public targets.
+
+    Shared by the network and browser tools so both apply the same scheme,
+    credential, host, and public-address policy. Raises
+    ``NetworkTargetError`` with a human-readable reason.
+    """
+    if not isinstance(url, str) or not url.strip():
+        raise NetworkTargetError("url must be a non-empty string")
+    normalized = url.strip()
+    try:
+        parsed = urllib.parse.urlsplit(normalized)
+        _ = parsed.port  # reject malformed ports during validation
+    except ValueError as exc:
+        raise NetworkTargetError(f"malformed url: {exc}") from exc
+    if parsed.scheme not in ("http", "https"):
+        raise NetworkTargetError(f"allows http(s) only: {parsed.scheme or '-'}")
+    if not parsed.hostname:
+        raise NetworkTargetError("url has no host")
+    if parsed.username or parsed.password or "@" in parsed.netloc:
+        raise NetworkTargetError("urls with credentials are not allowed")
+    ensure_public_url(normalized)
+    return normalized
+
+
 class _ValidatingRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Validate every redirect target before urllib follows it."""
 

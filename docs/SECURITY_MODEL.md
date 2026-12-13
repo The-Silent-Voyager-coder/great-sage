@@ -172,9 +172,10 @@ enforcement layer every tool execution passes through. Full contract:
 - **Bounded execution.** No `shell=True`; every subprocess has a timeout and
   bounded output; a crashing tool becomes a failed result, never a crashed
   process.
-- **Phase 4 intentional absences.** No delete tool, no process-kill tool,
-  and no `network`/`browser`/`gui` tools. §6 (permission manager with policy
-  files, sandboxing, audit file) remains Phase 9 hardening scope.
+- **Phase 4 intentional absences.** No delete tool and no process-kill tool.
+  The original Phase 4 scope also had no `network`/`browser`/`gui` tools;
+  those shipped later as ask-gated roadmap additions. §6 (permission manager
+  with policy files, sandboxing, audit file) remains Phase 9 hardening scope.
 
 ## 10. Phase 9 Hardening (implemented)
 
@@ -273,6 +274,14 @@ The agent loop never weakens the tool security pipeline:
   per-tool repeat count, cumulative output bytes, and loop detection are
   enforced with hard ceilings; runaway or repetitive behavior ends the run
   `LIMIT_REACHED`/`TIMED_OUT`.
+- **Desktop-control grants are narrow.** `agent run --control-window TITLE`
+  is an explicit operator opt-in for one process. It approves only
+  `gui.click`/`gui.type` calls that name exactly that window (the tool also
+  verifies the foreground title), plus metadata-only screen reads, within a
+  monotonic deadline and an action cap. It never approves shell, filesystem
+  writes, browser navigation, Home Assistant, saved screenshots, or generic
+  tools; `Ctrl+C` cancels and the grant dies with the process. There is no
+  global auto-approval switch.
 - **Cancellable at every point.** Cooperative cancellation is checked
   between steps, after every provider generation, and before every tool call;
   a pending approval gate resolves to cancelled. An in-flight Ollama request

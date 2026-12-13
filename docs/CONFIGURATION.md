@@ -259,7 +259,7 @@ tools:
   terminal:
     default_risk: LOW_WRITE                 # base risk for shell.execute
   browser:
-    default_risk: READ                      # reserved category
+    default_risk: READ                      # base risk (browser tools: medium)
 ```
 
 Semantics:

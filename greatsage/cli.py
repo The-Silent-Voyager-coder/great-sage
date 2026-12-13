@@ -23,9 +23,11 @@ Commands:
     greatsage mcp tools [--config PATH]          show the MCP-exposed tool allowlist
     greatsage mcp serve --stdio [--config PATH]  local MCP server for OpenCode
     greatsage agent health [--config PATH]        agent subsystem health
-    greatsage agent run --prompt "…" [--interactive] [--config PATH]
+    greatsage agent run --prompt "…" [--interactive | --control-window TITLE]
+            [--control-minutes N] [--control-actions N] [--config PATH]
             run a bounded agent task through the same security pipeline
-            (max steps, approvals, limits; --interactive prompts for ASK calls)
+            (max steps, approvals, limits; --interactive prompts for ASK calls;
+            --control-window grants bounded GUI control of one window)
     greatsage delegation health [--config PATH]   delegation subsystem health
     greatsage delegation list [--config PATH]     running tasks then recent results
     greatsage delegation get <task_id> [--config PATH]  snapshot of one task
@@ -138,6 +140,12 @@ from greatsage.interface.service import HudService
 from greatsage.memory.models import MemoryType
 from greatsage.task.models import TaskState
 from greatsage.tools.approval import DeterministicApprovalProvider
+from greatsage.tools.control_session import (
+    DEFAULT_MAX_ACTIONS,
+    DEFAULT_MINUTES,
+    ControlSession,
+    ScopedControlApprovalProvider,
+)
 from greatsage.tools.models import ApprovalOutcome, ToolRequest
 from greatsage.vision.limits import DEFAULT_HEIGHT as DEFAULT_VISION_HEIGHT
 from greatsage.vision.limits import DEFAULT_WIDTH as DEFAULT_VISION_WIDTH
@@ -559,6 +567,25 @@ def _build_parser() -> argparse.ArgumentParser:
         "--interactive",
         action="store_true",
         help="prompt on stdin for each ASK-level tool call (deny on EOF/timeout)",
+    )
+    agent_run.add_argument(
+        "--control-window",
+        metavar="TITLE",
+        default=None,
+        help="scoped desktop-control grant: auto-approve clicks/types that "
+        "exactly name this foreground window, within time/action limits",
+    )
+    agent_run.add_argument(
+        "--control-minutes",
+        type=float,
+        default=DEFAULT_MINUTES,
+        help=f"control-session lifetime in minutes (default {DEFAULT_MINUTES:g}, max 15)",
+    )
+    agent_run.add_argument(
+        "--control-actions",
+        type=int,
+        default=DEFAULT_MAX_ACTIONS,
+        help=f"control-session action cap (default {DEFAULT_MAX_ACTIONS}, max 100)",
     )
 
     agent_history = agent_sub.add_parser(
@@ -1714,16 +1741,54 @@ def _run_agent_interactive(
     return outcomes[0]
 
 
+def _control_note(window: str, minutes: float, max_actions: int) -> str:
+    """System note for an explicit, bounded desktop-control session."""
+    return (
+        "Desktop control session active. "
+        f"The operator granted control of the window titled {window!r} for "
+        f"{minutes:g} minutes and at most {max_actions} screen/control actions. "
+        "For every gui.click or gui.type call, set window to exactly that title. "
+        "Use gui.screenshot, vision.capture, or vision.locate only without saving "
+        "pixels. Never type passwords, payment details, credentials, or change "
+        "system settings. If the requested window is not in front, stop and "
+        "report it instead of guessing."
+    )
+
+
 def _cmd_agent_run(args: argparse.Namespace) -> int:
     prompt = args.prompt.strip()
     if not prompt:
         print("greatsage agent run: prompt must not be empty", file=sys.stderr)
         return EXIT_INVALID
+    control_window = (getattr(args, "control_window", None) or "").strip()
+    if control_window and getattr(args, "interactive", False):
+        print(
+            "greatsage agent run: choose either --interactive or --control-window",
+            file=sys.stderr,
+        )
+        return EXIT_INVALID
+    session: ControlSession | None = None
+    if control_window:
+        try:
+            session = ControlSession(
+                window=control_window,
+                minutes=args.control_minutes,
+                max_actions=args.control_actions,
+            )
+        except ToolValidationError as exc:
+            print(f"greatsage agent run: {exc}", file=sys.stderr)
+            return EXIT_INVALID
     try:
         runtime = _runtime_from_args(args)
     except ConfigurationError as exc:
         print(str(exc), file=sys.stderr)
         return EXIT_INVALID
+    if session is not None:
+        print(
+            f"control session: {session.window!r} | {session.minutes:g} min | "
+            f"{session.max_actions} actions | Ctrl+C stops",
+            file=sys.stderr,
+        )
     try:
         if getattr(args, "interactive", False):
             result = _run_agent_interactive(
@@ -1741,8 +1806,30 @@ def _cmd_agent_run(args: argparse.Namespace) -> int:
                 provider=args.provider,
                 model=args.model,
                 max_steps=args.max_steps,
+                approval=(
+                    ScopedControlApprovalProvider(session)
+                    if session is not None
+                    else None
+                ),
+                system_note=(
+                    _control_note(
+                        session.window, session.minutes, session.max_actions
+                    )
+                    if session is not None
+                    else None
+                ),
                 source="cli",
             )
+    except KeyboardInterrupt:
+        runtime.agent.cancel()
+        if session is not None:
+            print(
+                "\ncontrol session interrupted; cancellation requested",
+                file=sys.stderr,
+            )
+        else:
+            print("\nagent run interrupted; cancellation requested", file=sys.stderr)
+        return EXIT_FAILURE
     except (AgentUnavailableError, ProviderCapabilityError) as exc:
         print(f"greatsage agent run: {exc}", file=sys.stderr)
         return EXIT_FAILURE
@@ -1754,6 +1841,12 @@ def _cmd_agent_run(args: argparse.Namespace) -> int:
         return EXIT_FAILURE
     finally:
         asyncio.run(runtime.stop())
+    if session is not None:
+        print(
+            f"control session ended: {session.actions_used()}/"
+            f"{session.max_actions} actions used",
+            file=sys.stderr,
+        )
 
     completed = result.state is AgentState.COMPLETED
     if args.json:

@@ -189,10 +189,19 @@ AGENT_STEP_COMPLETED (final) → AGENT_COMPLETED
 ```text
 greatsage agent health [--config PATH] [--json]
 greatsage agent run --prompt TEXT [--session-id SID] [--provider NAME]
-                  [--model NAME] [--max-steps N] [--interactive]
+                  [--model NAME] [--max-steps N]
+                  [--interactive | --control-window TITLE]
+                  [--control-minutes N] [--control-actions N]
                   [--json] [--config PATH]
 greatsage agent history [--limit N] [--config PATH] [--json]
 ```
+
+`--control-window TITLE` is an explicit, bounded desktop-control grant: for
+that run, `gui.click`/`gui.type` are auto-approved only when they name exactly
+that foreground window, and metadata-only screen reads are auto-approved.
+Other ASK-level tools are denied. The grant expires after `--control-minutes`
+(default 5, max 15) and `--control-actions` (default 20, max 100); `Ctrl+C`
+cancels. It cannot be combined with `--interactive`.
 
 Terminal runs are recorded in `core.data_dir/sage-agent-runs.db` as metadata
 only (state, counts including failed tool calls, provider/model, timings,

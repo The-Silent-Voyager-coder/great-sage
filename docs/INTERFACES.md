@@ -481,7 +481,7 @@ Implemented in `greatsage/tools/`; every execution — AI or CLI — goes throug
 ```python
 class ToolRisk(StrEnum):     # safe | low | medium | high | critical
 class ToolCategory(StrEnum): # filesystem | process | system | shell
-                             # network | browser | gui (reserved)
+                             # network | browser | gui
 class ToolDecision(StrEnum): # allow | ask | deny  (never booleans)
 class ApprovalOutcome(StrEnum):  # approved | denied | timeout | cancelled
 
@@ -632,8 +632,12 @@ class AgentService:         # greatsage/agent/service.py
     availability: str       # "healthy" | "disabled" | "unavailable"
     def start(self, config: SageConfig) -> None: ...
     def run(self, prompt: str, *, session_id: str | None = None,
+            task_id: str | None = None,
             provider: str | None = None, model: str | None = None,
-            max_steps: int | None = None, source: str = "agent") -> AgentResult: ...
+            max_steps: int | None = None,
+            approval: ApprovalProvider | None = None,
+            system_note: str | None = None,
+            source: str = "agent") -> AgentResult: ...
     def cancel(self, task_id: str) -> None: ...
     def history(self, limit: int = 20) -> list[dict]: ...
     def history_get(self, task_id: str) -> dict | None: ...
@@ -675,10 +679,17 @@ class AgentApprovalProvider:   # greatsage/agent/approval.py
 ```text
 greatsage agent health [--config PATH] [--json]
 greatsage agent run --prompt TEXT [--session-id SID] [--provider NAME]
-                  [--model NAME] [--max-steps N] [--interactive]
+                  [--model NAME] [--max-steps N]
+                  [--interactive | --control-window TITLE]
+                  [--control-minutes N] [--control-actions N]
                   [--json] [--config PATH]
 greatsage agent history [--limit N] [--config PATH] [--json]
 ```
+
+`--control-window TITLE` installs a scoped approval provider for the run:
+clicks/typing are approved only for exactly that foreground window, plus
+metadata-only screen reads, within time and action limits. Other ASK-level
+tool calls are denied. It is mutually exclusive with `--interactive`.
 
 Exit codes: `0` completed run / healthy / history available; `1` failure
 (unavailable provider, runtime failure, non-completed state, history
