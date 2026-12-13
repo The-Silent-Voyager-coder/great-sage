@@ -57,12 +57,14 @@ Commands:
             transcribe one bounded turn
     greatsage voice speak --text TEXT [--out PATH] [--session-id ID]
             synthesize one bounded utterance (local TTS, WAV)
-    greatsage voice shortcut [--name NAME] [--remove] [--config PATH]
+    greatsage voice shortcut [--name NAME] [--remove] [--act] [--config PATH]
             install/remove a Desktop launcher for hands-free voice
-    greatsage chat [--config PATH] [--text] [--always-on] [--barge-in]
+    greatsage chat [--config PATH] [--text] [--always-on] [--act] [--barge-in]
             [--resume [ID]]   conversation loop
             (voice: mic -> transcribe -> generate -> speak -> repeat)
             (always-on: wake-word gated loop; --barge-in needs headphones)
+            (--act: spoken requests run through the agent; ASK tools ask
+             aloud for an explicit yes/no; requires --always-on)
             (text: type -> generate -> print -> repeat)
             (transcripts persist locally; --history/--show/--forget/
              --clear-history manage them, --no-history keeps a run RAM-only)
@@ -296,6 +298,11 @@ def _build_parser() -> argparse.ArgumentParser:
     chat_parser.add_argument(
         "--always-on", action="store_true",
         help="wake-gated always-on voice loop (say the wake word)",
+    )
+    chat_parser.add_argument(
+        "--act", action="store_true",
+        help="action mode: route voice requests through the bounded agent; "
+        "every ASK tool asks aloud for yes/no (requires --always-on)",
     )
     chat_parser.add_argument(
         "--barge-in", action="store_true",
@@ -854,9 +861,10 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     voice_shortcut.add_argument("--config", metavar="PATH", default=None, help="configuration file to use")  # noqa: E501
     voice_shortcut.add_argument("--json", action="store_true", help="machine-readable output")  # noqa: E501
-    voice_shortcut.add_argument("--name", default="Great Sage Voice", help="shortcut name (default: Great Sage Voice)")  # noqa: E501
+    voice_shortcut.add_argument("--name", default=None, help="shortcut name (default: Great Sage Voice; Great Sage Actions with --act)")  # noqa: E501
     voice_shortcut.add_argument("--remove", action="store_true", help="remove the shortcut instead of installing it")  # noqa: E501
     voice_shortcut.add_argument("--desktop", metavar="PATH", default=None, help="override the Desktop directory (testing/portable use)")  # noqa: E501
+    voice_shortcut.add_argument("--act", action="store_true", help="install the action-mode launcher (spoken requests + spoken approvals)")  # noqa: E501
 
     return parser
 
@@ -3257,16 +3265,19 @@ def _cmd_voice_shortcut(args: argparse.Namespace) -> int:
         remove_desktop_shortcut,
     )
 
+    act = bool(getattr(args, "act", False))
+    name = args.name or ("Great Sage Actions" if act else "Great Sage Voice")
     try:
         if args.remove:
             data = remove_desktop_shortcut(
-                name=args.name, desktop_dir=args.desktop
+                name=name, desktop_dir=args.desktop
             )
         else:
             data = install_desktop_shortcut(
                 config_path=loaded.config_path,
-                name=args.name,
+                name=name,
                 desktop_dir=args.desktop,
+                act=act,
             )
     except VoiceValidationError as exc:
         print(f"greatsage voice shortcut: {exc}", file=sys.stderr)
@@ -3279,9 +3290,15 @@ def _cmd_voice_shortcut(args: argparse.Namespace) -> int:
         else:
             print(f"No shortcut at {data['path']}")
     else:
-        print("Great Sage Voice shortcut installed")
+        print(f"{name} shortcut installed")
         print(f"  path   {data['path']}")
-        print("  double-click it, then say 'Great Sage' or 'Great Sage, <question>'")
+        if act:
+            print(
+                "  double-click it, then say 'Great Sage, open Chrome and "
+                "search ...'; risky steps ask aloud for yes or no"
+            )
+        else:
+            print("  double-click it, then say 'Great Sage' or 'Great Sage, <question>'")
     return EXIT_OK
 
 
@@ -3696,6 +3713,28 @@ def _cmd_chat(args: argparse.Namespace) -> int:
     text_mode = getattr(args, "text", False)
     device = getattr(args, "device", None)
     provider = getattr(args, "provider", None)
+    action_mode = bool(getattr(args, "act", False))
+    if action_mode:
+        if text_mode:
+            print(
+                "greatsage chat: --act is voice-only; use "
+                "'greatsage agent run --interactive' for typed actions",
+                file=sys.stderr,
+            )
+            return EXIT_INVALID
+        if not getattr(args, "always_on", False):
+            print(
+                "greatsage chat: --act requires --always-on",
+                file=sys.stderr,
+            )
+            return EXIT_INVALID
+        if getattr(args, "resume", None) is not None:
+            print(
+                "greatsage chat: --act runs independent agent requests; "
+                "--resume is not supported in action mode",
+                file=sys.stderr,
+            )
+            return EXIT_INVALID
 
     try:
         runtime = _runtime_from_args(args)
@@ -3740,6 +3779,15 @@ def _cmd_chat(args: argparse.Namespace) -> int:
             print("  hint: use --text for text-only mode", file=sys.stderr)
             voice.shutdown()
             voice = None
+            if action_mode:
+                print(
+                    "greatsage chat: --act requires a working voice pipeline",
+                    file=sys.stderr,
+                )
+                if history_store is not None:
+                    history_store.close()
+                asyncio.run(runtime.stop())
+                return EXIT_FAILURE
             # Fall through to text mode rather than failing
             text_mode = True
 
@@ -3751,6 +3799,8 @@ def _cmd_chat(args: argparse.Namespace) -> int:
                 always_on=bool(getattr(args, "always_on", False)),
                 barge_in=bool(getattr(args, "barge_in", False)),
                 history_store=history_store, resume_id=resume_id,
+                agent=runtime.agent if action_mode else None,
+                action_mode=action_mode,
             )
         except ChatHistoryError as exc:
             print(f"greatsage chat: {exc}", file=sys.stderr)

@@ -55,7 +55,12 @@ human control surface around it:
   public URLs in Chrome; `gui.click`/`gui.type` can require a foreground
   window title; `agent run --control-window TITLE` grants a time- and
   action-limited control session for one window only.
-- Full suite: **1,548 tests collected** (1,545 passed, 3 skipped); `ruff` and
+- Hands-free actions: `greatsage chat --always-on --act` routes spoken
+  requests through the bounded agent; every ASK-level tool pauses for an
+  explicit spoken "yes" or "no" after announcing the action and its redacted
+  arguments. `greatsage voice shortcut --act` puts it on the Desktop as
+  "Great Sage Actions". Default chat stays tool-free.
+- Full suite: **1,639 tests collected** (1,636 passed, 3 skipped); `ruff` and
   `mypy` clean.
 
 ## Phase 4 — Tool System

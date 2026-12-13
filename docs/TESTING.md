@@ -472,3 +472,31 @@ Coverage:
 - Live smoke on the operator machine: `browser.open` without `--approve` was
   denied by the ASK gate; with `--approve` it opened Chrome at
   `https://example.com`.
+
+## 6p. Hands-free action baseline
+
+- `tests/unit/voice/test_voice_approval.py`: strict affirmative phrases
+  (case/punctuation tolerant), every other answer denied, one speak + one
+  listen per request, redacted and bounded prompts, secret values never
+  spoken, and fail-closed audio errors that stop further prompting.
+- `tests/unit/chat/test_chat.py` (`TestVoiceActionMode`): action mode requires
+  an agent and the always-on loop; the transcript is passed as the prompt
+  with `source="voice"`, the voice system note, and a
+  `VoiceApprovalProvider`; a spoken yes approves and a no denies; final text
+  and terminal-state messages are returned for the loop to speak; agent
+  errors degrade to a short spoken apology while `StopLoop` still ends the
+  loop.
+- `tests/integration/test_cli_chat_actions.py`: `--act` requires
+  `--always-on` and refuses `--text`, exiting `2` before runtime startup.
+- `tests/integration/test_chat_action_agent.py`: a scripted provider proposes
+  `gui.click`; a spoken yes executes a recording double through the real
+  `ToolService` pipeline, and a spoken no leaves it untouched (no real mouse
+  or microphone).
+- `tests/unit/voice/test_launcher.py` + `tests/integration/test_cli_voice.py`:
+  `voice shortcut --act` installs/removes the separate "Great Sage Actions"
+  launcher and the generated `.cmd` carries `--always-on --act`; the original
+  conversation launcher is unchanged.
+- Default chat remains tool-free: existing tests assert `AIRequest.tools is
+  None`; `--act` routes through `AgentService`, never the chat generation
+  path, and tool calls still cross `ToolService.execute`.
+- No test records audio: speak/listen are injected callables.

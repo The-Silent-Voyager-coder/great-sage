@@ -635,6 +635,8 @@ OpenCode → tools/call  → ToolService.execute
 - `critical` tools remain denied; there is no direct execution path.
 - The server is started explicitly (`greatsage mcp serve --stdio`); the normal
   `greatsage chat` loop stays tool-free and never receives tool definitions.
+  `chat --always-on --act` is a separate explicit opt-in that routes through
+  the agent and a spoken approval gate, not through MCP.
 - The server writes JSON-RPC only to stdout; logs go to stderr/file logging.
 
 ## 6. Event System

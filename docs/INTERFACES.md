@@ -311,19 +311,23 @@ greatsage tools health [--config PATH] [--json]               → service + mode
 greatsage tools execute ID [key=value ...] [--approve] [--json]
                         [--session-id SID] [--config PATH] → full pipeline
 greatsage briefing [--days N] [--content] [--config PATH] [--json]
-greatsage chat [--config PATH] [--text] [--always-on] [--barge-in] [--resume [SESSION_ID]]
+greatsage chat [--config PATH] [--text] [--always-on] [--act] [--barge-in]
+        [--resume [SESSION_ID]]
         [--no-history] [--history | --show SESSION_ID | --forget SESSION_ID |
          --clear-history --yes] [--json]          → conversation loop
         (voice: mic → transcribe → generate → speak → repeat)
         (text: type → generate → print → repeat; fallback when voice unavailable)
+        (--act: --always-on only; spoken requests run through the agent and
+         every ASK tool asks aloud for an explicit yes/no)
 greatsage voice health [--config PATH] [--json]   → voice subsystem health
 greatsage voice warmup [--config PATH] [--json]   → load/cache the STT model
 greatsage voice listen (--text TEXT | --audio-path PATH) [--session-id SID]
         transcribe one bounded turn
 greatsage voice speak --text TEXT [--out PATH] [--session-id ID]
         synthesize one bounded utterance
-greatsage voice shortcut [--remove] [--name NAME] [--desktop PATH]
-        install/remove the Desktop hands-free launcher
+greatsage voice shortcut [--remove] [--name NAME] [--act] [--desktop PATH]
+        install/remove the Desktop hands-free launcher (--act installs the
+        "Great Sage Actions" action-mode launcher)
         (runs `greatsage chat --always-on`)
 greatsage schedule add|list|remove|tick|health [--config PATH] [--json]
 greatsage telegram health|listen [--once] [--for SECONDS] [--config PATH] [--json]
@@ -649,6 +653,14 @@ class AgentApprovalProvider:   # greatsage/agent/approval.py
     def approve(self, request_id: str) -> None: ...
     def reject(self, request_id: str) -> None: ...
     def has_pending(self) -> bool: ...
+    def request_approval(self, request, tool, reason) -> ApprovalOutcome: ...
+
+class VoiceApprovalProvider:   # greatsage/voice/approval.py
+    # Spoken ASK gate for `chat --always-on --act`: speaks the tool, risk,
+    # and a redacted argument summary, listens once, and approves only an
+    # explicit affirmative phrase. Silence, other speech, and audio failures
+    # deny; nothing is remembered between requests.
+    def __init__(self, *, speak, listen, announce=None): ...
     def request_approval(self, request, tool, reason) -> ApprovalOutcome: ...
 ```
 

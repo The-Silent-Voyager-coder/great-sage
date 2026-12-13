@@ -79,6 +79,30 @@ For GUI actions it directs the model to set `verify=true` and treat
 metadata-only change evidence, never pixels. Adherence is model-dependent;
 the tool security pipeline remains authoritative.
 
+### Hands-free action mode (`chat --always-on --act`)
+
+The normal conversation loop stays tool-free. Action mode is a separate,
+explicit opt-in that routes each spoken utterance through `AgentService.run`
+with `source="voice"` and `VoiceApprovalProvider`:
+
+- The transcript is untrusted data: it becomes the agent's user message and
+  never a system instruction.
+- Every ASK-level tool call pauses the run and speaks the exact tool/risk and
+  a secret-redacted argument summary; only an explicit affirmative phrase
+  ("yes", "approve", "go ahead", ...) in the following listening window
+  approves that one request. Silence, noise, "no", and every other phrase
+  deny; a missing/unclear answer never escalates.
+- The gate is one-shot: nothing is remembered between requests, there is no
+  "always allow", and a failed audio channel denies and stops prompting for
+  the rest of the run.
+- The console shows the same redacted request, so the operator can inspect
+  it even when the speaker is muted.
+- `critical` tools still never reach approval; the standard `ToolService`
+  pipeline, path checks, shell classifier, and audit events are unchanged.
+- `Ctrl+C` cancels; a voice-budget `StopLoop` ends the loop honestly.
+- The desktop shortcut installs conversation mode; `greatsage voice shortcut
+  --act` installs the separate "Great Sage Actions" launcher for action mode.
+
 ## 4. Hard Limits (config + ceilings)
 
 | Limit | Default | Ceiling |
@@ -240,5 +264,9 @@ Normal conversation (`greatsage chat`) is **not** an agent run:
   permission ruleset; OpenCode's native and MCP tools cannot execute.
 - Tool use belongs to `greatsage agent run`, plan/task execution, or an
   explicit MCP client; enabling MCP does not change chat behavior.
+- `chat --always-on --act` is the one explicit exception: the utterance is
+  routed through `AgentService` (not the chat generation path) with a spoken
+  approval provider. The chat `AIRequest` still carries `tools=None`; tool
+  calls cross `ToolService.execute` exactly like any other agent run.
 - This is a tested contract, not a prompt instruction: the chat regression
   test asserts the request carries no tool definitions.

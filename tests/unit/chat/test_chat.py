@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from greatsage.agent.models import AgentResult, AgentState
 from greatsage.chat import (
     EXIT_COMMANDS,
     MAX_HISTORY_TURNS,
@@ -19,7 +20,7 @@ from greatsage.chat import (
 )
 from greatsage.chat_history import ChatHistoryStore
 from greatsage.configuration.loader import load_config
-from greatsage.exceptions import ChatHistoryError, ProviderCapabilityError
+from greatsage.exceptions import ChatHistoryError, ProviderCapabilityError, SageError
 from greatsage.intelligence.models import (
     AIResponse,
     FinishReason,
@@ -27,6 +28,8 @@ from greatsage.intelligence.models import (
     StreamChunk,
 )
 from greatsage.intelligence.service import IntelligenceService
+from greatsage.tools.gui_tools import GuiClickTool
+from greatsage.tools.models import ApprovalOutcome, ToolRequest
 
 
 def write_config(tmp_path: Path) -> Path:
@@ -623,3 +626,154 @@ class TestRunOutput:
             assert "resumed 1 prior messages" in output
         finally:
             store.close()
+
+
+def make_agent_result(**overrides) -> AgentResult:
+    values = {
+        "task_id": "task-1",
+        "session_id": None,
+        "state": AgentState.COMPLETED,
+        "final_text": "Done.",
+    }
+    values.update(overrides)
+    return AgentResult(**values)
+
+
+class _FakeAgent:
+    def __init__(
+        self, result: AgentResult | None = None, error: Exception | None = None
+    ) -> None:
+        self.result = result or make_agent_result()
+        self.error = error
+        self.calls: list[dict] = []
+
+    def run(self, **kwargs):
+        self.calls.append(kwargs)
+        if self.error is not None:
+            raise self.error
+        return self.result
+
+
+class _ApprovingAgent(_FakeAgent):
+    def __init__(
+        self, result: AgentResult | None = None, error: Exception | None = None
+    ) -> None:
+        super().__init__(result, error)
+        self.outcome: ApprovalOutcome | None = None
+
+    def run(self, **kwargs):
+        self.calls.append(kwargs)
+        request = ToolRequest(
+            request_id="req-1",
+            tool_id="gui.click",
+            arguments={"x": 1, "y": 2, "window": "Chrome"},
+        )
+        self.outcome = kwargs["approval"].request_approval(
+            request, GuiClickTool(), "requires approval"
+        )
+        return self.result
+
+
+class TestVoiceActionMode:
+    def test_action_mode_requires_an_agent(self, tmp_path: Path) -> None:
+        cfg = load_config(write_config(tmp_path)).config
+        with pytest.raises(ValueError, match="agent"):
+            ChatSession(
+                cfg, make_mock_intelligence(), voice=make_mock_voice(),
+                always_on=True, action_mode=True,
+            )
+
+    def test_action_mode_requires_the_always_on_voice_loop(
+        self, tmp_path: Path
+    ) -> None:
+        cfg = load_config(write_config(tmp_path)).config
+        with pytest.raises(ValueError, match="always-on"):
+            ChatSession(
+                cfg, make_mock_intelligence(), text_mode=True,
+                agent=_FakeAgent(), action_mode=True,
+            )
+
+    def test_agent_turn_passes_the_voice_contract_and_approval(
+        self, tmp_path: Path
+    ) -> None:
+        cfg = load_config(write_config(tmp_path)).config
+        agent = _ApprovingAgent()
+        session = ChatSession(
+            cfg, make_mock_intelligence(), voice=make_mock_voice(),
+            always_on=True, agent=agent, action_mode=True,
+        )
+        spoken: list[str] = []
+
+        answer = session._agent_turn(
+            "click the button", speak=spoken.append, listen=lambda: "yes"
+        )
+
+        call = agent.calls[0]
+        assert call["prompt"] == "click the button"
+        assert call["source"] == "voice"
+        assert call["session_id"] == session._session_id
+        assert "voice transcript" in call["system_note"]
+        assert agent.outcome is ApprovalOutcome.APPROVED
+        assert spoken and "Approval needed" in spoken[0]
+        assert answer == "Done."
+
+    def test_agent_turn_denies_a_spoken_no(self, tmp_path: Path) -> None:
+        cfg = load_config(write_config(tmp_path)).config
+        agent = _ApprovingAgent()
+        session = ChatSession(
+            cfg, make_mock_intelligence(), voice=make_mock_voice(),
+            always_on=True, agent=agent, action_mode=True,
+        )
+
+        session._agent_turn(
+            "click the button", speak=lambda text: None, listen=lambda: "no"
+        )
+
+        assert agent.outcome is ApprovalOutcome.DENIED
+
+    def test_agent_turn_reports_a_failed_state(self, tmp_path: Path) -> None:
+        cfg = load_config(write_config(tmp_path)).config
+        agent = _FakeAgent(
+            make_agent_result(state=AgentState.FAILED, final_text=None)
+        )
+        session = ChatSession(
+            cfg, make_mock_intelligence(), voice=make_mock_voice(),
+            always_on=True, agent=agent, action_mode=True,
+        )
+
+        answer = session._agent_turn(
+            "do it", speak=lambda text: None, listen=lambda: None
+        )
+
+        assert answer == "The request failed."
+
+    def test_agent_turn_survives_an_agent_error(self, tmp_path: Path) -> None:
+        cfg = load_config(write_config(tmp_path)).config
+        agent = _FakeAgent(error=SageError("provider down"))
+        session = ChatSession(
+            cfg, make_mock_intelligence(), voice=make_mock_voice(),
+            always_on=True, agent=agent, action_mode=True,
+        )
+
+        answer = session._agent_turn(
+            "do it", speak=lambda text: None, listen=lambda: None
+        )
+
+        assert answer == "I couldn't run that request. Please try again."
+
+    def test_agent_turn_lets_a_stop_request_end_the_loop(
+        self, tmp_path: Path
+    ) -> None:
+        from greatsage.voice.always_on import StopLoop
+
+        cfg = load_config(write_config(tmp_path)).config
+        agent = _FakeAgent(error=StopLoop("budget exhausted"))
+        session = ChatSession(
+            cfg, make_mock_intelligence(), voice=make_mock_voice(),
+            always_on=True, agent=agent, action_mode=True,
+        )
+
+        with pytest.raises(StopLoop):
+            session._agent_turn(
+                "do it", speak=lambda text: None, listen=lambda: None
+            )

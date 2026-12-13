@@ -197,9 +197,12 @@ The supported bridge is a local MCP server:
 - Stdio has no approval provider, so `ASK` fails closed. Do not add
   shell/write/gui tools without a separate approval design.
 - Use MCP only for coding/agent sessions. `greatsage chat` is tool-free by
-  contract and never consults the MCP server. When chat is routed through
-  OpenCode, the provider creates the session with a deny-all permission
-  ruleset, so OpenCode's native and MCP tools cannot execute.
+  contract and never consults the MCP server. The one explicit exception is
+  `chat --always-on --act`, which routes the utterance through
+  `AgentService` (not the chat generation path) and a spoken approval gate;
+  it still never attaches MCP tools to a chat request. When chat is routed
+  through OpenCode, the provider creates the session with a deny-all
+  permission ruleset, so OpenCode's native and MCP tools cannot execute.
 - In OpenCode, keep the MCP configuration scoped to the executor/agent
   profile rather than a normal conversation profile where possible.
 - OpenCode's own tools and Great Sage MCP tools should not be treated as

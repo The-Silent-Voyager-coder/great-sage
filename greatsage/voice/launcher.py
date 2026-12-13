@@ -2,8 +2,10 @@
 
 The launcher is a plain ``.cmd`` file on the user's Desktop. Double-clicking
 it starts ``greatsage chat --always-on`` in a console window, so the operator
-can say the wake word and talk without opening a terminal first. It creates
-no service, no scheduled task, and no hidden background process: closing the
+can say the wake word and talk without opening a terminal first. With
+``act=True`` it starts the action-mode loop (``--act``), where spoken requests
+run through the agent and risky steps ask aloud for yes or no. It creates no
+service, no scheduled task, and no hidden background process: closing the
 window (or saying "exit") ends the session.
 """
 
@@ -36,11 +38,14 @@ def build_launcher_script(
     app_root: str | Path,
     config_path: str | Path | None = None,
     name: str = DEFAULT_SHORTCUT_NAME,
+    act: bool = False,
 ) -> str:
     """Return the ``.cmd`` body for a hands-free voice session."""
     command = (
         f"{_quote(str(python))} -m greatsage chat --always-on"
     )
+    if act:
+        command += " --act"
     if config_path is not None:
         command += f" --config {_quote(str(config_path))}"
     lines = [
@@ -85,6 +90,7 @@ def install_desktop_shortcut(
     desktop_dir: str | Path | None = None,
     python: str | None = None,
     app_root: str | Path | None = None,
+    act: bool = False,
 ) -> dict[str, Any]:
     """Write ``<name>.cmd`` to the Desktop; returns a JSON-safe summary."""
     clean = _clean_name(name)
@@ -102,6 +108,7 @@ def install_desktop_shortcut(
         app_root=root,
         config_path=config_path,
         name=clean,
+        act=act,
     )
     target.write_bytes(script.encode("utf-8"))
     return {
@@ -110,6 +117,7 @@ def install_desktop_shortcut(
         "name": clean,
         "app_root": str(root),
         "config": str(config_path) if config_path is not None else None,
+        "act": act,
     }
 
 
