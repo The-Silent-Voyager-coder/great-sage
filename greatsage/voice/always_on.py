@@ -46,12 +46,15 @@ class AlwaysOnVoiceLoop:
     - ``wake_check(text) -> tuple[bool, str]``: whether the text carries the
       wake phrase, plus the remainder after it.
     - ``reply(text) -> str | None``: the assistant answer (``None`` = none).
-    - ``speak(text) -> None``: blocking playback of one reply.
+    - ``speak(text) -> bool | None``: blocking playback of one reply;
+      returning False means playback was interrupted (barge-in).
     - ``stop_playback() -> None``: interrupt the in-flight playback.
     - ``barge_detected() -> bool``: True while the operator is speaking over
       the reply.
     - ``is_exit(text) -> bool`` (optional): end-command check.
     - ``on_mode(mode) -> None`` (optional): status transitions.
+    - ``on_wake() -> None`` (optional): acknowledge a wake phrase that carried
+      no command (e.g. speak "Yes?"), before listening for the question.
     """
 
     def __init__(
@@ -60,11 +63,12 @@ class AlwaysOnVoiceLoop:
         listen: Callable[[], str | None],
         wake_check: Callable[[str], tuple[bool, str]],
         reply: Callable[[str], str | None],
-        speak: Callable[[str], None],
+        speak: Callable[[str], bool | None],
         stop_playback: Callable[[], None],
         barge_detected: Callable[[], bool],
         is_exit: Callable[[str], bool] | None = None,
         on_mode: Callable[[LoopMode], None] | None = None,
+        on_wake: Callable[[], None] | None = None,
         max_turns: int = 100,
         max_idle_turns: int = 2,
         max_empty_windows: int = 50,
@@ -78,6 +82,7 @@ class AlwaysOnVoiceLoop:
         self._barge_detected = barge_detected
         self._is_exit = is_exit or (lambda _text: False)
         self._on_mode = on_mode
+        self._on_wake = on_wake
         self._max_turns = max(1, max_turns)
         self._max_idle_turns = max(1, max_idle_turns)
         self._max_empty_windows = max(1, max_empty_windows)
@@ -115,6 +120,9 @@ class AlwaysOnVoiceLoop:
                             mode = LoopMode.STOPPED
                             break
                         turns += 1
+                    else:
+                        # Wake phrase alone: acknowledge before listening.
+                        self._emit_wake()
                     continue
 
                 # CONVERSING
@@ -187,3 +195,10 @@ class AlwaysOnVoiceLoop:
                 self._on_mode(mode)
             except Exception as exc:  # status callbacks never break the loop
                 log.debug("mode callback failed: %s", exc)
+
+    def _emit_wake(self) -> None:
+        if self._on_wake is not None:
+            try:
+                self._on_wake()
+            except Exception as exc:  # acknowledgements never break the loop
+                log.debug("wake callback failed: %s", exc)

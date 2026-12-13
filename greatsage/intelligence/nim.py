@@ -34,6 +34,7 @@ from greatsage.intelligence.models import (
     AIResponse,
     FinishReason,
     Message,
+    StreamChunk,
     TokenUsage,
     ToolCall,
     ToolCallPart,
@@ -149,7 +150,12 @@ class NimProvider(AIProvider):
             model_ids = (self._model,)
         return ProviderCapabilities(
             capabilities=frozenset(
-                {Capability.TEXT_GENERATION, Capability.TOOL_CALLING, Capability.REMOTE}
+                {
+                    Capability.TEXT_GENERATION,
+                    Capability.STREAMING,
+                    Capability.TOOL_CALLING,
+                    Capability.REMOTE,
+                }
             ),
             model_ids=model_ids,
         )
@@ -339,6 +345,88 @@ class NimProvider(AIProvider):
             metadata=metadata,
         )
 
+    async def stream(self, request: AIRequest) -> Any:
+        """Yield text deltas from NIM's OpenAI-compatible SSE stream.
+
+        Tool calls are not streamed by this adapter; voice chat is tool-free,
+        and the agent loop keeps using the non-streaming ``generate`` path.
+        """
+        self._require_ready()
+        if request.tools:
+            raise ProviderError("nim streaming does not support tool calls")
+        key = self._read_key()
+        if key is None:
+            raise ProviderUnavailableError(
+                f"nim requires environment variable {self._api_key_env}"
+            )
+        body = self._chat_body(request, ToolNameMap(()))
+        body["stream"] = True
+        finish_reason = FinishReason.STOP
+        usage: TokenUsage | None = None
+        try:
+            for line in transport.request_lines(
+                self._base_url + "/chat/completions",
+                method="POST",
+                body=body,
+                headers={
+                    "Authorization": f"Bearer {key}",
+                    "Content-Type": "application/json",
+                    "Accept": "text/event-stream",
+                },
+                timeout=request.timeout or self._timeout,
+                default_timeout=self._timeout,
+            ):
+                payload = line.strip()
+                if not payload or payload.startswith(":"):
+                    continue
+                if payload.startswith("data:"):
+                    payload = payload[5:].strip()
+                if not payload:
+                    continue
+                if payload == "[DONE]":
+                    break
+                try:
+                    data = json.loads(payload)
+                except ValueError:
+                    continue
+                if not isinstance(data, dict):
+                    continue
+                if data.get("error"):
+                    yield StreamChunk.error_chunk(str(data["error"]))
+                    return
+                raw_usage = data.get("usage")
+                if isinstance(raw_usage, dict):
+                    usage = self._usage(raw_usage)
+                choices = data.get("choices")
+                if not isinstance(choices, list) or not choices:
+                    continue
+                choice = choices[0] if isinstance(choices[0], dict) else {}
+                delta = choice.get("delta")
+                if isinstance(delta, dict):
+                    content = delta.get("content")
+                    if isinstance(content, str) and content:
+                        yield StreamChunk.text_delta(content)
+                raw_finish = choice.get("finish_reason")
+                if isinstance(raw_finish, str):
+                    finish_reason = _map_finish_reason(raw_finish)
+        except transport.HTTPErrorStatus as exc:
+            if exc.status in (401, 403):
+                self._set_state(ProviderState.UNAVAILABLE, "api key rejected")
+                raise ProviderUnavailableError(
+                    f"nim rejected the api key (HTTP {exc.status})"
+                ) from exc
+            if exc.status == 429:
+                raise ProviderError("nim rate limit reached (HTTP 429)") from exc
+            raise ProviderError(f"nim stream failed (HTTP {exc.status})") from exc
+        except urllib.error.URLError as exc:
+            self._set_state(ProviderState.UNAVAILABLE, "connection failed")
+            raise ProviderUnavailableError(
+                f"nim unreachable: {getattr(exc, 'reason', exc)}"
+            ) from exc
+        except Exception as exc:
+            raise ProviderError(f"nim stream failed: {exc}") from exc
+        yield StreamChunk.completion(finish_reason, usage=usage)
+
     @staticmethod
     def _usage(raw: Any) -> TokenUsage | None:
         if not isinstance(raw, dict):
@@ -368,6 +456,11 @@ class NimProvider(AIProvider):
         }
         if request.temperature is not None:
             body["temperature"] = request.temperature
+        # Voice chat sets think=False so the model answers immediately instead
+        # of spending seconds on an internal reasoning trace first.
+        think = request.metadata.get("think")
+        if isinstance(think, bool):
+            body["chat_template_kwargs"] = {"enable_thinking": think}
         if request.tools:
             body["tools"] = [
                 {

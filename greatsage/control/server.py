@@ -639,7 +639,10 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _authorized(self) -> bool:
         supplied = self.headers.get("X-GreatSage-Token")
-        if supplied is None or not secrets.compare_digest(supplied, self._state.token):
+        if supplied is None or not secrets.compare_digest(
+            supplied.encode("utf-8", "replace"),
+            self._state.token.encode("utf-8"),
+        ):
             self._send_json(403, {"error": "forbidden"})
             return False
         return True

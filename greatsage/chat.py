@@ -16,11 +16,16 @@ Events carry ids/lengths only, never audio bytes or transcript content.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import queue
+import re
 import struct
 import threading
 import time
 import uuid
+from collections import deque
+from collections.abc import Callable
 
 from greatsage.chat_history import ChatHistoryStore
 from greatsage.configuration.model import SageConfig
@@ -48,6 +53,13 @@ SYSTEM_PROMPT = (
     "running locally on their machine — no cloud, no corporation, just you and them."
 )
 
+SPOKEN_STYLE_PROMPT = (
+    "This reply is being spoken aloud in a live voice conversation. "
+    "Answer in one to three short, plain sentences. "
+    "No markdown, lists, code blocks, emoji, or stage directions. "
+    "Write exactly what a person would say, with natural punctuation."
+)
+
 # Audio recording parameters (matches 16 kHz STT expectations)
 SAMPLE_RATE = 16000
 CHANNELS = 1
@@ -56,12 +68,26 @@ CHUNK_SECONDS = 0.1
 MAX_RECORD_SECONDS = 30
 SILENCE_THRESHOLD = 60  # RMS threshold for silence detection (mic is quiet)
 SILENCE_TIMEOUT = 2.0  # seconds of silence to stop recording (longer to avoid cutoff)
+SPEECH_ONSET_BLOCKS = 2  # consecutive loud blocks before recording starts
+PRE_ROLL_SECONDS = 1.0  # audio kept before the detected speech onset
 
 # Session limits
 MAX_HISTORY_TURNS = 20  # keep last N exchanges in context
 MAX_TURNS = 100  # hard cap per session
 
 EXIT_COMMANDS = frozenset({"exit", "quit", "goodbye", "bye", "stop", "shut down"})
+
+
+def normalize_exit_command(text: str) -> str:
+    """Normalize STT text before an exit-command comparison.
+
+    Whisper returns ``"Goodbye."`` or ``"Stop!"`` while the command set holds
+    plain words. Keep only letters, digits, and spaces so punctuation and
+    casing never turn an exit into a prompt (``"stop the music"`` stays a
+    prompt because the full phrase is still not in the set).
+    """
+    cleaned = re.sub(r"[^a-z0-9\s]+", " ", text.lower())
+    return " ".join(cleaned.split())
 
 
 def _native_rate(device: int | None) -> tuple[int, int]:
@@ -124,6 +150,33 @@ def _strip_wake(text: str, keyword: str) -> str:
     return ""
 
 
+_SENTENCE_BOUNDARY = re.compile(r"(?<=[.!?])\s+(?=[\"'A-Z])")
+
+
+def _speech_text(text: str) -> str:
+    """Strip markdown and URLs so TTS speaks prose, not punctuation."""
+    cleaned = re.sub(r"```.*?```", " ", text, flags=re.DOTALL)
+    cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", cleaned)
+    cleaned = re.sub(r"https?://\S+", " ", cleaned)
+    cleaned = re.sub(r"[*_#`>~]+", " ", cleaned)
+    return " ".join(cleaned.split()).strip()
+
+
+def _split_sentences(buffer: str) -> tuple[list[str], str]:
+    """Return complete sentences and the trailing unfinished remainder."""
+    matches = list(_SENTENCE_BOUNDARY.finditer(buffer))
+    if not matches:
+        return [], buffer
+    sentences: list[str] = []
+    start = 0
+    for match in matches:
+        sentence = buffer[start : match.start()].strip()
+        if sentence:
+            sentences.append(sentence)
+        start = match.end()
+    return sentences, buffer[start:]
+
+
 class _MicBargeMonitor:
     """Sustained-speech detector used for barge-in during playback.
 
@@ -138,10 +191,13 @@ class _MicBargeMonitor:
         *,
         threshold: float = SILENCE_THRESHOLD,
         blocks_needed: int = 3,
+        ignore_seconds: float = 0.0,
     ) -> None:
         self._device = device
         self._threshold = threshold
         self._blocks_needed = max(1, blocks_needed)
+        self._ignore_seconds = max(0.0, ignore_seconds)
+        self._ignore_until = 0.0
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._hit = False
@@ -149,6 +205,7 @@ class _MicBargeMonitor:
     def start(self) -> None:
         self._stop.clear()
         self._hit = False
+        self._ignore_until = time.monotonic() + self._ignore_seconds
         self._thread = threading.Thread(target=self._poll, name="greatsage-barge", daemon=True)
         self._thread.start()
 
@@ -177,6 +234,9 @@ class _MicBargeMonitor:
                 streak = 0
                 while not self._stop.is_set():
                     data, _overflowed = stream.read(block)
+                    if time.monotonic() < self._ignore_until:
+                        streak = 0
+                        continue
                     if _rms(data.tobytes()) >= self._threshold:
                         streak += 1
                         if streak >= self._blocks_needed:
@@ -187,28 +247,46 @@ class _MicBargeMonitor:
             log.debug("barge monitor unavailable: %s", exc)
 
 
-def record_from_mic(device: int | None = None) -> bytes | None:
-    """Record from microphone until silence. Returns WAV bytes or None if too short.
+def record_from_mic(
+    device: int | None = None,
+    *,
+    max_wait_seconds: float = MAX_RECORD_SECONDS,
+    max_seconds: float = MAX_RECORD_SECONDS,
+    silence_timeout: float = SILENCE_TIMEOUT,
+    quiet: bool = False,
+) -> bytes | None:
+    """Record one utterance, starting at the detected speech onset.
 
-    Uses a single persistent InputStream at the device's native rate
-    (open/close churn returns zeros on some drivers), then resamples
-    to 16kHz mono for Whisper.
+    Waits up to ``max_wait_seconds`` for speech, keeps a 1 s pre-roll so the
+    first syllable is never clipped, then records until ``silence_timeout``
+    seconds of quiet (bounded by ``max_seconds``). Returns WAV bytes or None
+    when no speech was captured. ``quiet`` suppresses the per-window status
+    line used by the always-on loop.
     """
     import sounddevice as sd
 
-    print("  listening...", end="", flush=True)
+    if not quiet:
+        print("  listening...", end="", flush=True)
 
     try:
         native_rate, native_ch = _native_rate(device)
     except Exception as exc:
-        print(f"\n  (mic error: {exc})")
+        if not quiet:
+            print(f"\n  (mic error: {exc})")
         return None
 
     block = max(1, int(native_rate * CHUNK_SECONDS))
+    pre_roll: deque[bytes] = deque(
+        maxlen=max(1, int(PRE_ROLL_SECONDS / CHUNK_SECONDS))
+    )
     raw_chunks: list[bytes] = []
+    speech_streak = 0
     silence_start = None
-    has_speech = False  # only apply silence timeout after first speech
+    speech_started = None
     started = time.monotonic()
+    wait_limit = max(0.5, float(max_wait_seconds))
+    record_limit = max(0.3, float(max_seconds))
+    silence_limit = max(0.2, float(silence_timeout))
 
     try:
         with sd.InputStream(
@@ -219,38 +297,60 @@ def record_from_mic(device: int | None = None) -> bytes | None:
             blocksize=block,
         ) as stream:
             while True:
-                elapsed = time.monotonic() - started
-                if elapsed > MAX_RECORD_SECONDS:
+                now = time.monotonic()
+                if speech_started is None:
+                    if now - started >= wait_limit:
+                        break
+                elif now - speech_started >= record_limit:
                     break
 
                 data, _overflowed = stream.read(block)
                 chunk = data.tobytes()
-                raw_chunks.append(chunk)
-
                 rms = _rms(chunk)
+
+                if speech_started is None:
+                    pre_roll.append(chunk)
+                    if rms >= SILENCE_THRESHOLD:
+                        speech_streak += 1
+                        if speech_streak >= SPEECH_ONSET_BLOCKS:
+                            speech_started = now
+                            raw_chunks.extend(pre_roll)
+                            pre_roll.clear()
+                    else:
+                        speech_streak = 0
+                    continue
+
+                raw_chunks.append(chunk)
                 if rms >= SILENCE_THRESHOLD:
-                    has_speech = True
                     silence_start = None
-                elif has_speech:
-                    if silence_start is None:
-                        silence_start = time.monotonic()
-                    elif time.monotonic() - silence_start > SILENCE_TIMEOUT:
-                        break
+                elif silence_start is None:
+                    silence_start = now
+                elif now - silence_start > silence_limit:
+                    break
     except KeyboardInterrupt:
-        print("\n  (interrupted)")
+        if not quiet:
+            print("\n  (interrupted)")
         return None
     except Exception as exc:
-        print(f"\n  (mic error: {exc})")
+        if not quiet:
+            print(f"\n  (mic error: {exc})")
         return None
 
-    print(" done")
+    if speech_started is None or not raw_chunks:
+        if not quiet:
+            print(" no speech")
+        return None
+
+    if not quiet:
+        print(" done")
 
     raw_pcm = b"".join(raw_chunks)
     pcm16 = _resample_mono(raw_pcm, native_rate, native_ch)
 
     total_seconds = len(pcm16) / (SAMPLE_RATE * SAMPLE_WIDTH * CHANNELS)
     if total_seconds < 0.3:
-        print("  (too short, try again)")
+        if not quiet:
+            print("  (too short, try again)")
         return None
 
     # Build WAV manually (always 16kHz mono after resample)
@@ -373,6 +473,7 @@ class ChatSession:
         device: int | None = None,
         provider: str | None = None,
         always_on: bool = False,
+        barge_in: bool = False,
         history_store: ChatHistoryStore | None = None,
         resume_id: str | None = None,
     ) -> None:
@@ -383,6 +484,7 @@ class ChatSession:
         self._device = device
         self._provider = provider
         self._always_on = always_on
+        self._barge_in = barge_in
         self._history: list[Message] = [Message.system(SYSTEM_PROMPT)]
         self._history_store = history_store
         self._history_broken = False
@@ -437,7 +539,7 @@ class ChatSession:
         except Exception as exc:  # persistence is optional by design
             self._disable_history(exc)
 
-    def _generate(self, user_text: str) -> str | None:
+    def _generate(self, user_text: str, *, spoken: bool = False) -> str | None:
         """Send user text to the LLM and return the reply, or None on error."""
         self._history.append(Message.user(user_text))
         self._record("user", user_text)
@@ -449,6 +551,7 @@ class ChatSession:
         request = AIRequest(
             request_id=f"chat_{uuid.uuid4().hex[:8]}",
             messages=list(self._history),
+            system_prompt=SPOKEN_STYLE_PROMPT if spoken else None,
             # Normal conversation is tool-free by contract. Tool use belongs
             # to the bounded agent (`greatsage agent run`) or an MCP client,
             # never to the chat loop.
@@ -469,6 +572,107 @@ class ChatSession:
             self._history.append(Message.assistant(reply))
             self._record("assistant", reply)
         return reply or None
+
+    def _stream_reply(
+        self, user_text: str, speak_chunk: Callable[[str], bool]
+    ) -> str | None:
+        """Generate and speak sentence-by-sentence while the model streams.
+
+        The provider stream runs on a worker thread, so synthesis and playback
+        of the first sentence overlap with generation of the rest. A failed
+        speech attempt stops further playback but the full text is still
+        recorded. Returns the full reply, or None when nothing was generated.
+        """
+        self._history.append(Message.user(user_text))
+        self._record("user", user_text)
+        meta: dict = {"source": "chat", "session_id": self._session_id, "think": False}
+        if self._provider:
+            meta["provider"] = self._provider
+        request = AIRequest(
+            request_id=f"chat_{uuid.uuid4().hex[:8]}",
+            messages=list(self._history),
+            system_prompt=SPOKEN_STYLE_PROMPT,
+            tools=None,
+            metadata=meta,
+        )
+        events: queue.Queue = queue.Queue()
+
+        def producer() -> None:
+            async def consume() -> None:
+                try:
+                    async for chunk in self._intelligence.stream(request):
+                        if chunk.kind == "text" and chunk.text:
+                            events.put(("text", chunk.text))
+                        elif chunk.kind == "error":
+                            events.put(("error", chunk.error or "stream failed"))
+                            return
+                        elif chunk.kind == "completion":
+                            break
+                    events.put(("done", ""))
+                except Exception as exc:
+                    events.put(("error", str(exc)))
+
+            asyncio.run(consume())
+
+        thread = threading.Thread(
+            target=producer, name="greatsage-stream", daemon=True
+        )
+        thread.start()
+        buffer = ""
+        full = ""
+        speaking = True
+        stream_error: str | None = None
+        try:
+            while True:
+                kind, value = events.get()
+                if kind == "text":
+                    buffer += value
+                    full += value
+                    sentences, buffer = _split_sentences(buffer)
+                    for sentence in sentences:
+                        clean = _speech_text(sentence)
+                        if clean and speaking and not speak_chunk(clean):
+                            speaking = False
+                elif kind == "error":
+                    stream_error = value
+                    break
+                else:
+                    break
+            if speaking and buffer.strip():
+                clean = _speech_text(buffer)
+                if clean:
+                    speak_chunk(clean)
+        finally:
+            thread.join(timeout=2.0)
+        reply = full.strip()
+        if not reply and stream_error is not None:
+            # Providers without the STREAMING capability (for example the
+            # OpenCode adapter) raise a capability error. Fall back to one
+            # blocking generation so voice never goes silent.
+            try:
+                response = self._intelligence.generate(request)
+            except SageError as exc:
+                print(f"  (generation failed: {stream_error}; fallback failed: {exc})")
+            else:
+                reply = (response.content or "").strip()
+                if reply:
+                    self._speak_text(reply, speak_chunk)
+        if reply:
+            self._history.append(Message.assistant(reply))
+            self._record("assistant", reply)
+        else:
+            self._history.pop()
+        return reply or None
+
+    @staticmethod
+    def _speak_text(text: str, speak_chunk: Callable[[str], bool]) -> bool:
+        """Speak a complete reply sentence-by-sentence; False on barge-in."""
+        sentences, remainder = _split_sentences(text)
+        for sentence in [*sentences, remainder]:
+            clean = _speech_text(sentence)
+            if clean and not speak_chunk(clean):
+                return False
+        return True
 
     def _trim_history(self) -> None:
         """Trim conversation history to stay within context budget."""
@@ -524,7 +728,7 @@ class ChatSession:
 
     def _process_input(self, user_text: str) -> bool:
         """Shared logic: check exit, generate, optionally speak. Returns False to stop."""
-        lower = user_text.lower().strip()
+        lower = normalize_exit_command(user_text)
         if lower in EXIT_COMMANDS:
             print("  great sage: Goodbye!")
             return False
@@ -555,7 +759,7 @@ class ChatSession:
         return True
 
     def _run_always_on(self) -> None:
-        """Wake-gated conversation loop with barge-in (gate 2).
+        """Wake-gated conversation loop with optional barge-in (gate 2).
 
         Reuses the real mic recording, VoiceService STT/TTS, and
         IntelligenceService; the loop logic itself lives in
@@ -565,11 +769,30 @@ class ChatSession:
 
         voice = self._voice
         assert voice is not None, "always-on mode requires a voice service"
-        monitor = _MicBargeMonitor(device=self._device)
-        print("  always-on: say the wake word to start; 'exit' ends the session")
+        monitor = (
+            _MicBargeMonitor(device=self._device, ignore_seconds=0.6)
+            if self._barge_in
+            else None
+        )
+
+        print("  warming voice...", end="", flush=True)
+        try:
+            voice.warmup_tts()
+        except Exception as exc:
+            print(f"\n  (voice warmup failed: {exc})")
+        else:
+            print(" ready")
+        print("  say 'Great Sage' to begin, or 'Great Sage, <question>' in one breath.")
+        print("  say 'exit' or 'goodbye' to end; Ctrl+C stops listening.")
 
         def listen() -> str | None:
-            wav = record_from_mic(device=self._device)
+            wav = record_from_mic(
+                device=self._device,
+                max_wait_seconds=6.0,
+                max_seconds=20.0,
+                silence_timeout=1.2,
+                quiet=True,
+            )
             if wav is None:
                 return None
             wav = _amplify_wav(wav)
@@ -593,33 +816,50 @@ class ChatSession:
 
         def reply(text: str) -> str | None:
             print(f"  you: {text}")
-            answer = self._generate(text)
+            answer = self._stream_reply(text, speak)
             if answer:
                 print(f"  great sage: {answer}")
                 self._trim_history()
-            return answer
+            # Speech already happened sentence-by-sentence while streaming.
+            return None
 
-        def speak(text: str) -> None:
+        def speak(text: str) -> bool:
             audio_file = self._chat_dir / f"turn_{self._turn:04d}.wav"
             self._turn += 1
-            voice.speak(text, session_id=self._session_id, output_path=str(audio_file))
-            monitor.start()
+            try:
+                voice.speak(
+                    text, session_id=self._session_id, output_path=str(audio_file)
+                )
+            except Exception as exc:
+                print(f"  (speech failed: {exc})")
+                return False
+            if monitor is not None:
+                monitor.start()
             try:
                 if audio_file.is_file():
                     play_audio(audio_file.read_bytes())
+            except Exception as exc:
+                log.debug("audio playback failed: %s", exc)
+                return False
             finally:
-                monitor.stop()
+                if monitor is not None:
+                    monitor.stop()
+            return monitor is None or not monitor.detected()
 
         def stop_playback() -> None:
             import sounddevice as sd
 
             sd.stop()
 
+        def on_wake() -> None:
+            print("  great sage: Yes?")
+            speak("Yes?")
+
         def on_mode(mode: LoopMode) -> None:
             if mode is LoopMode.WAKE:
-                print("  (wake mode — say the wake word)")
+                print("  (wake mode - say 'Great Sage')")
             elif mode is LoopMode.CONVERSING:
-                print("  (listening)")
+                print("  (listening - ask your question)")
 
         loop = AlwaysOnVoiceLoop(
             listen=listen,
@@ -627,9 +867,14 @@ class ChatSession:
             reply=reply,
             speak=speak,
             stop_playback=stop_playback,
-            barge_detected=monitor.detected,
-            is_exit=lambda text: text.lower().strip() in EXIT_COMMANDS,
+            barge_detected=(
+                monitor.detected if monitor is not None else (lambda: False)
+            ),
+            is_exit=lambda text: normalize_exit_command(text) in EXIT_COMMANDS,
             on_mode=on_mode,
+            on_wake=on_wake,
+            max_idle_turns=3,
+            max_empty_windows=300,
             max_turns=max(1, MAX_TURNS - self._turn),
         )
         loop.run()

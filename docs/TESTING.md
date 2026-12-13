@@ -418,3 +418,35 @@ Coverage:
 - Real-runtime smoke: `chat --text` against local Ollama persisted one
   exchange, `--show` printed it, `--resume` answered a follow-up with prior
   context, and `--clear-history --yes` removed it.
+
+## 6n. Natural hands-free voice baseline
+
+- **1,548 tests collected** (1,545 passed, 3 skipped); `ruff` + `mypy` clean
+  (156 source files). New suites:
+  `tests/unit/voice/test_kokoro_tts.py` (hermetic fake engine: CUDA DLL
+  discovery, CPU selection, 24 kHz WAV/RIFF metadata, language selection,
+  missing model files, warmup) and `tests/unit/voice/test_launcher.py`
+  (path/name validation, `.cmd` content, install/remove, no overwrite).
+- `tests/unit/voice/test_faster_whisper.py` covers `resample_pcm16` for
+  22.05/24/48 kHz mono and stereo input, so Kokoro/TTS and arbitrary mic
+  rates reach Whisper's 16 kHz contract.
+- `tests/unit/voice/test_always_on.py` covers the bare-wake acknowledgment
+  ("Yes?") and the existing wake/one-breath/idle/barge paths.
+- `tests/unit/chat/test_chat.py` covers spoken-style prompting,
+  sentence-by-sentence streaming, the blocking fallback for providers without
+  `STREAMING`, barge-in stopping later sentences, and punctuation-tolerant
+  exit commands (`Goodbye.` / `STOP!` / `Shut down!`) while "Stop the music."
+  remains a prompt.
+- `tests/unit/intelligence/test_nim.py` covers SSE deltas, usage/finish
+  parsing, `chat_template_kwargs: {"enable_thinking": false}`, and the
+  streaming tool-call rejection.
+- `tests/unit/control/test_control_server.py` proves a non-ASCII token header
+  returns a clean 403 instead of killing the handler thread.
+- `tests/unit/mcp/test_mcp_protocol.py` proves `RecursionError` becomes a
+  JSON-RPC parse error and that stdin is reconfigured with
+  `errors="replace"` for invalid UTF-8.
+- `tests/integration/test_cli_voice.py` covers `voice shortcut` install and
+  removal through the real CLI.
+- No test loads a real model or captures audio; Kokoro synthesis was verified
+  separately on the operator machine (GPU `CUDAExecutionProvider`, ~0.4–0.9 s
+  per sentence) and the 24 kHz output was transcribed back word-for-word.

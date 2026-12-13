@@ -1,9 +1,10 @@
 """Backend factories: config engine names -> managers (real or mock).
 
-Real engines: `faster-whisper` (STT), `piper` (TTS), `fuzzy`/`keyword`
-wake matchers. Placeholder engines: `mock` (deterministic), and the legacy
-`offline` names — for STT/TTS they map to unavailable placeholders; both
-report unavailable with an explicit reason (never a silent mock substitute).
+Real engines: `faster-whisper` (STT), `piper`/`kokoro` (TTS),
+`fuzzy`/`keyword` wake matchers. Placeholder engines: `mock` (deterministic),
+and the legacy `offline` names — for STT/TTS they map to unavailable
+placeholders; both report unavailable with an explicit reason (never a
+silent mock substitute).
 
 Unknown engine names raise VoiceValidationError (explicit, never a silent
 fallback). Missing packages or model files do NOT raise here — the backend
@@ -23,7 +24,12 @@ from greatsage.voice.stt import (
     OfflineSTTBackend,
     STTManager,
 )
-from greatsage.voice.tts import MockTTSBackend, PiperTTSBackend, TTSManager
+from greatsage.voice.tts import (
+    KokoroTTSBackend,
+    MockTTSBackend,
+    PiperTTSBackend,
+    TTSManager,
+)
 from greatsage.voice.wakeword import FuzzyWakeDetector, KeywordWakeDetector, WakeWordDetector
 
 
@@ -63,6 +69,11 @@ def build_tts_manager(config: SageConfig, limits: VoiceLimits) -> TTSManager:
     if engine == "piper":
         onnx, voice_config = piper_voice_paths(config.core.models_dir, config.voice.tts.voice)
         return TTSManager(limits, PiperTTSBackend(onnx, voice_config))
+    if engine in ("kokoro", "kokoro-onnx"):
+        return TTSManager(
+            limits,
+            KokoroTTSBackend(config.core.models_dir, config.voice.tts.voice),
+        )
     if engine == "offline":
         from greatsage.voice.tts import OfflineTTSBackend
 

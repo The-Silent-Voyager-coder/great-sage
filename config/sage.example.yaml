@@ -215,7 +215,10 @@ voice:
   # Mocks by default (deterministic, no downloads). Real local engines:
   # stt faster-whisper (Whisper model name like "base.en"; run
   #     `greatsage voice warmup` once to cache it under {models_dir}/whisper/),
-  # tts piper (voice in {models_dir}/piper/),
+  # tts kokoro (Kokoro-82M ONNX + voices in {models_dir}/kokoro/;
+  #     `af_heart` is a warm American female voice; GPU-accelerated when
+  #     onnxruntime-gpu and the CUDA runtime DLLs are installed),
+  # tts piper (legacy voice in {models_dir}/piper/),
   # wake_word fuzzy (stdlib, tolerant text match). Missing pieces report
   # unavailable in `voice health` instead of failing silently.
   wake_word:

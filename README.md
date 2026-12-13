@@ -20,7 +20,7 @@ long-running objectives, and recover from failures.
 
 ---
 
-## Current Status (October 2026)
+## Current Status (December 2026)
 
 Phases 1–10 are implemented. The current focus is the trust layer and the
 human control surface around it:
@@ -46,7 +46,12 @@ human control surface around it:
   completions with native tool calls, key from the environment, disabled by
   default; measured at ~1–4 s per agent run with the default
   `nvidia/nemotron-3.5-lightning-30b-a3b`.
-- Full suite: **1,425 tests collected** (1,422 passed, 3 skipped); `ruff` and
+- Natural hands-free voice: Kokoro-82M `af_heart` TTS (GPU-accelerated,
+  CPU fallback) + faster-whisper STT, a wake-gated loop
+  (`greatsage chat --always-on`) with sentence-by-sentence streaming speech,
+  optional barge-in for headphones, "Yes?" wake acknowledgment, and a Desktop
+  shortcut (`greatsage voice shortcut`).
+- Full suite: **1,548 tests collected** (1,545 passed, 3 skipped); `ruff` and
   `mypy` clean.
 
 ## Phase 4 — Tool System
@@ -83,8 +88,8 @@ foundation; Phase 4 adds the permissioned tool system on top of all three:
   to `unavailable` while the rest of the runtime keeps working
 - **CLI**: `greatsage tools list|info|health|execute [--json] [--approve]`
 - **Minimal dependencies**: Phase 4 core is stdlib-only + PyYAML; roadmap
-  voice/chat adds justified local-only deps (faster-whisper, piper-tts,
-  sounddevice, numpy — see `docs/DEPENDENCY_POLICY.md` §5)
+  voice/chat adds justified local-only deps (faster-whisper, kokoro-onnx,
+  piper-tts legacy, sounddevice, numpy — see `docs/DEPENDENCY_POLICY.md` §5)
 
 ## Phase 5A — Agent Loop
 
@@ -117,7 +122,7 @@ Phase 5A adds the bounded, auditable AI↔tool loop on top of all four layers:
 
 **Shipped since**: autonomy task-graph + verification gate (Phase 7),
 security hardening — secret redaction + policy tightening (Phase 9) —
-voice pipeline with real local engines (Whisper/Piper, mock fallback), no model downloads (Phase 6), vision
+voice pipeline with real local engines (Whisper/Kokoro, mock fallback), no model downloads (Phase 6), vision
 with real Windows GDI capture and local VLM grounding (stub fallbacks) (Phase 8), read-only HUD status/dashboard
 (Phase 10), and OpenCode delegation (Phase 5B). Semantic-memory ingestion
 remains future work.
