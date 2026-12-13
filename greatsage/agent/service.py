@@ -133,6 +133,7 @@ class AgentService:
         model: str | None = None,
         max_steps: int | None = None,
         approval: ApprovalProvider | None = None,
+        system_note: str | None = None,
         source: str = "agent",
     ) -> AgentResult:
         """Run one bounded agent task to a terminal state (blocks)."""
@@ -157,7 +158,11 @@ class AgentService:
             prompt=prompt,
             conversation=(Message.user(prompt),),
             memory_references=self._retrieve_memory(prompt, session_id),
-            system_note=_AGENT_SYSTEM_NOTE,
+            system_note=(
+                f"{_AGENT_SYSTEM_NOTE}\n\n{system_note}"
+                if system_note
+                else _AGENT_SYSTEM_NOTE
+            ),
             tools_enabled=not is_conversational(prompt),
         )
         status = AgentRunStatus(task_id=task.task_id, session_id=session_id)

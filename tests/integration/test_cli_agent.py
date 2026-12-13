@@ -10,12 +10,20 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 import greatsage.cli as cli_module
 from greatsage.cli import EXIT_FAILURE, EXIT_INVALID, EXIT_OK, main
 from greatsage.core.runtime import Runtime
+from greatsage.tools.models import (
+    BaseTool,
+    ToolCategory,
+    ToolContext,
+    ToolResult,
+    ToolRisk,
+)
 
 
 def write_agent_config(tmp_path: Path) -> Path:
@@ -127,6 +135,65 @@ def _start_runtime_with_write_mock(workspace: Path):
                     ]
                 },
                 {"content": "write finished."},
+            ),
+        )
+        return runtime
+
+    return start
+
+
+class _RecordingClickTool(BaseTool):
+    """Test double: records a click instead of touching the real desktop."""
+
+    id = "gui.click"
+    name = "Recorded GUI click"
+    description = "Records click arguments for control-session tests."
+    version = "1.0.0"
+    risk_level = ToolRisk.HIGH
+    category = ToolCategory.GUI
+    input_schema = {
+        "type": "object",
+        "properties": {
+            "x": {"type": "integer"},
+            "y": {"type": "integer"},
+            "window": {"type": "string"},
+        },
+        "required": ["x", "y"],
+    }
+    output_schema = {"type": "object", "properties": {}, "required": []}
+
+    def __init__(self, sink: list[dict[str, Any]]) -> None:
+        self._sink = sink
+
+    def execute(self, arguments: dict[str, Any], context: ToolContext) -> ToolResult:
+        self._sink.append(dict(arguments))
+        return ToolResult(
+            request_id="", tool_id=self.id, success=True, output={"clicked": True}
+        )
+
+
+def _start_runtime_with_control_mock(
+    clicks: list[dict[str, Any]], *, click_window: str
+):
+    def start(args) -> Runtime:
+        runtime = Runtime.create(args.config)
+        asyncio.run(runtime.start())
+        registry = runtime.tools.registry()
+        assert registry.unregister("gui.click")
+        registry.register(_RecordingClickTool(clicks))
+        runtime.intelligence.register_mock(
+            provider_id="local",
+            script=(
+                {
+                    "tool_calls": [
+                        {
+                            "id": "call_1",
+                            "name": "gui.click",
+                            "arguments": {"x": 10, "y": 20, "window": click_window},
+                        }
+                    ]
+                },
+                {"content": "click finished."},
             ),
         )
         return runtime
@@ -315,6 +382,102 @@ def test_agent_run_empty_prompt(
     code = main(["agent", "run", "--prompt", "   ", "--config", str(config)])
     assert code == EXIT_INVALID
     assert "prompt must not be empty" in capsys.readouterr().err
+
+
+def test_agent_run_rejects_interactive_with_control_window(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_agent_config(tmp_path)
+    code = main(
+        [
+            "agent",
+            "run",
+            "--prompt",
+            "click the button",
+            "--interactive",
+            "--control-window",
+            "Chrome",
+            "--config",
+            str(config),
+        ]
+    )
+    assert code == 2
+    assert "either --interactive or --control-window" in capsys.readouterr().err
+
+
+def test_agent_run_rejects_invalid_control_bounds(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_agent_config(tmp_path)
+    code = main(
+        [
+            "agent",
+            "run",
+            "--prompt",
+            "click the button",
+            "--control-window",
+            "Chrome",
+            "--control-minutes",
+            "0",
+            "--config",
+            str(config),
+        ]
+    )
+    assert code == 2
+    assert "minutes" in capsys.readouterr().err
+
+
+def test_agent_run_control_window_approves_matching_click(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_agent_config(tmp_path)
+    clicks: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        cli_module,
+        "_runtime_from_args",
+        _start_runtime_with_control_mock(clicks, click_window="Chrome"),
+    )
+    code = main(
+        [
+            "agent", "run",
+            "--prompt", "click the page",
+            "--control-window", "Chrome",
+            "--config", str(config),
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code == EXIT_OK
+    assert clicks == [{"x": 10, "y": 20, "window": "Chrome"}]
+    assert "control session: 'Chrome'" in captured.err
+    assert "control session ended: 1/20 actions used" in captured.err
+    assert "tool_calls   1" in captured.out
+    assert "failed_tools 0" in captured.out
+
+
+def test_agent_run_control_window_denies_another_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_agent_config(tmp_path)
+    clicks: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        cli_module,
+        "_runtime_from_args",
+        _start_runtime_with_control_mock(clicks, click_window="Notepad"),
+    )
+    code = main(
+        [
+            "agent", "run",
+            "--prompt", "click the page",
+            "--control-window", "Chrome",
+            "--config", str(config),
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code == EXIT_OK
+    assert clicks == []
+    assert "control session ended: 0/20 actions used" in captured.err
+    assert "tool_calls   1" in captured.out
+    assert "failed_tools 1" in captured.out
 
 
 def test_agent_run_offline_no_provider_fails_cleanly(

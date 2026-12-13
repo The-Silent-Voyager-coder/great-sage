@@ -51,6 +51,10 @@ human control surface around it:
   (`greatsage chat --always-on`) with sentence-by-sentence streaming speech,
   optional barge-in for headphones, "Yes?" wake acknowledgment, and a Desktop
   shortcut (`greatsage voice shortcut`).
+- Scoped desktop control: `browser.open`/`browser.search` launch validated
+  public URLs in Chrome; `gui.click`/`gui.type` can require a foreground
+  window title; `agent run --control-window TITLE` grants a time- and
+  action-limited control session for one window only.
 - Full suite: **1,548 tests collected** (1,545 passed, 3 skipped); `ruff` and
   `mypy` clean.
 
@@ -62,9 +66,10 @@ foundation; Phase 4 adds the permissioned tool system on top of all three:
 - **One security pipeline, no bypass**: AI → `ToolRequest` → registry →
   security policy (ALLOW/ASK/DENY) → approval → execution → audit events.
   The CLI `tools execute` command drives the identical code path.
-- **Typed tool registry**: 24 built-in tools (`filesystem.list|stat|read|search|
+- **Typed tool registry**: 26 built-in tools (`filesystem.list|stat|read|search|
   mkdir|write`, `process.list|info`, `system.info`, `shell.execute`,
-  `network.fetch|webfetch`, `homeassistant.states|call`, `gui.screenshot|click|type`,
+  `network.fetch|webfetch`, `browser.open|search`, `homeassistant.states|call`,
+  `gui.screenshot|click|type`,
   `voice.listen|speak|wake`, `vision.capture|describe|locate|compare`) with
   declared risk levels and JSON-schema validation; duplicate ids and invalid
   schemas are rejected at registration
@@ -80,7 +85,7 @@ foundation; Phase 4 adds the permissioned tool system on top of all three:
   bounded output (truncation marker), a scrubbed environment (Great Sage secrets
   never reach tools), and an explicit working directory
 - **Intentional absences**: no `filesystem.delete` and no `process.terminate`
-  tool; `network`/`browser`/`gui` categories reserved for later phases
+  tool; `network`/`browser`/`gui` tools shipped as ask-gated roadmap additions
 - **Audit events**: every attempt (including denials) published with
   `request_id`/`tool_id`/`risk_level`/`session_id`/`task_id`; sensitive
   argument values are never included

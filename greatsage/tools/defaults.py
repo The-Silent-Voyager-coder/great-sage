@@ -5,12 +5,14 @@ process (list/info), system (info), and shell (execute). Roadmap Phase C adds
 the network set: network.fetch (bounded read-only HTTP GET), homeassistant
 states (read-only) + call (acts on the home, always ASK-gated). Laptop
 control adds the gui set: screenshot (metadata unless saved) + click/type
-(acts on the machine, always ASK-gated). Reserved categories (BROWSER) and
-tools (filesystem delete, process terminate) are intentionally absent.
+(acts on the machine, always ASK-gated). The browser set opens validated
+public http(s) URLs and searches in Chrome (ASK-gated). Tools intentionally
+absent: filesystem delete and process terminate.
 """
 
 from __future__ import annotations
 
+from greatsage.tools.browser_tools import BrowserOpenTool, BrowserSearchTool
 from greatsage.tools.filesystem_tools import (
     FilesystemListTool,
     FilesystemMkdirTool,
@@ -40,6 +42,8 @@ DEFAULT_TOOL_CLASSES: tuple[type, ...] = (
     ShellExecuteTool,
     NetworkFetchTool,
     NetworkWebfetchTool,
+    BrowserOpenTool,
+    BrowserSearchTool,
     HomeAssistantStatesTool,
     HomeAssistantCallTool,
     GuiScreenshotTool,

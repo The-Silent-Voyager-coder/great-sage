@@ -52,25 +52,10 @@ def _open_url(
 
 def _validate_url(url: object, tool_id: str) -> tuple[str | None, str | None]:
     """Shared url validation: returns (normalized_url, error)."""
-    if not isinstance(url, str) or not url.strip():
-        return None, f"{tool_id} requires a non-empty url"
-    normalized = url.strip()
     try:
-        parsed = urllib.parse.urlsplit(normalized)
-        _ = parsed.port  # reject invalid ports during validation
-    except ValueError as exc:
-        return None, f"{tool_id} refuses malformed url: {exc}"
-    if parsed.scheme not in ("http", "https"):
-        return None, f"{tool_id} allows http(s) only: {parsed.scheme or '-'}"
-    if not parsed.hostname:
-        return None, f"{tool_id} refuses url without a host"
-    if parsed.username or parsed.password or "@" in parsed.netloc:
-        return None, f"{tool_id} refuses urls with credentials"
-    try:
-        network_security.ensure_public_url(normalized)
+        return network_security.validate_http_url(url), None
     except network_security.NetworkTargetError as exc:
         return None, f"{tool_id} refuses {exc}"
-    return normalized, None
 
 
 class NetworkFetchTool(BaseTool):

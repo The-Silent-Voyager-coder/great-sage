@@ -418,6 +418,9 @@ greatsage/tools/
 ├── process_tools.py     list/info (no terminate tool)
 ├── system_tools.py      system.info (OS/CPU/RAM/storage/GPU, redacted)
 ├── shell_tools.py       shell.execute (explicit argv, never shell=True)
+├── browser_tools.py     browser.open/search (validated public URLs in Chrome)
+├── control_session.py   ControlSession + ScopedControlApprovalProvider
+│                        (window/time/action-scoped GUI grants)
 ├── service.py           ToolService facade: the single security pipeline
 ├── defaults.py          DEFAULT_TOOL_CLASSES + register_default_tools()
 └── __init__.py          package surface
@@ -440,8 +443,9 @@ greatsage/tools/
   truncation markers, scrubbed environment, explicit working directory.
 - Audit events (`TOOL_*`) carry `request_id`/`tool_id`/`risk_level`/
   `session_id`/`task_id`, never sensitive argument values.
-- No `filesystem.delete` and no `process.terminate` exist in Phase 4;
-  `network`/`browser`/`gui` categories are reserved.
+- No `filesystem.delete` and no `process.terminate` exist;
+  `network`, `gui`, and `browser` tools are implemented roadmap additions
+  (browser opens validated public URLs only).
 - Failure isolation: a broken tool configuration leaves the service
   `unavailable` with a detail string; the runtime and CLI keep working.
 

@@ -26,7 +26,7 @@ class ToolCategory(StrEnum):
     SYSTEM = "system"
     SHELL = "shell"
     NETWORK = "network"  # live since roadmap Phase C (fetch, homeassistant)
-    BROWSER = "browser"  # reserved for a later phase
+    BROWSER = "browser"  # Chrome open/search tools
     GUI = "gui"  # live since laptop-control work (screenshot, click, type)
 
 
