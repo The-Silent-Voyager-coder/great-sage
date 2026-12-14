@@ -63,3 +63,29 @@ def test_invalid_shortcut_name_rejected(tmp_path: Path) -> None:
             python="C:/Python/python.exe",
             app_root=tmp_path,
         )
+
+
+def test_action_launcher_uses_act_flag() -> None:
+    script = build_launcher_script(
+        python="C:/Python/python.exe",
+        app_root="C:/GREATSAGE/app",
+        act=True,
+    )
+    assert "chat --always-on --act" in script
+    assert "chat --always-on --config" not in script
+
+
+def test_install_action_shortcut(tmp_path: Path) -> None:
+    desktop = tmp_path / "Desktop"
+    desktop.mkdir()
+    result = install_desktop_shortcut(
+        name="Great Sage Actions",
+        desktop_dir=desktop,
+        python="C:/Python/python.exe",
+        app_root=tmp_path / "app",
+        act=True,
+    )
+    target = Path(result["path"])
+    assert result["act"] is True
+    assert target == desktop / "Great Sage Actions.cmd"
+    assert "chat --always-on --act" in target.read_text(encoding="utf-8")

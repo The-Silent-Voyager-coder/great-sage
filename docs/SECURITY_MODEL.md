@@ -241,6 +241,14 @@ Without changing the §2 risk vocabulary or the allow/ask/deny matrix:
   `listen --content` standing opt-in installs a provider scoped to that
   source and tool only; the previous provider is restored immediately after
   the single call. There is no direct tool invocation path from Telegram.
+- **Spoken approvals are a convenience factor, not authentication.** Action
+  mode (`chat --always-on --act`) speaks the exact tool, risk, and a
+  secret-redacted argument summary, then accepts only an explicit affirmative
+  phrase for that one request. Silence, background speech, "no", and every
+  other answer deny; nothing is remembered and there is no "always allow".
+  An audio-channel failure denies and stops prompting. The operator should
+  keep the speaker and microphone in a private setting; a spoken yes is
+  never accepted for `critical` tools (which never reach approval).
 - **Grounding actions are writes.** Any vision-grounded click/type/file
   operation is classified at least `LOW_WRITE`/`HIGH_WRITE` (a click on
   "Delete" is `HIGH_WRITE`) and goes through the standard
@@ -378,9 +386,11 @@ The MCP server is another client of the tool pipeline, not another authority:
   published.
 - **Normal chat is tool-free.** `greatsage chat` constructs `AIRequest` with
   `tools=None` and never consults the MCP server or ToolService. MCP is for
-  coding/agent clients; conversation remains conversation. If chat is routed
-  through OpenCode, the provider creates the OpenCode session with a
-  deny-all permission ruleset so neither OpenCode's native tools nor MCP
-  tools can execute.
+  coding/agent clients; conversation remains conversation. The explicit
+  `chat --always-on --act` opt-in routes the utterance through `AgentService`
+  and a spoken approval gate instead; the chat `AIRequest` still has no
+  tools. If chat is routed through OpenCode, the provider creates the
+  OpenCode session with a deny-all permission ruleset so neither OpenCode's
+  native tools nor MCP tools can execute.
 - **No automatic tool grant.** Configuring an MCP client does not grant it
   Great Sage authority. The security layer still decides each call.

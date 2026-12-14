@@ -410,6 +410,14 @@ voice:
   "Great Sage" and it answers "Yes?", or "Great Sage, <question>" in one
   breath. `greatsage voice shortcut` installs a Desktop launcher for the same
   command (`.cmd`; `--remove` deletes it).
+- **Hands-free actions.** Add `--act` (with `--always-on`) to route spoken
+  requests through the bounded agent instead of plain chat. Every ASK-level
+  tool speaks the exact action and a redacted argument summary, then listens
+  once for an explicit "yes" or "no"; silence and other answers deny. There
+  is no config key for this mode and no standing approval — it is a per-run
+  CLI opt-in. `greatsage voice shortcut --act` installs a separate
+  "Great Sage Actions" Desktop launcher for this mode; the original
+  conversation launcher is unchanged.
 - **Bounded audio.** Wake mode never records continuously: each utterance is a
   one-shot microphone capture with speech-onset detection, a 1 s pre-roll, and
   a 1.2 s silence close. Barge-in (stopping a reply when you speak) is opt-in
