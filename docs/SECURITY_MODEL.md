@@ -205,9 +205,12 @@ Without changing the §2 risk vocabulary or the allow/ask/deny matrix:
   loopback, private, link-local, metadata, multicast, reserved, and other
   non-global addresses; every redirect is revalidated before it is followed.
   (DNS rebinding remains a residual OS-resolver risk; direct private targets
-  do not pass.) `network.search` returns result links as display-only data and
-  never fetches them itself; `network.webfetch` enforces the same check when a
-  link is later opened.
+  do not pass.) `network.webfetch` follows redirects manually (301/302/303/
+  307/308, 10-hop cap) and checks the full URL policy on every hop, so a
+  redirect cannot escape the public-only rule or inject credentials. Its
+  Cloudflare-challenge retry reuses the same validated URL. `network.search`
+  returns result links as display-only data and never fetches them itself;
+  `network.webfetch` enforces the same check when a link is later opened.
 - **AI events carry metadata, not model text.** `AIRequestCompleted` and
   `AIStreamCompleted` publish provider/model, duration, finish reason, and
   `content_length`; prompts and response text never enter the event bus or

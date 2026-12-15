@@ -1,10 +1,15 @@
 """Network tools (roadmap Phase C + webfetch + search).
 
 - `network.fetch` — bounded read-only HTTP(S) GET, raw bounded text.
-- `network.webfetch` — fetch a page and return readable content: standard-
-  library HTML extraction (`html.parser`) producing `markdown` (headings,
-  links, bullets) or plain `text` (visible text only). Mirrors the OpenCode
-  `webfetch` surface (url + format) without adding any dependency.
+- `network.webfetch` — 1:1 behavioural port of OpenCode's `webfetch` tool:
+  `url` + `format` (`markdown` default, `text`, `html`) + `timeout`
+  (default 30 s, max 120 s); browser-style Accept headers; manual redirects
+  (max 10) revalidated against the public-only policy; Cloudflare challenge
+  retry; 5 MiB body cap; OpenCode MIME rules; and a stdlib port of OpenCode's
+  HTML -> Markdown converter. Great Sage keeps its stronger safety rules:
+  public-only targets, no credentials, ASK-gated MEDIUM risk, secret
+  redaction, and output truncated with a marker to fit the configured
+  `max_output_bytes` limit.
 - `network.search` — web search that returns ranked results (title, url,
   snippet). Uses Bing's RSS endpoint (clean XML, no HTML scraping) with an
   explicit en-US market; DuckDuckGo blocks non-browser clients with a
@@ -21,17 +26,26 @@ urls/counts (never page content).
 from __future__ import annotations
 
 import html
+import json
 import logging
+import math
 import re
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
-from html.parser import HTMLParser
+from dataclasses import dataclass
 from typing import Any
 
 from greatsage.tools import network_security
+from greatsage.tools.html_markdown import (
+    MAX_MARKDOWN_BYTES,
+    convert_html_to_markdown,
+    extract_text_from_html,
+    is_image_attachment_mime,
+    is_textual_mime,
+)
 from greatsage.tools.models import BaseTool, ToolCategory, ToolContext, ToolResult, ToolRisk
 from greatsage.tools.redaction import redact_secrets
 
@@ -40,11 +54,27 @@ log = logging.getLogger("greatsage.tools.network")
 _DEFAULT_MAX_BYTES = 32768
 _ABSOLUTE_MAX_BYTES = 262144
 
-#: webfetch download cap (before extraction); extracted output is separately
-#: char-capped. 256 KiB is the same absolute ceiling network.fetch allows.
-_WEBFETCH_MAX_DOWNLOAD_BYTES = 262144
-_WEBFETCH_DEFAULT_CHARS = 8000
-_WEBFETCH_ABSOLUTE_CHARS = 32000
+#: OpenCode webfetch contract (verified against v2.5.1 source/tests).
+WEBFETCH_MAX_RESPONSE_BYTES = MAX_MARKDOWN_BYTES
+WEBFETCH_DEFAULT_TIMEOUT_SECONDS = 30.0
+WEBFETCH_MAX_TIMEOUT_SECONDS = 120.0
+WEBFETCH_MAX_REDIRECTS = 10
+WEBFETCH_USER_AGENT = (
+    "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; GreatSage/1.0"
+)
+WEBFETCH_FALLBACK_USER_AGENT = "GreatSage"
+_WEBFETCH_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+_WEBFETCH_ACCEPT_HEADERS = {
+    "markdown": (
+        "text/markdown;q=1.0, text/x-markdown;q=0.9, text/plain;q=0.8, "
+        "text/html;q=0.7, */*;q=0.1"
+    ),
+    "text": "text/plain;q=1.0, text/markdown;q=0.9, text/html;q=0.8, */*;q=0.1",
+    "html": (
+        "text/html;q=1.0, application/xhtml+xml;q=0.9, text/plain;q=0.8, "
+        "text/markdown;q=0.7, */*;q=0.1"
+    ),
+}
 
 
 def _failure(request_id: str, tool_id: str, error: str) -> ToolResult:
@@ -146,288 +176,378 @@ class NetworkFetchTool(BaseTool):
         )
 
 
-# --- webfetch: stdlib HTML extraction -----------------------------------
-
-_SKIP_TAGS = frozenset({"script", "style", "noscript", "svg", "template"})
-_BLOCK_TAGS = frozenset(
-    {
-        "p", "div", "section", "article", "header", "footer", "main", "aside",
-        "table", "tr", "blockquote", "pre", "hr", "br", "figure",
-        "form", "fieldset", "details", "summary",
-    }
-)
-_HEADING_PREFIX = {"h1": "# ", "h2": "## ", "h3": "### ", "h4": "#### ",
-                   "h5": "##### ", "h6": "###### "}
+# --- webfetch: OpenCode webfetch 1:1 port ---------------------------------
 
 
-class _HtmlExtractor(HTMLParser):
-    """Extract readable content (markdown or plain text) from HTML.
-
-    Standard library only: block-level structure becomes paragraphs, headings
-    keep their level, list items become bullets/numbers, links become
-    `[text](url)` references in markdown mode. Scripts/styles/head metadata
-    are excluded. Whitespace is collapsed outside <pre>.
-    """
-
-    def __init__(self, *, base_url: str, markdown: bool) -> None:
-        super().__init__(convert_charrefs=True)
-        self._base_url = base_url
-        self._markdown = markdown
-        self._skip_depth = 0
-        self._pre_depth = 0
-        self._in_title = False
-        self._title_parts: list[str] = []
-        self._blocks: list[str] = []
-        self._current: list[str] = []
-        self._prefix = ""
-        self._link_href: str | None = None
-        self._list_stack: list[str] = []
-        self._ol_counters: list[int] = []
-
-    # --- public helpers -------------------------------------------------
-
-    @property
-    def title(self) -> str | None:
-        title = " ".join("".join(self._title_parts).split())
-        return title[:200] if title else None
-
-    def content(self) -> str:
-        self._flush()
-        text = "\n\n".join(self._blocks)
-        return text.strip()
-
-    # --- parser callbacks -----------------------------------------------
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if self._skip_depth:
-            self._skip_depth += 1
-            return
-        if tag in _SKIP_TAGS:
-            self._skip_depth = 1
-            return
-        if tag == "title":
-            self._in_title = True
-            return
-        if tag == "pre":
-            self._pre_depth += 1
-        if tag in _HEADING_PREFIX:
-            self._flush()
-            self._prefix = _HEADING_PREFIX[tag] if self._markdown else ""
-            if not self._markdown:
-                self._flush()  # headings on their own line in text mode
-            return
-        if tag in ("ul", "ol"):
-            self._flush()
-            self._list_stack.append(tag)
-            self._ol_counters.append(0)
-            return
-        if tag == "li":
-            self._flush()
-            if self._markdown:
-                if self._list_stack and self._list_stack[-1] == "ol":
-                    self._ol_counters[-1] += 1
-                    self._prefix = f"{self._ol_counters[-1]}. "
-                else:
-                    self._prefix = "- "
-            return
-        if tag == "a":
-            href = None
-            for name, value in attrs:
-                if name == "href" and value:
-                    href = value
-                    break
-            if self._markdown and href:
-                self._link_href = urllib.parse.urljoin(self._base_url, href)
-                self._current.append("[")
-            return
-        if tag in _BLOCK_TAGS:
-            self._flush()
-
-    def handle_endtag(self, tag: str) -> None:
-        if self._skip_depth:
-            self._skip_depth -= 1
-            return
-        if tag == "title":
-            self._in_title = False
-            return
-        if tag == "pre":
-            self._pre_depth = max(0, self._pre_depth - 1)
-        if tag in _HEADING_PREFIX:
-            self._flush()
-            self._prefix = ""
-            return
-        if tag in ("ul", "ol"):
-            self._flush()
-            if self._list_stack:
-                self._list_stack.pop()
-                self._ol_counters.pop()
-            return
-        if tag == "li":
-            self._flush()
-            self._prefix = ""
-            return
-        if tag == "a":
-            if self._link_href is not None:
-                self._current.append(f"]({self._link_href})")
-                self._link_href = None
-            return
-        if tag in _BLOCK_TAGS:
-            self._flush()
-
-    def handle_data(self, data: str) -> None:
-        if self._skip_depth:
-            return
-        if self._in_title:
-            self._title_parts.append(data)
-            return
-        if self._pre_depth:
-            self._current.append(data)
-            return
-        collapsed = " ".join(data.split())
-        if collapsed:
-            if self._current and not self._current[-1].endswith((" ", "[", "(")):
-                self._current.append(" ")
-            self._current.append(collapsed)
-
-    # --- internals ------------------------------------------------------
-
-    def _flush(self) -> None:
-        text = "".join(self._current).strip()
-        self._current.clear()
-        if not text:
-            return
-        self._blocks.append(f"{self._prefix}{text}")
+class _WebfetchError(Exception):
+    """Internal webfetch failure carrying the OpenCode-style detail."""
 
 
-def extract_html(
-    html_text: str, *, base_url: str, markdown: bool = True
-) -> tuple[str | None, str]:
-    """Extract (title, readable content) from HTML; never raises."""
-    extractor = _HtmlExtractor(base_url=base_url, markdown=markdown)
+class _CloudflareChallenge(_WebfetchError):
+    """Signals a 403 cf-mitigated challenge that is retried once."""
+
+
+@dataclass(frozen=True)
+class _FetchedPage:
+    final_url: str
+    content_type: str
+    body: bytes
+
+
+def _open_once(request: urllib.request.Request, *, timeout: float) -> Any:
+    """Single-hop request seam (redirects handled manually by webfetch)."""
+    return network_security.open_public_url_once(request, timeout=timeout)
+
+
+def _get_header(headers: Any, name: str) -> str:
     try:
-        extractor.feed(html_text)
-        extractor.close()
-    except Exception as exc:  # parser robustness: partial extraction wins
-        log.debug("html extraction degraded: %s", exc)
-    return extractor.title, extractor.content()
+        value = headers.get(name, "")
+    except Exception:
+        return ""
+    if value is None:
+        return ""
+    return value if isinstance(value, str) else str(value)
+
+
+def _close_quietly(resource: Any) -> None:
+    close = getattr(resource, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:
+            pass
+
+
+def _is_cloudflare_challenge(headers: Any) -> bool:
+    return _get_header(headers, "cf-mitigated").lower() == "challenge"
+
+
+def _parse_declared_size(value: str) -> int | None:
+    if not value:
+        return None
+    match = re.match(r"^[\t\n\r ]*([+-]?\d+)", value)
+    if not match:
+        return None
+    try:
+        size = int(match.group(1))
+    except ValueError:
+        return None
+    if size < 0 or size > 9_007_199_254_740_991:
+        return None
+    return size
+
+
+def _validate_request_url(candidate: str) -> str:
+    try:
+        parsed = urllib.parse.urlsplit(candidate)
+        _ = parsed.port
+    except ValueError as exc:
+        raise _WebfetchError(f"Invalid URL: {exc}") from exc
+    if parsed.scheme not in ("http", "https"):
+        raise _WebfetchError("URL must use http:// or https://")
+    if not parsed.hostname:
+        raise _WebfetchError("URL must include a host")
+    if parsed.username or parsed.password or "@" in parsed.netloc:
+        raise _WebfetchError("URL must not include credentials")
+    try:
+        network_security.ensure_public_url(candidate)
+    except network_security.NetworkTargetError as exc:
+        raise _WebfetchError(f"network.webfetch refused target: {exc}") from exc
+    return candidate
+
+
+def _validate_webfetch_url(raw_url: str) -> str:
+    # Rules match the URL as written; the fragment is never sent.
+    candidate = raw_url.strip().split("#", 1)[0].strip()
+    return _validate_request_url(candidate)
+
+
+def _resolve_redirect(current_url: str, location: str) -> str:
+    try:
+        target = urllib.parse.urljoin(current_url, location.strip())
+    except ValueError as exc:
+        raise _WebfetchError(f"Invalid redirect URL: {exc}") from exc
+    target = target.split("#", 1)[0].strip()
+    return _validate_request_url(target)
+
+
+def _webfetch_headers(fmt: str, user_agent: str) -> dict[str, str]:
+    return {
+        "User-Agent": user_agent,
+        "Accept": _WEBFETCH_ACCEPT_HEADERS[fmt],
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+
+
+def _collect_body(response: Any, deadline: float) -> bytes:
+    declared = _parse_declared_size(
+        _get_header(response.headers, "Content-Length")
+    )
+    if declared is not None and declared > WEBFETCH_MAX_RESPONSE_BYTES:
+        raise _WebfetchError(
+            f"Response too large (exceeds {WEBFETCH_MAX_RESPONSE_BYTES} byte limit)"
+        )
+    chunks: list[bytes] = []
+    size = 0
+    while True:
+        if time.monotonic() > deadline:
+            raise _WebfetchError("Request timed out")
+        chunk = response.read(64 * 1024)
+        if not chunk:
+            break
+        size += len(chunk)
+        if size > WEBFETCH_MAX_RESPONSE_BYTES:
+            raise _WebfetchError(
+                f"Response too large (exceeds {WEBFETCH_MAX_RESPONSE_BYTES} byte limit)"
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _fetch_chain(
+    start_url: str, fmt: str, deadline: float, user_agent: str
+) -> _FetchedPage:
+    current = start_url
+    redirects = 0
+    while True:
+        if time.monotonic() > deadline:
+            raise _WebfetchError("Request timed out")
+        remaining = max(0.001, deadline - time.monotonic())
+        request = urllib.request.Request(
+            current, headers=_webfetch_headers(fmt, user_agent), method="GET"
+        )
+        try:
+            response = _open_once(request, timeout=remaining)
+        except urllib.error.HTTPError as exc:
+            code = int(exc.code)
+            headers = exc.headers
+            location = (
+                _get_header(headers, "Location")
+                if code in _WEBFETCH_REDIRECT_STATUSES
+                else ""
+            )
+            if code in _WEBFETCH_REDIRECT_STATUSES and location:
+                _close_quietly(exc)
+                if redirects >= WEBFETCH_MAX_REDIRECTS:
+                    raise _WebfetchError(
+                        f"Too many redirects (more than {WEBFETCH_MAX_REDIRECTS})"
+                    ) from None
+                current = _resolve_redirect(current, location)
+                redirects += 1
+                continue
+            if (
+                code == 403
+                and _is_cloudflare_challenge(headers)
+                and user_agent != WEBFETCH_FALLBACK_USER_AGENT
+            ):
+                _close_quietly(exc)
+                raise _CloudflareChallenge() from None
+            _close_quietly(exc)
+            raise _WebfetchError(
+                f"StatusCode: non 2xx status code ({code} GET {current})"
+            ) from None
+        except urllib.error.URLError as exc:
+            if isinstance(exc.reason, TimeoutError):
+                raise _WebfetchError("Request timed out") from exc
+            raise _WebfetchError(f"Request failed: {exc.reason}") from exc
+        except TimeoutError as exc:
+            raise _WebfetchError("Request timed out") from exc
+        except OSError as exc:
+            raise _WebfetchError(f"Request failed: {exc}") from exc
+
+        status = int(getattr(response, "status", 0) or 0)
+        response_headers = getattr(response, "headers", {})
+        if status in _WEBFETCH_REDIRECT_STATUSES:
+            location = _get_header(response_headers, "Location")
+            _close_quietly(response)
+            if not location:
+                raise _WebfetchError(
+                    f"StatusCode: non 2xx status code ({status} GET {current})"
+                )
+            if redirects >= WEBFETCH_MAX_REDIRECTS:
+                raise _WebfetchError(
+                    f"Too many redirects (more than {WEBFETCH_MAX_REDIRECTS})"
+                )
+            current = _resolve_redirect(current, location)
+            redirects += 1
+            continue
+        if not (200 <= status < 300):
+            if (
+                status == 403
+                and _is_cloudflare_challenge(response_headers)
+                and user_agent != WEBFETCH_FALLBACK_USER_AGENT
+            ):
+                _close_quietly(response)
+                raise _CloudflareChallenge()
+            _close_quietly(response)
+            raise _WebfetchError(
+                f"StatusCode: non 2xx status code ({status} GET {current})"
+            )
+        content_type = _get_header(response_headers, "Content-Type")
+        mime = content_type.split(";", 1)[0].strip().lower()
+        if is_image_attachment_mime(mime):
+            _close_quietly(response)
+            raise _WebfetchError(f"Unsupported fetched image content type: {mime}")
+        if not is_textual_mime(mime):
+            _close_quietly(response)
+            raise _WebfetchError(f"Unsupported fetched file content type: {mime}")
+        try:
+            body = _collect_body(response, deadline)
+        except _WebfetchError:
+            raise
+        except TimeoutError as exc:
+            raise _WebfetchError("Request timed out") from exc
+        except OSError as exc:
+            raise _WebfetchError(f"Request failed: {exc}") from exc
+        finally:
+            _close_quietly(response)
+        if time.monotonic() > deadline:
+            raise _WebfetchError("Request timed out")
+        return _FetchedPage(final_url=current, content_type=content_type, body=body)
+
+
+def _fetch_webfetch(url: str, fmt: str, timeout: float) -> _FetchedPage:
+    deadline = time.monotonic() + timeout
+    try:
+        return _fetch_chain(url, fmt, deadline, WEBFETCH_USER_AGENT)
+    except _CloudflareChallenge:
+        return _fetch_chain(url, fmt, deadline, WEBFETCH_FALLBACK_USER_AGENT)
+
+
+def _convert_webfetch_content(content: str, content_type: str, fmt: str) -> str:
+    if "text/html" not in content_type.lower():
+        return content
+    if fmt == "markdown":
+        return convert_html_to_markdown(content)
+    if fmt == "text":
+        return extract_text_from_html(content)
+    return content
+
+
+def _fit_webfetch_output(
+    content_type: str, text: str, limit: int
+) -> tuple[dict[str, str], bool]:
+    output = {"contentType": content_type, "output": text}
+    if len(json.dumps(output)) <= limit:
+        return output, False
+    total = len(text)
+    lo, hi = 0, min(total, limit)
+    best: dict[str, str] | None = None
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        marker = f"\n\n[output truncated: showing {mid} of {total} characters]"
+        candidate = {"contentType": content_type, "output": text[:mid] + marker}
+        if len(json.dumps(candidate)) <= limit:
+            best = candidate
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    if best is None:
+        return {"contentType": content_type, "output": ""}, True
+    return best, True
 
 
 class NetworkWebfetchTool(BaseTool):
     id = "network.webfetch"
     name = "Web fetch"
     description = (
-        "Fetch a web page and return readable content (markdown or text); "
-        "stdlib HTML extraction, download-capped, ASK-gated."
+        "Fetch content from an HTTP or HTTPS URL and return it as text, "
+        "markdown, or HTML. Markdown is the default. Use a more targeted "
+        "tool when one is available. This tool is read-only. Large text "
+        "results may be truncated to fit the tool output limit. ASK-gated."
     )
-    version = "1.0.0"
+    version = "2.0.0"
     risk_level = ToolRisk.MEDIUM
     category = ToolCategory.NETWORK
     capabilities = ("read",)
     input_schema = {
         "type": "object",
         "properties": {
-            "url": {"type": "string"},
-            "format": {"type": "string", "enum": ["markdown", "text"]},
-            "max_chars": {"type": "integer"},
+            "url": {
+                "type": "string",
+                "description": "The HTTP or HTTPS URL to fetch content from",
+            },
+            "format": {
+                "type": "string",
+                "enum": ["text", "markdown", "html"],
+                "description": "The format to return the content in. Defaults to markdown.",
+            },
+            "timeout": {
+                "type": "number",
+                "description": (
+                    "Optional timeout in seconds (maximum: "
+                    f"{int(WEBFETCH_MAX_TIMEOUT_SECONDS)})"
+                ),
+            },
         },
         "required": ["url"],
     }
     output_schema = {
         "type": "object",
         "properties": {
-            "url": {"type": "string"},
-            "final_url": {"type": "string"},
-            "status": {"type": "integer"},
-            "content_type": {"type": "string"},
-            "format": {"type": "string"},
-            "title": {"type": "string"},
-            "chars": {"type": "integer"},
-            "truncated": {"type": "boolean"},
-            "content": {"type": "string"},
+            "contentType": {"type": "string"},
+            "output": {"type": "string"},
         },
-        "required": ["url", "status", "format", "chars", "truncated", "content"],
+        "required": ["contentType", "output"],
     }
 
     def execute(self, arguments: dict[str, Any], context: ToolContext) -> ToolResult:
         started = time.monotonic()
-        url, error = _validate_url(arguments.get("url"), self.id)
-        if error is not None or url is None:
-            return _failure("", self.id, error or "invalid url")
-        parsed = urllib.parse.urlsplit(url)
+        raw_url = arguments.get("url")
+        if not isinstance(raw_url, str) or not raw_url.strip():
+            return _failure("", self.id, "network.webfetch url must be a non-empty string")
         fmt = arguments.get("format", "markdown")
-        if fmt not in ("markdown", "text"):
-            return _failure("", self.id, "network.webfetch format must be markdown or text")
-        max_chars = arguments.get("max_chars", _WEBFETCH_DEFAULT_CHARS)
-        if isinstance(max_chars, bool) or not isinstance(max_chars, int):
-            return _failure("", self.id, "network.webfetch max_chars must be an integer")
-        max_chars = max(1, min(max_chars, _WEBFETCH_ABSOLUTE_CHARS))
-        timeout = max(1.0, min(context.timeout_seconds, 60.0))
-        request = urllib.request.Request(
-            url, headers={"User-Agent": "GreatSage-local/1.0"}, method="GET"
-        )
-        try:
-            with _open_url(request, timeout=timeout) as response:
-                status = response.status
-                content_type = response.headers.get("Content-Type", "")
-                final_url = response.geturl() if hasattr(response, "geturl") else url
-                raw = response.read(_WEBFETCH_MAX_DOWNLOAD_BYTES + 1)
-        except network_security.NetworkTargetError as exc:
-            return _failure("", self.id, f"network.webfetch refused target: {exc}")
-        except urllib.error.HTTPError as exc:
+        if not isinstance(fmt, str) or fmt not in ("text", "markdown", "html"):
             return _failure(
-                "", self.id, f"network.webfetch http error {exc.code} for {parsed.hostname}"
+                "", self.id, "network.webfetch format must be text, markdown, or html"
             )
-        except urllib.error.URLError as exc:
-            return _failure(
-                "", self.id, f"network.webfetch failed for {parsed.hostname}: {exc.reason}"
-            )
-        except (TimeoutError, OSError) as exc:
-            return _failure("", self.id, f"network.webfetch failed for {parsed.hostname}: {exc}")
-        download_truncated = len(raw) > _WEBFETCH_MAX_DOWNLOAD_BYTES
-        raw = raw[: _WEBFETCH_MAX_DOWNLOAD_BYTES]
-        if b"\x00" in raw:
-            return _failure("", self.id, "network.webfetch refuses binary content")
-        content_type_main = content_type.split(";", 1)[0].strip().lower()
-        text = raw.decode("utf-8", errors="replace")
-        title: str | None = None
-        if content_type_main in ("text/html", "application/xhtml+xml") or (
-            not content_type_main and "<html" in text[:2048].lower()
-        ):
-            title, content = extract_html(
-                text, base_url=final_url or url, markdown=fmt == "markdown"
-            )
-        elif content_type_main.startswith("text/") or content_type_main in (
-            "application/json",
-            "application/xml",
-            "application/x-yaml",
-        ):
-            # Non-HTML text: return the bounded raw text as-is.
-            title, content = None, text
+        timeout_arg = arguments.get("timeout")
+        if timeout_arg is None:
+            timeout = WEBFETCH_DEFAULT_TIMEOUT_SECONDS
         else:
-            kind = content_type_main or "unknown"
-            return _failure(
-                "",
-                self.id,
-                f"network.webfetch supports html/text content, got {kind}",
-            )
-        truncated = download_truncated or len(content) > max_chars
-        content = content[:max_chars]
-        content = redact_secrets(content) or content
+            if isinstance(timeout_arg, bool) or not isinstance(timeout_arg, (int, float)):
+                return _failure(
+                    "",
+                    self.id,
+                    "network.webfetch timeout must be a number between 0 and 120 seconds",
+                )
+            timeout = float(timeout_arg)
+            if (
+                not math.isfinite(timeout)
+                or timeout <= 0
+                or timeout > WEBFETCH_MAX_TIMEOUT_SECONDS
+            ):
+                return _failure(
+                    "",
+                    self.id,
+                    "network.webfetch timeout must be a number between 0 and 120 seconds",
+                )
+        try:
+            url = _validate_webfetch_url(raw_url)
+            fetched = _fetch_webfetch(url, fmt, timeout)
+            decoded = fetched.body.decode("utf-8", errors="replace")
+            converted = _convert_webfetch_content(decoded, fetched.content_type, fmt)
+            redacted = redact_secrets(converted)
+            final_text = redacted if isinstance(redacted, str) else converted
+        except _WebfetchError as exc:
+            return _failure("", self.id, f"Unable to fetch {raw_url}: {exc}")
+        limit = int(context.max_output_bytes)
+        output, truncated = _fit_webfetch_output(
+            fetched.content_type, final_text, limit
+        )
         duration_ms = (time.monotonic() - started) * 1000.0
-        output: dict[str, Any] = {
-            "url": url,
-            "final_url": str(final_url or url),
-            "status": status,
-            "content_type": content_type,
-            "format": fmt,
-            "chars": len(content),
-            "truncated": truncated,
-            "content": content,
-        }
-        if title:
-            output["title"] = title
         return ToolResult(
-            request_id="", tool_id=self.id, success=True, output=output,
+            request_id="",
+            tool_id=self.id,
+            success=True,
+            output=output,
+            metadata={
+                "contentType": fetched.content_type,
+                "format": fmt,
+                "finalUrl": fetched.final_url,
+                "truncated": truncated,
+                "totalChars": len(final_text),
+            },
             duration_ms=duration_ms,
         )
 

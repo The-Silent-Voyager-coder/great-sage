@@ -418,6 +418,10 @@ greatsage/tools/
 ├── process_tools.py     list/info (no terminate tool)
 ├── system_tools.py      system.info (OS/CPU/RAM/storage/GPU, redacted)
 ├── shell_tools.py       shell.execute (explicit argv, never shell=True)
+├── network_tools.py     network.fetch/search/webfetch (webfetch = stdlib
+│                        behaviour port of OpenCode's webfetch tool)
+├── network_security.py  public-target validation + redirect/manual-hop opener
+├── html_markdown.py     OpenCode-compatible HTML->Markdown/text converter
 ├── browser_tools.py     browser.open/search (validated public URLs in Chrome)
 ├── control_session.py   ControlSession + ScopedControlApprovalProvider
 │                        (window/time/action-scoped GUI grants)

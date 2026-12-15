@@ -128,6 +128,37 @@ class _ValidatingRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Leave redirect responses to the caller (no automatic following)."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        return None
+
+
+def open_public_url_once(
+    request: urllib.request.Request,
+    *,
+    timeout: float,
+) -> Any:
+    """Open one request without following redirects.
+
+    For callers with their own redirect loop (``network.webfetch``): every
+    target must be validated with :func:`ensure_public_url` before it is
+    requested. Non-2xx responses raise ``urllib.error.HTTPError`` so callers
+    can inspect status and headers (including redirect ``Location``).
+    """
+    opener = urllib.request.build_opener(_NoRedirectHandler)
+    return opener.open(request, timeout=timeout)
+
+
 def open_public_url(
     request: urllib.request.Request,
     *,

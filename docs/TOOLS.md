@@ -171,7 +171,7 @@ the request is denied — a fail-closed default.
 |---|---|---|
 | `network.fetch` | medium | bounded read-only HTTP(S) GET; text only, no credentials, binary refused |
 | `network.search` | medium | web search returning ranked results (`title`/`url`/`snippet`, default 5, max 10) via Bing's RSS endpoint with an en-US market; results are redacted/bounded and only plain http(s) links are kept. Use `network.webfetch` to read a result. |
-| `network.webfetch` | medium | fetch a page and return readable content (`markdown`/`text`, stdlib HTML extraction, download+char caps, secrets redacted) |
+| `network.webfetch` | medium | OpenCode-compatible fetch (`url`, `format` = `markdown`/`text`/`html`, optional `timeout` 1–120 s): browser Accept headers, manual redirects (max 10), one Cloudflare-challenge retry, 5 MiB body cap, OpenCode MIME rules, stdlib HTML→Markdown conversion, secrets redacted, output bounded by `tools.max_output_bytes` |
 | `browser.open` | medium | open one validated public http(s) URL in a Google Chrome tab; no shell, no page automation |
 | `browser.search` | medium | open a fixed DuckDuckGo search in Chrome for a bounded query (opens a tab only; returns no results) |
 | `homeassistant.states` | low | read entity states (needs `HA_BASE_URL` + `HA_TOKEN` env) |
@@ -219,6 +219,32 @@ fetches a result link itself, and returned links are restricted to plain
 http(s) URLs without credentials. `browser.search` opens a Chrome tab and
 returns no results; the tool description says so explicitly so models choose
 `network.search` when they need to read results.
+
+`network.webfetch` is a behavioural 1:1 port of OpenCode v2.5.1's `webfetch`
+tool, translated to the standard library (`greatsage/tools/html_markdown.py`):
+the same inputs (`url`, `format` = `text`/`markdown`/`html` defaulting to
+`markdown`, optional `timeout` default 30 s / max 120 s), browser-style
+`Accept` and `Accept-Language` headers per format, a manual redirect loop for
+301/302/303/307/308 (fragment dropped, relative `Location` resolved, maximum
+10 hops), one retry with an honest fallback User-Agent when a response is
+Cloudflare's `403` + `cf-mitigated: challenge`, a 5 MiB body cap (declared
+`Content-Length` and streamed bytes), and OpenCode's MIME rules (image and
+non-textual file types are refused; textual types pass through). HTML
+responses are converted by a stdlib port of OpenCode's HTML→Markdown
+converter — headings, emphasis, links, images, lists, tables, blockquotes,
+code fences, definition lists, details/hidden suppression, and deterministic
+depth/byte guards — while `format: text` uses its visible-text extractor and
+`format: html` returns the raw document. Output is `{"contentType", "output"}`
+(relative link hrefs are preserved exactly as written, not rewritten against
+the base URL), with format/final URL/truncation in result metadata.
+
+Great Sage deliberately keeps stronger safety than the OpenCode reference:
+only public targets and no credentials are allowed on the initial URL and on
+every redirect, the tool remains `medium`/ASK-gated, secret-shaped content is
+redacted in the output, and large results are cut to a preview with a
+truncation marker so they fit the configured `tools.max_output_bytes` limit.
+No JavaScript is executed: pages that render their content client-side still
+need a browser or an opt-in rendering service.
 
 `browser.open` and `browser.search` share the same URL policy but hand the
 validated URL to Google Chrome instead of fetching it. Chrome is located via
