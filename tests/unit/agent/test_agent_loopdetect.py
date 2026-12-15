@@ -63,6 +63,43 @@ def test_reset_clears_streak() -> None:
     assert detector.record(_call()) is False
 
 
+def test_same_tool_streak_ignores_arguments() -> None:
+    detector = LoopDetector(threshold=10)
+    for index in range(1, 4):
+        call = _call("network.search", {"query": f"rewritten query {index}"})
+        assert detector.record(call) is False  # never an exact repeat
+        assert detector.record_same_tool(call) is False
+        assert detector.tool_streak == index
+    fourth = _call("network.search", {"query": "yet another wording"})
+    assert detector.record(fourth) is False
+    assert detector.record_same_tool(fourth) is True
+    assert detector.tool_streak == 4
+
+
+def test_same_tool_streak_resets_on_other_tool() -> None:
+    detector = LoopDetector(threshold=10)
+    for _ in range(3):
+        assert detector.record_same_tool(_call("network.search", {"q": 1})) is False
+    assert detector.record_same_tool(_call("network.webfetch", {"url": "x"})) is False
+    assert detector.tool_streak == 1
+    for _ in range(3):
+        assert detector.record_same_tool(_call("network.search", {"q": 1})) is False
+    assert detector.record_same_tool(_call("network.search", {"q": 2})) is True
+
+
+def test_same_tool_limit_below_two_rejected() -> None:
+    with pytest.raises(AgentValidationError, match="same-tool streak limit"):
+        LoopDetector(2, same_tool_limit=1)
+
+
+def test_reset_clears_same_tool_streak() -> None:
+    detector = LoopDetector(threshold=10, same_tool_limit=2)
+    detector.record_same_tool(_call("network.search", {"q": 1}))
+    detector.reset()
+    assert detector.tool_streak == 0
+    assert detector.record_same_tool(_call("network.search", {"q": 2})) is False
+
+
 def test_non_serializable_arguments_do_not_crash() -> None:
     detector = LoopDetector(threshold=2)
     marker_a = object()

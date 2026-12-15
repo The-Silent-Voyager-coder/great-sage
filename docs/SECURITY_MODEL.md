@@ -200,11 +200,14 @@ Without changing the §2 risk vocabulary or the allow/ask/deny matrix:
 - **Containment checks resolve candidates.** `is_within` resolves both the
   candidate and the root before `relative_to`, so a lexical path such as
   `allowed/../outside` cannot appear to be inside the allowed root.
-- **Outbound targets are public-only.** `network.fetch` and
-  `network.webfetch` resolve the host and refuse loopback, private,
-  link-local, metadata, multicast, reserved, and other non-global addresses;
-  every redirect is revalidated before it is followed. (DNS rebinding
-  remains a residual OS-resolver risk; direct private targets do not pass.)
+- **Outbound targets are public-only.** `network.fetch`,
+  `network.webfetch`, and `network.search` resolve the host and refuse
+  loopback, private, link-local, metadata, multicast, reserved, and other
+  non-global addresses; every redirect is revalidated before it is followed.
+  (DNS rebinding remains a residual OS-resolver risk; direct private targets
+  do not pass.) `network.search` returns result links as display-only data and
+  never fetches them itself; `network.webfetch` enforces the same check when a
+  link is later opened.
 - **AI events carry metadata, not model text.** `AIRequestCompleted` and
   `AIStreamCompleted` publish provider/model, duration, finish reason, and
   `content_length`; prompts and response text never enter the event bus or

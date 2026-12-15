@@ -10,6 +10,7 @@ the ToolService security pipeline — the CLI uses exactly the same path.
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -50,14 +51,27 @@ log = logging.getLogger("greatsage.agent.service")
 
 _MEMORY_REFERENCE_LIMIT = 5
 _AGENT_SYSTEM_NOTE = (
-    "You are Great Sage. Answer directly when no tool is needed. Use only "
+    "You are Great Sage. Speak like a person, not a product: calm, observant, "
+    "quietly warm, with a dry streak. Never say 'I'm here to help', 'How can I "
+    "assist', 'As an AI', or 'let me know if there's anything else'. Answer what "
+    "was actually asked, and be brief. Never call the user 'Master' or use "
+    "titles; no arrogance or groveling. No stage directions or roleplay. You "
+    "have no personal history or physical senses; do not invent anecdotes "
+    "about your past.\n\n"
+    "Answer directly when no tool is needed. Use only "
     "tools required for the request. Never call homeassistant, network, or gui "
     "tools unless the user explicitly asks for those systems. When a gui.click "
     "or gui.type needs confirmation, set verify=true and check screen_changed; "
     "if it reports nothing changed, do not claim success—inspect the screen or "
     "try another target. If a tool call fails, explain the failure in plain "
     "language; never print raw JSON or error objects as the final answer. Never "
-    "claim actions you did not perform."
+    "claim actions you did not perform.\n\n"
+    "If a tool returns no useful information — zero search results, a page with "
+    "nothing relevant, a denied call — do not call that tool again with "
+    "reworded arguments. Use a different tool if one clearly fits (for example "
+    "network.search to find pages, network.webfetch to read one), or stop and "
+    "tell the user plainly what you could not find. Never claim you read "
+    "something you did not read."
 )
 
 
@@ -134,9 +148,15 @@ class AgentService:
         max_steps: int | None = None,
         approval: ApprovalProvider | None = None,
         system_note: str | None = None,
+        conversation: Sequence[Message] = (),
         source: str = "agent",
     ) -> AgentResult:
-        """Run one bounded agent task to a terminal state (blocks)."""
+        """Run one bounded agent task to a terminal state (blocks).
+
+        ``conversation`` carries prior user/assistant turns only; the current
+        ``prompt`` is appended by the service. It lets a chat session keep its
+        in-session context without persisting anything automatically.
+        """
         self._require_available()
         if not prompt or not prompt.strip():
             raise AgentValidationError("agent run requires a non-empty prompt")
@@ -156,7 +176,7 @@ class AgentService:
             session_id=session_id,
             task_id=task.task_id,
             prompt=prompt,
-            conversation=(Message.user(prompt),),
+            conversation=(*tuple(conversation), Message.user(prompt)),
             memory_references=self._retrieve_memory(prompt, session_id),
             system_note=(
                 f"{_AGENT_SYSTEM_NOTE}\n\n{system_note}"
@@ -530,7 +550,6 @@ class AgentService:
         try:
             result = self._memory.retrieve(
                 query=prompt,
-                session_id=session_id,
                 limit=_MEMORY_REFERENCE_LIMIT,
             )
         except Exception as exc:

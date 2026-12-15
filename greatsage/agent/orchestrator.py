@@ -8,8 +8,10 @@ security policy allows.
 
 Limits (§10-12) are enforced here as well as at configuration time:
 max_steps, max_tool_calls, max_wall_time_seconds, max_single_tool_calls,
-max_total_tool_output_bytes, and loop detection on consecutive identical
-tool calls. Cancellation (§13) is checked between steps and before each
+max_total_tool_output_bytes, loop detection on consecutive identical
+tool calls, and the same-tool streak guard (four consecutive calls to one
+tool with any arguments end the run ``repeated_tool``). Cancellation (§13)
+is checked between steps and before each
 tool call and propagates to the provider where supported. Every outcome
 terminates in exactly one terminal state and publishes its event.
 """
@@ -426,6 +428,12 @@ class AgentOrchestrator:
                     f"loop detected: {detector.streak} consecutive identical calls to "
                     f"{agent_call.tool_id}",
                     kind="loop_detection",
+                )
+            if detector.record_same_tool(agent_call):
+                raise AgentLimitError(
+                    f"repeated tool calls: {detector.tool_streak} consecutive calls to "
+                    f"{agent_call.tool_id} (limit {detector.same_tool_limit})",
+                    kind="repeated_tool",
                 )
         return validated
 

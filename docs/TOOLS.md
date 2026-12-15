@@ -170,9 +170,10 @@ the request is denied — a fail-closed default.
 | Tool | Risk | Purpose |
 |---|---|---|
 | `network.fetch` | medium | bounded read-only HTTP(S) GET; text only, no credentials, binary refused |
+| `network.search` | medium | web search returning ranked results (`title`/`url`/`snippet`, default 5, max 10) via Bing's RSS endpoint with an en-US market; results are redacted/bounded and only plain http(s) links are kept. Use `network.webfetch` to read a result. |
 | `network.webfetch` | medium | fetch a page and return readable content (`markdown`/`text`, stdlib HTML extraction, download+char caps, secrets redacted) |
 | `browser.open` | medium | open one validated public http(s) URL in a Google Chrome tab; no shell, no page automation |
-| `browser.search` | medium | open a fixed DuckDuckGo search in Chrome for a bounded query |
+| `browser.search` | medium | open a fixed DuckDuckGo search in Chrome for a bounded query (opens a tab only; returns no results) |
 | `homeassistant.states` | low | read entity states (needs `HA_BASE_URL` + `HA_TOKEN` env) |
 | `homeassistant.call` | high | invoke a service — acts on the home, always ASK-gated |
 | `gui.screenshot` | medium | capture primary monitor; metadata unless saved inside allowed roots |
@@ -210,10 +211,14 @@ returned, and `truncated` is true when a cap stopped the range early. The
 binary-file refusal probes the first 4096 bytes even when the requested range
 starts later.
 
-`network.fetch` and `network.webfetch` resolve the target host and reject
-non-global addresses (loopback, private, link-local, metadata, multicast,
-reserved); redirect targets are revalidated before they are followed. They
-never send credentials and never accept non-HTTP(S) schemes.
+`network.search`, `network.fetch` and `network.webfetch` resolve the target
+host and reject loopback, private, link-local, metadata, multicast, reserved,
+and other non-global addresses; every redirect is revalidated before it is
+followed. `network.search` returns only URLs/titles/snippets as data — it never
+fetches a result link itself, and returned links are restricted to plain
+http(s) URLs without credentials. `browser.search` opens a Chrome tab and
+returns no results; the tool description says so explicitly so models choose
+`network.search` when they need to read results.
 
 `browser.open` and `browser.search` share the same URL policy but hand the
 validated URL to Google Chrome instead of fetching it. Chrome is located via
@@ -348,9 +353,10 @@ inside a tool becomes a failed result with `error`, never a crashed process.
 The AI tool-calling loop (model chooses tools from `AIRequest.tools`) shipped
 as Phase 5A (`docs/AGENTS.md`) and OpenCode delegation of tool calls shipped
 as Phase 5B (`greatsage/delegation/`). Network tools (`network.fetch`,
-`network.webfetch`, `homeassistant.*`) and GUI tools (`gui.*`) shipped as
-roadmap additions (§7b); browser open/search tools were added later and still
-open validated URLs only. Deleting
+`network.search`, `network.webfetch`, `homeassistant.*`) and GUI tools
+(`gui.*`) shipped as roadmap additions (§7b); browser open/search tools were
+added later and still open validated URLs only (`browser.search` opens a tab
+and returns no results — use `network.search` to read results). Deleting
 files and killing processes are intentionally impossible through the tool
 system.
 

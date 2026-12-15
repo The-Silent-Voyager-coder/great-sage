@@ -464,6 +464,49 @@ def test_loop_detection_limit() -> None:
     assert result.reason == "loop_detection"
 
 
+def test_repeated_tool_with_reworded_arguments_stops_run() -> None:
+    """A weak model rewording the same tool forever is stopped structurally."""
+    recorded: list[tuple[str, dict]] = []
+
+    def publisher(event):  # noqa: ANN001
+        recorded.append((event.type, event.payload))
+
+    intelligence = FakeIntelligence(
+        [
+            tool_handler("browser.search", {"query": "Chinmaya Vidyalaya ERP login"}),
+            tool_handler("browser.search", {"query": "Chinmaya Vidyalaya ERP login page"}),
+            tool_handler("browser.search", {"query": "Chinmaya Vidyalaya ERP login URL"}),
+            tool_handler("browser.search", {"query": "Chinmaya Vidyalaya ERP site"}),
+        ],
+        keep_last=True,
+    )
+    tools = FakeTools()
+    result, _, _ = _run(intelligence, tools, publisher=publisher)
+    assert result.state is AgentState.LIMIT_REACHED
+    assert result.reason == "repeated_tool"
+    assert result.tool_calls == 3  # the 4th consecutive call is never executed
+    terminal = [payload for kind, payload in recorded if kind == AGENT_LIMIT_REACHED]
+    assert terminal and terminal[0]["limit"] == "repeated_tool"
+
+
+def test_alternating_tools_do_not_trigger_repeated_tool_guard() -> None:
+    intelligence = FakeIntelligence(
+        [
+            tool_handler("browser.search", {"query": "one"}),
+            tool_handler("filesystem.list", {"path": "."}),
+            tool_handler("browser.search", {"query": "two"}),
+            tool_handler("filesystem.list", {"path": "."}),
+            tool_handler("browser.search", {"query": "three"}),
+            text_handler("here is what I found"),
+        ],
+        keep_last=False,
+    )
+    tools = FakeTools()
+    result, _, _ = _run(intelligence, tools)
+    assert result.state is AgentState.COMPLETED
+    assert result.tool_calls == 5
+
+
 def test_publisher_failure_does_not_break_run() -> None:
     def broken_publisher(_event):  # noqa: ANN001
         raise RuntimeError("bus is down")

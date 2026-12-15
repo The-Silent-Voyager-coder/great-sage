@@ -1,12 +1,17 @@
-"""Network tools (roadmap Phase C + webfetch).
+"""Network tools (roadmap Phase C + webfetch + search).
 
 - `network.fetch` — bounded read-only HTTP(S) GET, raw bounded text.
 - `network.webfetch` — fetch a page and return readable content: standard-
   library HTML extraction (`html.parser`) producing `markdown` (headings,
   links, bullets) or plain `text` (visible text only). Mirrors the OpenCode
   `webfetch` surface (url + format) without adding any dependency.
+- `network.search` — web search that returns ranked results (title, url,
+  snippet). Uses Bing's RSS endpoint (clean XML, no HTML scraping) with an
+  explicit en-US market; DuckDuckGo blocks non-browser clients with a
+  captcha, which is why search does not use it. The model reads results
+  here, then optionally calls `network.webfetch` on one of them.
 
-Both tools: never send credentials (urls with userinfo are refused), never
+All tools: never send credentials (urls with userinfo are refused), never
 touch non-HTTP schemes, cap download bytes, and are MEDIUM risk so every
 call is ASK-gated in normal mode. Fetched content is untrusted data:
 secret-shaped strings are redacted defensively, and audit events carry only
@@ -15,11 +20,14 @@ urls/counts (never page content).
 
 from __future__ import annotations
 
+import html
 import logging
+import re
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from typing import Any
 
@@ -420,5 +428,186 @@ class NetworkWebfetchTool(BaseTool):
             output["title"] = title
         return ToolResult(
             request_id="", tool_id=self.id, success=True, output=output,
+            duration_ms=duration_ms,
+        )
+
+
+# --- search: Bing RSS -> ranked results ----------------------------------
+
+_SEARCH_ENDPOINT = "https://www.bing.com/search"
+_SEARCH_DEFAULT_RESULTS = 5
+_SEARCH_MAX_RESULTS = 10
+_SEARCH_MAX_QUERY_CHARS = 400
+_SEARCH_MAX_DOWNLOAD_BYTES = 262144
+_SEARCH_TITLE_CHARS = 200
+_SEARCH_SNIPPET_CHARS = 400
+_SEARCH_URL_CHARS = 500
+_TAG_RE = re.compile(r"<[^>]+>")
+_BREAK_TAG_RE = re.compile(
+    r"<\s*/?\s*(?:br|p|div|li|tr|h[1-6]|blockquote)\b[^>]*>",
+    re.IGNORECASE,
+)
+
+
+def _clean_markup(value: str | None, limit: int) -> str:
+    """Strip inline HTML, unescape entities, collapse whitespace, cap length."""
+    if not value:
+        return ""
+    text = _BREAK_TAG_RE.sub(" ", value)
+    text = _TAG_RE.sub("", text)
+    text = html.unescape(text)
+    text = " ".join(text.split())
+    return text[:limit]
+
+
+def _result_link(value: str | None) -> str | None:
+    """Accept only plain absolute http(s) result links (display-only data)."""
+    if not value:
+        return None
+    link = value.strip()
+    if not link or len(link) > _SEARCH_URL_CHARS:
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(link)
+    except ValueError:
+        return None
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return None
+    if parsed.username or parsed.password or "@" in parsed.netloc:
+        return None
+    return link
+
+
+def parse_search_rss(body: bytes, *, max_results: int) -> list[dict[str, str]]:
+    """Parse a Bing RSS search response into bounded, redacted results.
+
+    Raises ``ET.ParseError`` for malformed XML (caller maps it to a failure).
+    """
+    root = ET.fromstring(body.decode("utf-8", errors="replace"))
+    results: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in root.iter("item"):
+        if len(results) >= max_results:
+            break
+        link = _result_link(item.findtext("link"))
+        if link is None or link in seen:
+            continue
+        title = _clean_markup(item.findtext("title"), _SEARCH_TITLE_CHARS)
+        snippet = _clean_markup(
+            item.findtext("description"), _SEARCH_SNIPPET_CHARS
+        )
+        seen.add(link)
+        results.append(
+            {
+                "title": redact_secrets(title) or title,
+                "url": link,
+                "snippet": redact_secrets(snippet) or snippet,
+            }
+        )
+    return results
+
+
+class NetworkSearchTool(BaseTool):
+    id = "network.search"
+    name = "Web search"
+    description = (
+        "Search the web and return ranked results (title, url, snippet) "
+        "without opening a browser. Use this to find pages, then "
+        "network.webfetch to read one. ASK-gated."
+    )
+    version = "1.0.0"
+    risk_level = ToolRisk.MEDIUM
+    category = ToolCategory.NETWORK
+    capabilities = ("read", "search")
+    input_schema = {
+        "type": "object",
+        "properties": {
+            "query": {"type": "string"},
+            "max_results": {"type": "integer"},
+        },
+        "required": ["query"],
+    }
+    output_schema = {
+        "type": "object",
+        "properties": {
+            "query": {"type": "string"},
+            "url": {"type": "string"},
+            "count": {"type": "integer"},
+            "results": {"type": "array"},
+        },
+        "required": ["query", "url", "count", "results"],
+    }
+
+    def execute(self, arguments: dict[str, Any], context: ToolContext) -> ToolResult:
+        started = time.monotonic()
+        raw_query = arguments.get("query")
+        if not isinstance(raw_query, str) or not raw_query.strip():
+            return _failure("", self.id, "network.search requires a non-empty query")
+        query = " ".join(raw_query.split())
+        if len(query) > _SEARCH_MAX_QUERY_CHARS:
+            return _failure(
+                "",
+                self.id,
+                f"network.search query is capped at {_SEARCH_MAX_QUERY_CHARS} characters",
+            )
+        max_results = arguments.get("max_results", _SEARCH_DEFAULT_RESULTS)
+        if isinstance(max_results, bool) or not isinstance(max_results, int):
+            return _failure("", self.id, "network.search max_results must be an integer")
+        max_results = max(1, min(max_results, _SEARCH_MAX_RESULTS))
+        params = urllib.parse.urlencode(
+            {
+                "q": query,
+                "format": "rss",
+                "mkt": "en-US",
+                "setlang": "en-US",
+                "cc": "US",
+                "count": max_results,
+            }
+        )
+        url, error = _validate_url(f"{_SEARCH_ENDPOINT}?{params}", self.id)
+        if error is not None or url is None:
+            return _failure("", self.id, error or "invalid search url")
+        timeout = max(1.0, min(context.timeout_seconds, 30.0))
+        request = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "GreatSage-local/1.0",
+                "Accept": "application/rss+xml, application/xml;q=0.9, */*;q=0.8",
+                "Accept-Language": "en-US,en;q=0.9",
+            },
+            method="GET",
+        )
+        try:
+            with _open_url(request, timeout=timeout) as response:
+                status = response.status
+                body = response.read(_SEARCH_MAX_DOWNLOAD_BYTES + 1)
+        except network_security.NetworkTargetError as exc:
+            return _failure("", self.id, f"network.search refused target: {exc}")
+        except urllib.error.HTTPError as exc:
+            return _failure(
+                "", self.id, f"network.search http error {exc.code} for bing.com"
+            )
+        except urllib.error.URLError as exc:
+            return _failure("", self.id, f"network.search failed: {exc.reason}")
+        except (TimeoutError, OSError) as exc:
+            return _failure("", self.id, f"network.search failed: {exc}")
+        if status != 200:
+            return _failure("", self.id, f"network.search provider returned HTTP {status}")
+        body = body[: _SEARCH_MAX_DOWNLOAD_BYTES]
+        try:
+            results = parse_search_rss(body, max_results=max_results)
+        except ET.ParseError:
+            return _failure("", self.id, "network.search returned no parseable results")
+        duration_ms = (time.monotonic() - started) * 1000.0
+        return ToolResult(
+            request_id="",
+            tool_id=self.id,
+            success=True,
+            output={
+                "query": query,
+                "url": url,
+                "count": len(results),
+                "results": results,
+            },
             duration_ms=duration_ms,
         )
