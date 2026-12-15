@@ -95,6 +95,11 @@ with `source="voice"` and `VoiceApprovalProvider`:
 - The gate is one-shot: nothing is remembered between requests, there is no
   "always allow", and a failed audio channel denies and stops prompting for
   the rest of the run.
+- The session keeps the whole bounded conversation and passes prior
+  user/assistant turns to each agent run (`conversation=`), so follow-ups like
+  "yes", "the second one", or "what did I just ask?" resolve. This is
+  per-session context, not long-term memory; long-term writes remain
+  explicit-only.
 - The console shows the same redacted request, so the operator can inspect
   it even when the speaker is muted.
 - `critical` tools still never reach approval; the standard `ToolService`
@@ -119,6 +124,12 @@ with `source="voice"` and `VoiceApprovalProvider`:
 - `loop_detection_threshold`: consecutive identical tool-call signatures
   (same tool + arguments) end the run `limit_reached` with reason
   `loop_detection`. Semantic loop detection is out of scope.
+- Same-tool streak guard (fixed constant `SAME_TOOL_STREAK_LIMIT = 4`): four
+  consecutive calls to the same tool with no other tool in between end the
+  run `limit_reached` with reason `repeated_tool`, whatever the arguments.
+  This stops a model that rewrites its arguments forever (for example
+  reworded search queries) without ever repeating an exact call; any call to
+  a different tool resets the streak. It is structural, not configurable.
 
 ## 5. Approval
 
@@ -185,12 +196,14 @@ Fallback rules:
 ## 8. Memory in the Loop
 
 - Retrieval is explicit and bounded: at most `_MEMORY_REFERENCE_LIMIT = 5`
-  references (`memory_references` on `AgentContext`), scoped to the run's
-  `session_id` when one is given. The orchestrator injects them into the
-  system prompt, clearly delimited as untrusted context (data, never
-  instructions).
+  references (`memory_references` on `AgentContext`). Curated long-term
+  memories and session summaries are available across sessions; the filter
+  is not restricted to the current `session_id`. The orchestrator injects
+  them into the system prompt, clearly delimited as untrusted context (data,
+  never instructions).
 - Retrieval failure degrades silently (the run continues without context).
-- The loop **never** auto-saves to long-term memory (Phase 3 rule).
+- The agent loop **never** auto-saves to long-term memory (Phase 3 rule).
+  Raw transcripts are never auto-saved.
 
 ## 9. Events
 

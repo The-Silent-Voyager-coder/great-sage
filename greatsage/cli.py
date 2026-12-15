@@ -3771,7 +3771,21 @@ def _cmd_chat(args: argparse.Namespace) -> int:
 
     voice: VoiceService | None = None
     if not text_mode:
-        voice = VoiceService()
+        from greatsage.voice.limits import (
+            MAX_TURNS_PER_SESSION_CEILING,
+            resolve_limits,
+        )
+
+        # An interactive conversation needs more than the conservative
+        # one-shot budget (25); the ceiling still bounds a runaway loop.
+        voice = VoiceService(
+            limits=resolve_limits(
+                max_turns_per_session=MAX_TURNS_PER_SESSION_CEILING,
+                # CPU-only TTS/STT on battery can exceed the 15s one-shot
+                # default; a slow transcription must not kill the loop.
+                listen_timeout_seconds=60.0,
+            )
+        )
         voice.publisher = runtime.bus.publish_nowait
         voice.start(runtime.config)
         if voice.availability != "healthy":

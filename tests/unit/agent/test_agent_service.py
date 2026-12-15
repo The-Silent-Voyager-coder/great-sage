@@ -28,6 +28,7 @@ from greatsage.exceptions import (
     ProviderCapabilityError,
     ProviderUnavailableError,
 )
+from greatsage.intelligence.models import Message
 from greatsage.intelligence.provider import (
     Capability,
     ProviderCapabilities,
@@ -176,6 +177,34 @@ def test_empty_prompt_raises_validation(tmp_path: Path) -> None:
     service = _service(tmp_path)
     with pytest.raises(AgentValidationError, match="non-empty prompt"):
         service.run("   ")
+
+
+def test_run_carries_prior_conversation_turns(tmp_path: Path) -> None:
+    intelligence = FakeIntelligenceService(
+        FakeProviderRegistry({"local": FakeProvider("local")})
+    )
+    service = AgentService(intelligence=intelligence, tools=FakeTools())
+    service.start(_config(tmp_path))
+
+    service.run(
+        "and the second one?",
+        conversation=(
+            Message.user("open Chrome"),
+            Message.assistant("Chrome is open."),
+        ),
+    )
+
+    messages = intelligence.requests[0].messages
+    assert [message.role.value for message in messages] == [
+        "user",
+        "assistant",
+        "user",
+    ]
+    assert [message.content for message in messages] == [
+        "open Chrome",
+        "Chrome is open.",
+        "and the second one?",
+    ]
 
 
 def test_unknown_provider_raises_unavailable(tmp_path: Path) -> None:
@@ -434,7 +463,7 @@ def test_memory_retrieval_is_bounded_and_plugged(tmp_path: Path) -> None:
     service.start(_config(tmp_path))
     result = service.run("what do you remember", session_id="s1")
     assert result.state is AgentState.COMPLETED
-    assert memory.calls == [("what do you remember", "s1", 5)]
+    assert memory.calls == [("what do you remember", None, 5)]
 
 
 def test_memory_failure_degrades_silently(tmp_path: Path) -> None:

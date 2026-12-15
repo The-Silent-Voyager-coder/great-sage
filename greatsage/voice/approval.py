@@ -56,6 +56,23 @@ AFFIRMATIVE_PHRASES: frozenset[str] = frozenset(
     }
 )
 
+#: Unambiguous permission phrases accepted inside a short reply. Bare "yes"
+#: is still accepted only as the whole answer, so a question such as
+#: "did you say yes?" cannot approve an action.
+EMBEDDED_AFFIRMATIVES: frozenset[str] = frozenset(
+    {
+        "yes permission is given",
+        "yes permission granted",
+        "permission granted",
+        "permission is granted",
+        "you are given permission",
+        "you have permission",
+        "you have my permission",
+        "i give permission",
+        "i give you permission",
+    }
+)
+
 
 def normalize_answer(text: str | None) -> str:
     """Lowercase a transcript and reduce it to words (punctuation-free)."""
@@ -67,7 +84,10 @@ def normalize_answer(text: str | None) -> str:
 
 def parse_voice_decision(text: str | None) -> ApprovalOutcome:
     """APPROVED only for an explicit affirmative phrase; DENIED otherwise."""
-    if normalize_answer(text) in AFFIRMATIVE_PHRASES:
+    clean = normalize_answer(text)
+    if clean in AFFIRMATIVE_PHRASES:
+        return ApprovalOutcome.APPROVED
+    if any(phrase in clean for phrase in EMBEDDED_AFFIRMATIVES):
         return ApprovalOutcome.APPROVED
     return ApprovalOutcome.DENIED
 

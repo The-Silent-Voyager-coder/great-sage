@@ -2,7 +2,8 @@
 
 Phase 4 ships the foundational set: filesystem (list/stat/read/mkdir/write),
 process (list/info), system (info), and shell (execute). Roadmap Phase C adds
-the network set: network.fetch (bounded read-only HTTP GET), homeassistant
+the network set: network.fetch (bounded read-only HTTP GET), network.search
+(web search results), network.webfetch (readable page content), homeassistant
 states (read-only) + call (acts on the home, always ASK-gated). Laptop
 control adds the gui set: screenshot (metadata unless saved) + click/type
 (acts on the machine, always ASK-gated). The browser set opens validated
@@ -23,7 +24,11 @@ from greatsage.tools.filesystem_tools import (
 )
 from greatsage.tools.gui_tools import GuiClickTool, GuiScreenshotTool, GuiTypeTool
 from greatsage.tools.homeassistant_tools import HomeAssistantCallTool, HomeAssistantStatesTool
-from greatsage.tools.network_tools import NetworkFetchTool, NetworkWebfetchTool
+from greatsage.tools.network_tools import (
+    NetworkFetchTool,
+    NetworkSearchTool,
+    NetworkWebfetchTool,
+)
 from greatsage.tools.process_tools import ProcessInfoTool, ProcessListTool
 from greatsage.tools.registry import ToolRegistry
 from greatsage.tools.shell_tools import ShellExecuteTool
@@ -41,6 +46,7 @@ DEFAULT_TOOL_CLASSES: tuple[type, ...] = (
     SystemInfoTool,
     ShellExecuteTool,
     NetworkFetchTool,
+    NetworkSearchTool,
     NetworkWebfetchTool,
     BrowserOpenTool,
     BrowserSearchTool,

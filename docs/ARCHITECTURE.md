@@ -527,7 +527,9 @@ terminal state (on timeout/denial-resolve).
    provider failure ends `FAILED`, wall-clock timeout ends `TIMED_OUT`,
    and limit exhaustion ends `LIMIT_REACHED` with the exact reason
    (`max_steps`/`max_tool_calls`/`max_wall_time`/`max_single_tool_calls`/
-   `max_total_tool_output`/`loop_detection`).
+   `max_total_tool_output`/`loop_detection`/`repeated_tool`). The last one is
+   the same-tool streak guard: four consecutive calls to one tool (any
+   arguments) end the run `LIMIT_REACHED`; a different tool resets it.
 
 Cancellation is cooperative: `CancellationToken.cancel()` flips the token;
 the orchestrator checks it between steps, after every provider generation,

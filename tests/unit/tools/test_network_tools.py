@@ -12,7 +12,12 @@ import pytest
 
 from greatsage.tools.homeassistant_tools import HomeAssistantCallTool, HomeAssistantStatesTool
 from greatsage.tools.models import ToolCategory, ToolContext, ToolRisk
-from greatsage.tools.network_tools import NetworkFetchTool, NetworkWebfetchTool
+from greatsage.tools.network_tools import (
+    NetworkFetchTool,
+    NetworkSearchTool,
+    NetworkWebfetchTool,
+    parse_search_rss,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -300,6 +305,197 @@ def test_extract_html_never_raises_on_garbage() -> None:
     title, content = extract_html("not <html ><<< broken", base_url="https://x/", markdown=True)
     assert isinstance(content, str)  # partial extraction wins, no crash
     assert title is None
+
+
+# --- search: Bing RSS -> ranked results ----------------------------------
+
+_RSS_RESULTS = b"""<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0"><channel><title>Bing: chinmaya</title>
+<item>
+  <title>Chinmaya Vidyalaya ERP</title>
+  <link>https://erp.example.edu/login</link>
+  <description>Login page &amp; portal for &lt;b&gt;parents&lt;/b&gt;.</description>
+</item>
+<item>
+  <title>Duplicate link</title>
+  <link>https://erp.example.edu/login</link>
+  <description>same url again</description>
+</item>
+<item>
+  <title>Script scheme</title>
+  <link>javascript:alert(1)</link>
+  <description>must be skipped</description>
+</item>
+<item>
+  <title>Credentials in URL</title>
+  <link>https://user:pass@example.com/x</link>
+  <description>must be skipped</description>
+</item>
+<item>
+  <title>Second result</title>
+  <link>https://school.example.org/erp</link>
+  <description>Leaked token sk-ABCDEFGHIJKLMNOPQRSTUV here.</description>
+</item>
+</channel></rss>"""
+
+
+def test_search_declarations() -> None:
+    tool = NetworkSearchTool()
+    assert tool.id == "network.search"
+    assert tool.category is ToolCategory.NETWORK
+    assert tool.risk_level is ToolRisk.MEDIUM
+    assert "network.webfetch" in tool.description
+
+
+def test_search_parses_rss_and_cleans_results(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, Any] = {}
+
+    def fake(req: object, timeout: object = None) -> _FakeResponse:
+        seen["url"] = req.full_url  # type: ignore[union-attr]
+        seen["ua"] = req.get_header("User-agent")  # type: ignore[union-attr]
+        return _FakeResponse(_RSS_RESULTS)
+
+    monkeypatch.setattr("greatsage.tools.network_tools._open_url", fake)
+    result = NetworkSearchTool().execute(
+        {"query": "  Chinmaya   Vidyalaya ERP "}, _context()
+    )
+    assert result.success is True
+    output = result.output or {}
+    assert output["query"] == "Chinmaya Vidyalaya ERP"
+    assert output["count"] == 2
+    results = output["results"]
+    assert [r["url"] for r in results] == [
+        "https://erp.example.edu/login",
+        "https://school.example.org/erp",
+    ]
+    # HTML stripped + entities decoded + whitespace collapsed
+    assert results[0]["title"] == "Chinmaya Vidyalaya ERP"
+    assert results[0]["snippet"] == "Login page & portal for parents."
+    # secret-shaped snippet text is redacted; javascript:/credential URLs dropped
+    assert "sk-ABCDEFGHIJKLMNOPQRSTUV" not in results[1]["snippet"]
+    assert "REDACTED" in results[1]["snippet"]
+    assert all(r["url"].startswith("https://") for r in results)
+    # request went to Bing's RSS endpoint with explicit market params
+    assert "bing.com/search?" in seen["url"]
+    assert "format=rss" in seen["url"]
+    assert "mkt=en-US" in seen["url"]
+    assert "q=Chinmaya+Vidyalaya+ERP" in seen["url"]
+    assert seen["ua"] == "GreatSage-local/1.0"
+
+
+def test_search_respects_max_results_and_clamps(monkeypatch: pytest.MonkeyPatch) -> None:
+    requested: list[str] = []
+
+    def fake(req: object, timeout: object = None) -> _FakeResponse:
+        requested.append(req.full_url)  # type: ignore[union-attr]
+        return _FakeResponse(_RSS_RESULTS)
+
+    monkeypatch.setattr("greatsage.tools.network_tools._open_url", fake)
+    tool = NetworkSearchTool()
+    one = tool.execute({"query": "q", "max_results": 1}, _context())
+    assert one.success is True
+    assert one.output["count"] == 1
+    assert "count=1" in requested[-1]
+    clamped = tool.execute({"query": "q", "max_results": 999}, _context())
+    assert clamped.success is True
+    assert "count=10" in requested[-1]
+    assert tool.execute({"query": "q", "max_results": 0}, _context()).output["count"] >= 1
+
+
+def test_search_empty_results_is_success_with_zero_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    empty = b'<?xml version="1.0"?><rss version="2.0"><channel></channel></rss>'
+    monkeypatch.setattr(
+        "greatsage.tools.network_tools._open_url",
+        lambda req, timeout=None: _FakeResponse(empty),
+    )
+    result = NetworkSearchTool().execute({"query": "nothing here"}, _context())
+    assert result.success is True
+    assert result.output["count"] == 0
+    assert result.output["results"] == []
+
+
+def test_search_rejects_bad_arguments() -> None:
+    tool = NetworkSearchTool()
+    assert tool.execute({}, _context()).success is False
+    assert tool.execute({"query": "   "}, _context()).success is False
+    assert tool.execute({"query": 123}, _context()).success is False
+    assert tool.execute({"query": "x" * 401}, _context()).success is False
+    bad_max = tool.execute({"query": "q", "max_results": "5"}, _context())
+    assert bad_max.success is False
+    bool_max = tool.execute({"query": "q", "max_results": True}, _context())
+    assert bool_max.success is False
+
+
+def test_search_malformed_xml_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "greatsage.tools.network_tools._open_url",
+        lambda req, timeout=None: _FakeResponse(b"<html>not rss"),
+    )
+    result = NetworkSearchTool().execute({"query": "q"}, _context())
+    assert result.success is False
+    assert "no parseable results" in (result.error or "")
+
+
+def test_search_non_200_status_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "greatsage.tools.network_tools._open_url",
+        lambda req, timeout=None: _FakeResponse(_RSS_RESULTS, status=202),
+    )
+    result = NetworkSearchTool().execute({"query": "q"}, _context())
+    assert result.success is False
+    assert "202" in (result.error or "")
+
+
+def test_search_http_and_network_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    tool = NetworkSearchTool()
+
+    def http_boom(req: object, timeout: object = None) -> _FakeResponse:
+        raise urllib.error.HTTPError(str(req), 503, "down", {}, io.BytesIO())
+
+    monkeypatch.setattr("greatsage.tools.network_tools._open_url", http_boom)
+    result = tool.execute({"query": "q"}, _context())
+    assert result.success is False
+    assert "503" in (result.error or "")
+
+    def url_boom(req: object, timeout: object = None) -> _FakeResponse:
+        raise urllib.error.URLError("dns failure")
+
+    monkeypatch.setattr("greatsage.tools.network_tools._open_url", url_boom)
+    result = tool.execute({"query": "q"}, _context())
+    assert result.success is False
+    assert "failed" in (result.error or "")
+
+    def timeout_boom(req: object, timeout: object = None) -> _FakeResponse:
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr("greatsage.tools.network_tools._open_url", timeout_boom)
+    assert tool.execute({"query": "q"}, _context()).success is False
+
+
+def test_search_refuses_private_target(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "greatsage.tools.network_security.resolve_host",
+        lambda host, port=None: ("10.0.0.5",),
+    )
+    result = NetworkSearchTool().execute({"query": "q"}, _context())
+    assert result.success is False
+    assert "non-public" in (result.error or "")
+
+
+def test_parse_search_rss_never_trusts_xml() -> None:
+    results = parse_search_rss(
+        b"<rss><channel><item><title>&lt;script&gt;x&lt;/script&gt;"
+        b"</title><link>https://ok.example/</link>"
+        b"<description>&amp;nbsp; hi &#39;there&#39;</description></item>"
+        b"<item><title>rel</title><link>/relative</link></item></channel></rss>",
+        max_results=5,
+    )
+    assert len(results) == 1  # relative link skipped
+    assert "<script>" not in results[0]["title"]
+    assert results[0]["title"] == "x"
+    assert "there" in results[0]["snippet"]
 
 
 def test_ha_unconfigured(monkeypatch: pytest.MonkeyPatch) -> None:

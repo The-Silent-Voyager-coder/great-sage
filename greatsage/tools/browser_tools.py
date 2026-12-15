@@ -165,7 +165,9 @@ class BrowserSearchTool(BaseTool):
     name = "Search the web in Chrome"
     description = (
         "Open a DuckDuckGo search for a query in a Google Chrome tab "
-        "(acts on the desktop; ASK-gated)."
+        "(acts on the desktop; ASK-gated). Opens a tab for the user and "
+        "returns only the URL; it does NOT return search results. Use "
+        "network.search when you need to read results."
     )
     version = "1.0.0"
     risk_level = ToolRisk.MEDIUM
