@@ -17,6 +17,7 @@ from greatsage.chat import (
     ChatSession,
     _resample_mono,
     _rms,
+    is_exit_command,
 )
 from greatsage.chat_history import ChatHistoryStore
 from greatsage.configuration.loader import load_config
@@ -199,6 +200,30 @@ class TestExitCommands:
         for cmd in EXIT_COMMANDS:
             assert cmd.upper().lower() == cmd.lower()
 
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Exit, . Exit. Ah! Yeah, yeah, yeah",
+            "Exit, great sage, exit.",
+            "bye bye",
+            "Goodbye, goodbye.",
+        ],
+    )
+    def test_repeated_exit_words_stop(self, text: str) -> None:
+        assert is_exit_command(text) is True
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "did you exit?",
+            "exit the app",
+            "Stop the music.",
+            "I don't want to quit my job.",
+        ],
+    )
+    def test_exit_words_inside_requests_do_not_stop(self, text: str) -> None:
+        assert is_exit_command(text) is False
+
 
 class TestTextMode:
     def test_single_turn(self, tmp_path: Path) -> None:
@@ -272,12 +297,38 @@ class TestVoiceMode:
 
         with patch("greatsage.chat.record_from_mic", return_value=fake_wav):
             voice.listen.return_value = transcript
-            with patch("greatsage.chat.play_audio"):
-                voice.speak.return_value = MagicMock()
+            record = MagicMock(id="vtt_turn")
+            voice.speak.return_value = record
+            voice.get_speech.return_value = (record, b"RIFF" + b"\x00" * 40 + b"WAVE")
+            with patch("greatsage.chat.play_audio") as play:
                 result = session._voice_turn()
 
         assert result is True
         intel.generate.assert_called_once()
+        play.assert_called_once()
+        assert "output_path" not in voice.speak.call_args.kwargs
+
+    def test_voice_speech_failure_is_visible(self, tmp_path: Path, capsys) -> None:
+        from greatsage.exceptions import VoiceValidationError
+
+        cfg = load_config(write_config(tmp_path)).config
+        intel = make_mock_intelligence("Hello operator!")
+        voice = make_mock_voice()
+        voice.speak.side_effect = VoiceValidationError("synthesis unavailable")
+        session = ChatSession(cfg, intel, voice=voice, text_mode=False)
+
+        fake_wav = b"RIFF" + b"\x00" * 40 + b"WAVE" + b"\x00" * 100
+        transcript = MagicMock()
+        transcript.text = "Hello Great Sage"
+
+        with patch("greatsage.chat.record_from_mic", return_value=fake_wav):
+            voice.listen.return_value = transcript
+            with patch("greatsage.chat.play_audio") as play:
+                result = session._voice_turn()
+
+        assert result is True
+        play.assert_not_called()
+        assert "speech failed: synthesis unavailable" in capsys.readouterr().out
 
     def test_voice_no_speech_continues(self, tmp_path: Path) -> None:
         cfg = load_config(write_config(tmp_path)).config
@@ -295,6 +346,89 @@ class TestVoiceMode:
 
         assert result is True
         intel.generate.assert_not_called()
+
+    def test_voice_timeout_continues(self, tmp_path: Path) -> None:
+        from greatsage.exceptions import VoiceTimeoutError
+
+        cfg = load_config(write_config(tmp_path)).config
+        intel = make_mock_intelligence()
+        voice = make_mock_voice()
+        session = ChatSession(cfg, intel, voice=voice, text_mode=False)
+        voice.listen.side_effect = VoiceTimeoutError("listen exceeded 60s")
+
+        fake_wav = b"RIFF" + b"\x00" * 40 + b"WAVE" + b"\x00" * 100
+        with patch("greatsage.chat.record_from_mic", return_value=fake_wav):
+            result = session._voice_turn()
+
+        assert result is True
+
+    def test_always_on_listen_survives_a_timeout(
+        self, tmp_path: Path, capsys
+    ) -> None:
+        from greatsage.exceptions import VoiceTimeoutError
+
+        cfg = load_config(write_config(tmp_path)).config
+        voice = make_mock_voice()
+        voice.listen.side_effect = VoiceTimeoutError("listen exceeded 60s")
+        session = ChatSession(
+            cfg, make_mock_intelligence(), voice=voice, always_on=True
+        )
+        captured: dict = {}
+
+        class _Loop:
+            def __init__(self, **kwargs) -> None:
+                captured.update(kwargs)
+
+            def run(self) -> None:
+                captured["listen"]()
+
+        fake_wav = b"RIFF" + b"\x00" * 40 + b"WAVE" + b"\x00" * 100
+        with (
+            patch("greatsage.voice.always_on.AlwaysOnVoiceLoop", _Loop),
+            patch("greatsage.chat.record_from_mic", return_value=fake_wav),
+        ):
+            session._run_always_on()
+
+        assert "transcription failed" in capsys.readouterr().out
+
+    def test_wake_mode_listens_do_not_spend_voice_budget(
+        self, tmp_path: Path
+    ) -> None:
+        from greatsage.voice.always_on import LoopMode
+
+        cfg = load_config(write_config(tmp_path)).config
+        voice = make_mock_voice()
+        transcript = MagicMock()
+        transcript.text = "background chatter"
+        voice.listen.return_value = transcript
+        session = ChatSession(
+            cfg, make_mock_intelligence(), voice=voice, always_on=True
+        )
+        captured: dict = {}
+
+        class _Loop:
+            def __init__(self, **kwargs) -> None:
+                captured.update(kwargs)
+
+            def run(self) -> None:
+                captured["listen"]()  # wake window
+                captured["on_mode"](LoopMode.CONVERSING)
+                captured["listen"]()  # real conversation turn
+                captured["on_mode"](LoopMode.WAKE)
+                captured["listen"]()  # back to wake windows
+
+        fake_wav = b"RIFF" + b"\x00" * 40 + b"WAVE" + b"\x00" * 100
+        with (
+            patch("greatsage.voice.always_on.AlwaysOnVoiceLoop", _Loop),
+            patch("greatsage.chat.record_from_mic", return_value=fake_wav),
+        ):
+            session._run_always_on()
+
+        session_ids = [
+            call.kwargs.get("session_id")
+            for call in voice.listen.call_args_list
+        ]
+        assert session_ids == [None, session._session_id, None]
 
     def test_voice_budget_exhausted_degrades_to_text(self, tmp_path: Path) -> None:
         from greatsage.exceptions import VoiceValidationError
@@ -730,6 +864,28 @@ class TestVoiceActionMode:
         )
 
         assert agent.outcome is ApprovalOutcome.DENIED
+
+    def test_agent_turn_carries_prior_session_turns(self, tmp_path: Path) -> None:
+        cfg = load_config(write_config(tmp_path)).config
+        agent = _FakeAgent()
+        session = ChatSession(
+            cfg, make_mock_intelligence(), voice=make_mock_voice(),
+            always_on=True, agent=agent, action_mode=True,
+        )
+        session._history.append(Message.user("open Chrome"))
+        session._history.append(Message.assistant("Chrome is open."))
+
+        answer = session._agent_turn(
+            "search for puppies", speak=lambda text: None, listen=lambda: None
+        )
+
+        conversation = agent.calls[0]["conversation"]
+        assert [message.content for message in conversation] == [
+            "open Chrome",
+            "Chrome is open.",
+        ]
+        assert session._history[-2] == Message.user("search for puppies")
+        assert session._history[-1] == Message.assistant(answer)
 
     def test_agent_turn_reports_a_failed_state(self, tmp_path: Path) -> None:
         cfg = load_config(write_config(tmp_path)).config

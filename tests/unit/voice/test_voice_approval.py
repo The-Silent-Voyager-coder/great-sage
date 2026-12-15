@@ -102,6 +102,8 @@ def test_affirmative_phrases_approve(phrase: str) -> None:
         "yes maybe",
         "okay dokey",
         "I don't know",
+        "Did you say yes?",
+        "You do not have permission.",
     ],
 )
 def test_other_answers_deny(phrase: str | None) -> None:
@@ -112,6 +114,19 @@ def test_affirmative_set_stays_explicit() -> None:
     assert "yes" in AFFIRMATIVE_PHRASES
     assert "no" not in AFFIRMATIVE_PHRASES
     assert normalize_answer(" Yes,  go ahead!! ") == "yes go ahead"
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "Did you say golden retriever puppies, and yes permission is given.",
+        "You are given permission.",
+        "Permission granted.",
+        "Yes, you have my permission.",
+    ],
+)
+def test_embedded_permission_phrases_approve(phrase: str) -> None:
+    assert parse_voice_decision(phrase) is ApprovalOutcome.APPROVED
 
 
 def test_provider_speaks_asks_once_and_approves() -> None:

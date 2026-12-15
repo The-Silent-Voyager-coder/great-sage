@@ -326,6 +326,10 @@ class VoiceService:
     def get_transcript(self, utterance_id: str) -> Transcript | None:
         return self._require_available().get_transcript(utterance_id)
 
+    def get_speech(self, utterance_id: str) -> tuple[SpeechResult, bytes | None] | None:
+        """Return a stored synthesized utterance and its audio, if present."""
+        return self._require_available().get_speech(utterance_id)
+
     def list_transcripts(self, limit: int = 50) -> list[Transcript]:
         return self._require_available().list_transcripts(limit=limit)
 
