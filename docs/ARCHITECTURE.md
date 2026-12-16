@@ -420,6 +420,8 @@ greatsage/tools/
 ├── shell_tools.py       shell.execute (explicit argv, never shell=True)
 ├── network_tools.py     network.fetch/search/webfetch (webfetch = stdlib
 │                        behaviour port of OpenCode's webfetch tool)
+├── research_tools.py    network.research (bounded parallel search + fetch)
+├── analysis_tools.py    analysis.forecast (deterministic PERT Monte Carlo)
 ├── network_security.py  public-target validation + redirect/manual-hop opener
 ├── html_markdown.py     OpenCode-compatible HTML->Markdown/text converter
 ├── browser_tools.py     browser.open/search (validated public URLs in Chrome)

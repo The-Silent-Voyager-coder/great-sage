@@ -627,6 +627,58 @@ def parse_search_rss(body: bytes, *, max_results: int) -> list[dict[str, str]]:
     return results
 
 
+def search_web(
+    query: str, max_results: int, timeout: float
+) -> tuple[str | None, list[dict[str, str]] | None, str | None]:
+    """Run one bounded Bing RSS search (shared by search + research tools).
+
+    Returns ``(url, results, error)``; on success ``error`` is None, on
+    failure ``results`` is None. Network targets stay public-only.
+    """
+    params = urllib.parse.urlencode(
+        {
+            "q": query,
+            "format": "rss",
+            "mkt": "en-US",
+            "setlang": "en-US",
+            "cc": "US",
+            "count": max_results,
+        }
+    )
+    url, error = _validate_url(f"{_SEARCH_ENDPOINT}?{params}", "network.search")
+    if error is not None or url is None:
+        return None, None, error or "invalid search url"
+    request = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "GreatSage-local/1.0",
+            "Accept": "application/rss+xml, application/xml;q=0.9, */*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+        },
+        method="GET",
+    )
+    try:
+        with _open_url(request, timeout=timeout) as response:
+            status = response.status
+            body = response.read(_SEARCH_MAX_DOWNLOAD_BYTES + 1)
+    except network_security.NetworkTargetError as exc:
+        return None, None, f"network.search refused target: {exc}"
+    except urllib.error.HTTPError as exc:
+        return None, None, f"network.search http error {exc.code} for bing.com"
+    except urllib.error.URLError as exc:
+        return None, None, f"network.search failed: {exc.reason}"
+    except (TimeoutError, OSError) as exc:
+        return None, None, f"network.search failed: {exc}"
+    if status != 200:
+        return None, None, f"network.search provider returned HTTP {status}"
+    body = body[: _SEARCH_MAX_DOWNLOAD_BYTES]
+    try:
+        results = parse_search_rss(body, max_results=max_results)
+    except ET.ParseError:
+        return None, None, "network.search returned no parseable results"
+    return url, results, None
+
+
 class NetworkSearchTool(BaseTool):
     id = "network.search"
     name = "Web search"
@@ -674,50 +726,10 @@ class NetworkSearchTool(BaseTool):
         if isinstance(max_results, bool) or not isinstance(max_results, int):
             return _failure("", self.id, "network.search max_results must be an integer")
         max_results = max(1, min(max_results, _SEARCH_MAX_RESULTS))
-        params = urllib.parse.urlencode(
-            {
-                "q": query,
-                "format": "rss",
-                "mkt": "en-US",
-                "setlang": "en-US",
-                "cc": "US",
-                "count": max_results,
-            }
-        )
-        url, error = _validate_url(f"{_SEARCH_ENDPOINT}?{params}", self.id)
-        if error is not None or url is None:
-            return _failure("", self.id, error or "invalid search url")
         timeout = max(1.0, min(context.timeout_seconds, 30.0))
-        request = urllib.request.Request(
-            url,
-            headers={
-                "User-Agent": "GreatSage-local/1.0",
-                "Accept": "application/rss+xml, application/xml;q=0.9, */*;q=0.8",
-                "Accept-Language": "en-US,en;q=0.9",
-            },
-            method="GET",
-        )
-        try:
-            with _open_url(request, timeout=timeout) as response:
-                status = response.status
-                body = response.read(_SEARCH_MAX_DOWNLOAD_BYTES + 1)
-        except network_security.NetworkTargetError as exc:
-            return _failure("", self.id, f"network.search refused target: {exc}")
-        except urllib.error.HTTPError as exc:
-            return _failure(
-                "", self.id, f"network.search http error {exc.code} for bing.com"
-            )
-        except urllib.error.URLError as exc:
-            return _failure("", self.id, f"network.search failed: {exc.reason}")
-        except (TimeoutError, OSError) as exc:
-            return _failure("", self.id, f"network.search failed: {exc}")
-        if status != 200:
-            return _failure("", self.id, f"network.search provider returned HTTP {status}")
-        body = body[: _SEARCH_MAX_DOWNLOAD_BYTES]
-        try:
-            results = parse_search_rss(body, max_results=max_results)
-        except ET.ParseError:
-            return _failure("", self.id, "network.search returned no parseable results")
+        url, results, error = search_web(query, max_results, timeout)
+        if error is not None or results is None or url is None:
+            return _failure("", self.id, error or "network.search failed")
         duration_ms = (time.monotonic() - started) * 1000.0
         return ToolResult(
             request_id="",

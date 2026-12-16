@@ -13,6 +13,7 @@ absent: filesystem delete and process terminate.
 
 from __future__ import annotations
 
+from greatsage.tools.analysis_tools import AnalysisForecastTool
 from greatsage.tools.browser_tools import BrowserOpenTool, BrowserSearchTool
 from greatsage.tools.filesystem_tools import (
     FilesystemListTool,
@@ -31,6 +32,7 @@ from greatsage.tools.network_tools import (
 )
 from greatsage.tools.process_tools import ProcessInfoTool, ProcessListTool
 from greatsage.tools.registry import ToolRegistry
+from greatsage.tools.research_tools import NetworkResearchTool
 from greatsage.tools.shell_tools import ShellExecuteTool
 from greatsage.tools.system_tools import SystemInfoTool
 
@@ -48,6 +50,8 @@ DEFAULT_TOOL_CLASSES: tuple[type, ...] = (
     NetworkFetchTool,
     NetworkSearchTool,
     NetworkWebfetchTool,
+    NetworkResearchTool,
+    AnalysisForecastTool,
     BrowserOpenTool,
     BrowserSearchTool,
     HomeAssistantStatesTool,

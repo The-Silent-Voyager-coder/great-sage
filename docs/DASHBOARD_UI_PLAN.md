@@ -149,7 +149,7 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` not started · `[!]` needs a de
       audit/log files, malformed log lines, the tool catalog without schemas,
       and the system/config summary (`tests/unit/control/test_control_server.py`).
 - [x] Real-runtime smoke: activity feed (50 entries), log tail (100 entries),
-      tool catalog (27 tools, recent `Tool*` events), and system data
+      tool catalog (29 tools, recent `Tool*` events), and system data
       (RTX 4050 Laptop GPU, 15.61 GiB RAM, local/NIM/OpenCode provider states,
       effective config with no secret values).
 - [x] Visual QA at 1280px and 375px: no horizontal overflow, badges stay on

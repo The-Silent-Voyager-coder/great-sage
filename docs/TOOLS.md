@@ -172,6 +172,8 @@ the request is denied — a fail-closed default.
 | `network.fetch` | medium | bounded read-only HTTP(S) GET; text only, no credentials, binary refused |
 | `network.search` | medium | web search returning ranked results (`title`/`url`/`snippet`, default 5, max 10) via Bing's RSS endpoint with an en-US market; results are redacted/bounded and only plain http(s) links are kept. Use `network.webfetch` to read a result. |
 | `network.webfetch` | medium | OpenCode-compatible fetch (`url`, `format` = `markdown`/`text`/`html`, optional `timeout` 1–120 s): browser Accept headers, manual redirects (max 10), one Cloudflare-challenge retry, 5 MiB body cap, OpenCode MIME rules, stdlib HTML→Markdown conversion, secrets redacted, output bounded by `tools.max_output_bytes` |
+| `network.research` | medium | bounded parallel research: 1–4 queries searched concurrently, top results fetched concurrently (max 6 unique pages), deduplicated, redacted and merged into one cited brief fitted to `tools.max_output_bytes`; public targets only |
+| `analysis.forecast` | safe | deterministic seeded PERT Monte Carlo over 1–20 low/most-likely/high estimates: per-item expected values, total mean and p10/p50/p90, optional chance of meeting a target; pure stdlib math, no AI or network |
 | `browser.open` | medium | open one validated public http(s) URL in a Google Chrome tab; no shell, no page automation |
 | `browser.search` | medium | open a fixed DuckDuckGo search in Chrome for a bounded query (opens a tab only; returns no results) |
 | `homeassistant.states` | low | read entity states (needs `HA_BASE_URL` + `HA_TOKEN` env) |
@@ -245,6 +247,26 @@ redacted in the output, and large results are cut to a preview with a
 truncation marker so they fit the configured `tools.max_output_bytes` limit.
 No JavaScript is executed: pages that render their content client-side still
 need a browser or an opt-in rendering service.
+
+`network.research` is a bounded fan-out over the same public-target rules as
+`network.search` and `network.webfetch`. It accepts 1–4 unique queries (each
+capped at 200 characters), runs the searches in a small thread pool, then
+fetches up to `fetch_top` (default 2, max 3) top results per query with the
+total capped at 6 unique pages. Every URL is validated public-only before a
+fetch; a failed search or page becomes a bounded, redacted error entry instead
+of failing the whole brief (unless every query failed). Pages are converted
+with the same HTML→Markdown path as `network.webfetch`, secret-redacted,
+truncated to a bounded excerpt, and the merged JSON output is shrunk
+(binary-search over excerpt length) so it fits `tools.max_output_bytes`.
+Still `medium` risk and ASK-gated.
+
+`analysis.forecast` is a pure-stdlib, deterministic PERT Monte Carlo tool for
+estimates (one or more items, each `{name, low, likely, high}` with
+`low <= likely <= high`). It runs 100–20,000 seeded trials (default 5,000),
+reports each item's expected value plus total mean and p10/p50/p90, and with
+an optional `target` returns the probability the total stays at or below it.
+No AI call, no network, no clock dependence: identical arguments return the
+same result. Declared `safe`.
 
 `browser.open` and `browser.search` share the same URL policy but hand the
 validated URL to Google Chrome instead of fetching it. Chrome is located via

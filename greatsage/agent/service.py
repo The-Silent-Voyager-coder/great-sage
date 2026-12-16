@@ -69,7 +69,8 @@ _AGENT_SYSTEM_NOTE = (
     "If a tool returns no useful information — zero search results, a page with "
     "nothing relevant, a denied call — do not call that tool again with "
     "reworded arguments. Use a different tool if one clearly fits (for example "
-    "network.search to find pages, network.webfetch to read one), or stop and "
+    "network.search to find pages, network.webfetch to read one, or "
+    "network.research for several angles at once), or stop and "
     "tell the user plainly what you could not find. Never claim you read "
     "something you did not read."
 )
