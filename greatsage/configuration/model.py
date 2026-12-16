@@ -22,6 +22,7 @@ class ToolSecurityMode(StrEnum):
 
     LOCKDOWN = "lockdown"
     NORMAL = "normal"
+    PERSONAL = "personal"
     DEVELOPMENT = "development"
 
 

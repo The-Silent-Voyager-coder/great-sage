@@ -92,7 +92,9 @@ foundation; Phase 4 adds the permissioned tool system on top of all three:
   levels and JSON-schema validation; duplicate ids and invalid schemas are
   rejected at registration
 - **Risk levels + modes**: `safe`/`low`/`medium`/`high`/`critical` with a
-  per-mode decision matrix (`normal`/`lockdown`/`development`); `critical`
+  per-mode decision matrix (`normal`/`lockdown`/`personal`/`development`);
+  `personal` is the daily preset (medium writes/research auto-allowed,
+  screen/sensor captures still ask); `critical`
   tools are denied in every mode; `lockdown` allows only `safe`; policy `ASK`
   without an approval provider is denied (fail-closed)
 - **Policy hooks that only tighten**: path security (allowed/denied roots,

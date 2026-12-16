@@ -43,7 +43,7 @@ Top-level sections:
 | `agent.*` | bounded agent loop limits (steps, tool calls, wall clock, output bytes, loop threshold) |
 | `delegation.*` | executor delegation limits (wall clock, output bytes, permissions, sessions, depth) + default provider |
 | `tools.*` | working directory, execution timeout, output cap, allowed/denied roots, per-category default risk |
-| `security.*` | mode (`normal`/`lockdown`/`development`), auto-approve rules, audit log path |
+| `security.*` | mode (`normal`/`lockdown`/`personal`/`development`), auto-approve rules, audit log path |
 | `voice.*` | wake word / STT / TTS engine + model selections (mock default; faster-whisper/kokoro/piper/fuzzy opt-in) |
 
 Unknown keys or invalid values → validation errors at startup.
@@ -255,8 +255,8 @@ The `security.*` + `tools.*` schema drives the tool system (`greatsage.tools`):
 
 ```yaml
 security:
-  mode: normal                        # normal | lockdown | development
-  allow_auto_approve_read: true       # development mode: `low` risk allowed
+  mode: normal                        # normal | lockdown | personal | development
+  allow_auto_approve_read: true       # `low` risk allowed when true
 tools:
   working_directory: C:/GREATSAGE/workspaces   # explicit cwd for every tool
   execution_timeout_seconds: 30.0           # per-run subprocess timeout
@@ -274,7 +274,11 @@ Semantics:
 - `security.mode` selects the policy matrix: `normal` (safe → allow; low →
   allow when `allow_auto_approve_read` is true — the default — else ask;
   medium/high → ask; critical → deny everywhere), `lockdown` (only `safe`
-  tools), `development` (as `normal`, plus `medium` tools allowed).
+  tools), `personal` (daily preset: medium writes inside allowed roots,
+  network research, and browser tools allowed; screen/sensor tools stay
+  ASK-gated; high → ask), `development` (as `normal`, plus all `medium` tools
+  allowed). `critical` stays denied and all path/shell/secret hooks still
+  apply in every mode.
 - `tools.working_directory` is the explicit working directory for every
   tool; `execution_timeout_seconds` bounds every subprocess; output above
   `max_output_bytes` is replaced by a truncation marker.

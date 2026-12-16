@@ -209,9 +209,11 @@ mcp:
     - "system.info"
 
 security:
-  # Tool-system security mode: lockdown | normal | development
+  # Tool-system security mode: lockdown | normal | personal | development
   # lockdown: SAFE tools only. normal: SAFE/LOW auto, MEDIUM/HIGH ask.
-  # development: more permissive, but CRITICAL tools are always denied.
+  # personal: daily preset - SAFE/LOW/MEDIUM auto (writes in allowed roots,
+  #   research, browser) while screen/sensor captures and HIGH still ask.
+  # development: all MEDIUM auto-allowed too. CRITICAL tools are always denied.
   mode: "normal"
   # allow | ask | deny
   default_mode: "ask"

@@ -79,7 +79,7 @@ def test_invalid_tool_security_mode() -> None:
 
 
 def test_valid_tool_security_modes() -> None:
-    for mode in ("lockdown", "normal", "development"):
+    for mode in ("lockdown", "normal", "personal", "development"):
         assert validate({"security": {"mode": mode}}) == []
 
 

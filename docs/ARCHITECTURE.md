@@ -410,7 +410,7 @@ greatsage/tools/
 ├── registry.py          ToolRegistry: register/get/list_ids/describe/health;
 │                        duplicates and invalid schemas rejected
 ├── policy.py            SecurityPolicy + mode matrix (normal/lockdown/
-│                        development) + hooks (path, shell, sensitive)
+│                        personal/development) + hooks (path, shell, sensitive)
 ├── pathsecurity.py      canonicalize, is_within, protected-file detection
 ├── shell_classifier.py  safe/restricted/dangerous/forbidden command tables
 ├── environment.py       scrub_environment / merge_environment (no secrets leak)

@@ -73,6 +73,23 @@ def test_development_mode_auto_allows_medium() -> None:
     assert policy.evaluate(make_request("high"), probe(ToolRisk.HIGH))[0] is ToolDecision.ASK
 
 
+def test_personal_mode_allows_medium_but_asks_for_sensors() -> None:
+    policy = SecurityPolicy(ToolSecurityMode.PERSONAL)
+    for tool_id in ("filesystem.write", "network.research", "browser.open"):
+        tool = probe(ToolRisk.MEDIUM, name=tool_id)
+        assert policy.evaluate(make_request(tool_id), tool)[0] is ToolDecision.ALLOW
+    for tool_id in (
+        "gui.screenshot",
+        "vision.capture",
+        "vision.locate",
+        "vision.read",
+    ):
+        tool = probe(ToolRisk.MEDIUM, name=tool_id)
+        assert policy.evaluate(make_request(tool_id), tool)[0] is ToolDecision.ASK
+    assert policy.evaluate(make_request("high"), probe(ToolRisk.HIGH))[0] is ToolDecision.ASK
+    assert policy.evaluate(make_request("critical"), CriticalProbe())[0] is ToolDecision.DENY
+
+
 def test_allowed_tools_tighten_only() -> None:
     policy = SecurityPolicy(ToolSecurityMode.DEVELOPMENT)
     listed = ToolRequest(

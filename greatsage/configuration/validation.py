@@ -222,7 +222,7 @@ SCHEMA: dict[str, dict[str, Field]] = {
     "security": {
         "mode": Field(
             "enum",
-            "mode in ['lockdown', 'normal', 'development']",
+            "mode in ['lockdown', 'normal', 'personal', 'development']",
             frozenset(m.value for m in ToolSecurityMode),
         ),
         "default_mode": Field(

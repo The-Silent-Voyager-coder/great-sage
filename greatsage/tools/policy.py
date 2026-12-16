@@ -7,6 +7,7 @@ tighten decisions (DENY/ASK over ALLOW); they never loosen them.
 Defaults (documented in docs/TOOLS.md):
   LOCKDOWN    : SAFE only
   NORMAL      : SAFE/LOW auto, MEDIUM/HIGH ask
+  PERSONAL    : SAFE/LOW/MEDIUM auto, except screen/sensor tools ask; HIGH ask
   DEVELOPMENT : SAFE/LOW/MEDIUM auto, HIGH ask
   CRITICAL    : always DENY in every mode
 """
@@ -150,8 +151,16 @@ class ShellCommandHook:
         return decision, None
 
 
+# Screen/microphone-adjacent tools stay ASK-gated even in `personal` mode:
+# the voice/vision threat model requires fresh consent before reading screen
+# pixels or OCR text. `development` keeps its historical all-medium matrix.
+_SENSOR_TOOL_IDS = frozenset(
+    {"gui.screenshot", "vision.capture", "vision.locate", "vision.read"}
+)
+
+
 def _risk_decision(
-    risk: ToolRisk, mode: ToolSecurityMode, allow_low: bool
+    risk: ToolRisk, mode: ToolSecurityMode, allow_low: bool, tool_id: str
 ) -> ToolDecision:
     if risk is ToolRisk.CRITICAL:
         return ToolDecision.DENY
@@ -161,6 +170,10 @@ def _risk_decision(
         return ToolDecision.ALLOW
     if risk is ToolRisk.LOW:
         return ToolDecision.ALLOW if allow_low else ToolDecision.ASK
+    if mode is ToolSecurityMode.PERSONAL and risk is ToolRisk.MEDIUM:
+        if tool_id in _SENSOR_TOOL_IDS:
+            return ToolDecision.ASK
+        return ToolDecision.ALLOW
     if mode is ToolSecurityMode.DEVELOPMENT and risk is ToolRisk.MEDIUM:
         return ToolDecision.ALLOW
     if risk in (ToolRisk.MEDIUM, ToolRisk.HIGH):
@@ -205,7 +218,9 @@ class SecurityPolicy:
             return ToolDecision.DENY, (
                 f"tool {tool.id} is not in the allowed tool list for this request"
             )
-        decision = _risk_decision(tool.risk_level, self._mode, self._allow_low)
+        decision = _risk_decision(
+            tool.risk_level, self._mode, self._allow_low, tool.id
+        )
         reasons: list[str] = []
         for hook in self._hooks:
             hook_decision, reason = hook.check(request, tool, decision)

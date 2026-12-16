@@ -150,8 +150,12 @@ enforcement layer every tool execution passes through. Full contract:
   HIGH_WRITE ≈ high, SYSTEM/FORBIDDEN ≈ critical). Category default risks in
   config keep the §2 names (`LOW_WRITE`, `READ`, …) as base risks.
 - **Modes.** `security.mode`: `normal` (default), `lockdown` (only `safe`),
-  `development` (also auto-approves `medium`). `low` is auto-approved when
-  `security.allow_auto_approve_read` is true (the default).
+  `personal` (daily preset: auto-approves `medium` file writes inside allowed
+  roots, network research, and browser opens, while screen/sensor tools
+  `gui.screenshot`, `vision.capture`, `vision.locate`, `vision.read` stay
+  ASK-gated), and `development` (auto-approves every `medium` tool). `low` is
+  auto-approved when `security.allow_auto_approve_read` is true (the default).
+  All hooks and `critical` denial apply in every mode.
 - **Scope is part of the decision.** Path arguments are canonicalized
   against the explicit working directory and checked against
   `allowed_roots`/`denied_roots` before any execution; paths outside the

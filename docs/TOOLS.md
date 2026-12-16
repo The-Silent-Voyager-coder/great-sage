@@ -70,17 +70,18 @@ tool-category default risk levels.
 |---|---|
 | `normal` (default) | risk matrix below (low auto-approved when `allow_auto_approve_read`) |
 | `lockdown` | only SAFE tools allowed; everything else denied |
-| `development` | as `normal`, plus `medium` tools auto-allowed |
+| `personal` | daily preset: as `normal`, plus `medium` file writes (inside allowed roots), network research, and browser opens auto-allowed; screen/sensor tools stay ASK-gated |
+| `development` | as `normal`, plus all `medium` tools auto-allowed (including screen/sensor) |
 
 Risk → decision matrix (other modes):
 
-| Risk | `normal` | `development` |
-|---|---|---|
-| `safe` | ALLOW | ALLOW |
-| `low` | ALLOW when `allow_auto_approve_read` (default true), else ASK | ALLOW |
-| `medium` | ASK | ALLOW |
-| `high` | ASK | ASK |
-| `critical` | DENY | DENY |
+| Risk | `normal` | `personal` | `development` |
+|---|---|---|---|
+| `safe` | ALLOW | ALLOW | ALLOW |
+| `low` | ALLOW when `allow_auto_approve_read` (default true), else ASK | same as `normal` | ALLOW when `allow_auto_approve_read`, else ASK |
+| `medium` | ASK | ALLOW (ASK for `gui.screenshot`, `vision.capture`, `vision.locate`, `vision.read`) | ALLOW |
+| `high` | ASK | ASK | ASK |
+| `critical` | DENY | DENY | DENY |
 
 In `lockdown` mode only `safe` tools are ALLOWed; everything else is DENYed
 in every mode.
@@ -89,6 +90,10 @@ Rules:
 
 - `critical` tools are denied in **every** mode.
 - `lockdown` mode allows only `safe` tools.
+- `personal` mode keeps screen captures and OCR (`gui.screenshot`,
+  `vision.capture`, `vision.locate`, `vision.read`) ASK-gated even though they
+  are `medium`, preserving the voice/vision threat model; all hooks (allowed
+  roots, protected files, shell classifier, secret arguments) still apply.
 - A policy `ASK` with no approval provider configured is denied
   (`ToolPermissionDeniedError`).
 - Denials carry a machine-readable reason, e.g. `"lockdown"`, `"allowed
@@ -360,7 +365,7 @@ opens validated URLs only.
 
 ```yaml
 security:
-  mode: normal                    # normal | lockdown | development
+  mode: normal                    # normal | lockdown | personal | development
   allow_auto_approve_read: true   # auto-approve `low` risk (default true)
 tools:
   working_directory: C:/GREATSAGE/workspaces   # explicit cwd for every tool
