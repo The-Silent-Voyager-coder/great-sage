@@ -13,6 +13,7 @@ never auto-saved from conversations.
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Mapping
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -64,6 +65,62 @@ RANK_RELEVANCE = 0.5
 RANK_CONFIDENCE = 0.3
 RANK_RECENCY = 0.2
 DAY_SECONDS = 86400.0
+
+# Recall gating (Evolution gate 4): agent context only accepts memories whose
+# content covers enough of the query's meaningful terms and whose confidence
+# is not negligible. Callers pass natural prompts, so function words and
+# conversational meta-verbs are dropped before coverage is computed.
+RECALL_MIN_COVERAGE = 0.5
+RECALL_MIN_CONFIDENCE = 0.2
+RECALL_MAX_QUERY_TOKENS = 24
+_RECALL_WORD = re.compile(r"[a-z0-9]+")
+_RECALL_STOPWORDS = frozenset(
+    {
+        "a", "about", "above", "after", "again", "against", "all", "also",
+        "am", "an", "and", "any", "are", "as", "ask", "asked", "at", "be",
+        "because", "been", "before", "being", "below", "between", "both",
+        "but", "by", "can", "could", "did", "do", "does", "doing", "done",
+        "down", "during", "each", "few", "for", "from", "further", "get",
+        "got", "had", "has", "have", "having", "he", "her", "here", "hers",
+        "herself", "him", "himself", "his", "how", "if", "in", "into", "is",
+        "it", "its", "itself", "just", "know", "me", "more", "most", "my",
+        "myself", "no", "nor", "not", "now", "of", "off", "on", "once",
+        "only", "or", "other", "our", "ours", "ourselves", "out", "over",
+        "own", "please", "recall", "remember", "said", "same", "say", "she",
+        "should", "so", "some", "such", "tell", "than", "that", "the",
+        "their", "theirs", "them", "themselves", "then", "there", "these",
+        "they", "think", "this", "those", "through", "to", "told", "too",
+        "under", "until", "up", "us", "very", "was", "we", "were", "what",
+        "when", "where", "which", "while", "who", "whom", "why", "will",
+        "with", "would", "you", "your", "yours", "yourself", "yourselves",
+    }
+)
+
+
+def _recall_terms(text: str) -> tuple[str, ...]:
+    """Meaningful, de-duplicated lowercase terms from a recall query."""
+    terms: list[str] = []
+    seen: set[str] = set()
+    for raw in _RECALL_WORD.findall(text.lower()):
+        if len(raw) < 2 or raw in _RECALL_STOPWORDS or raw in seen:
+            continue
+        seen.add(raw)
+        terms.append(raw)
+        if len(terms) >= RECALL_MAX_QUERY_TOKENS:
+            break
+    return tuple(terms)
+
+
+def _term_present(term: str, document: frozenset[str]) -> bool:
+    """Exact token match plus conservative prefix matching (prefer/preference)."""
+    if term in document:
+        return True
+    if len(term) < 4:
+        return False
+    return any(
+        len(word) >= 4 and (word.startswith(term) or term.startswith(word))
+        for word in document
+    )
 
 _MISSING: Any = object()
 
@@ -365,6 +422,88 @@ class MemoryService:
             },
         )
         return MemoryRetrieval(items=ranked, total=total)
+
+    def recall(
+        self,
+        query: str,
+        *,
+        limit: int = 5,
+        minimum_coverage: float = RECALL_MIN_COVERAGE,
+        minimum_confidence: float = RECALL_MIN_CONFIDENCE,
+    ) -> MemoryRetrieval:
+        """Coverage-gated recall for agent context (Evolution gate 4).
+
+        Unlike `retrieve(query=...)`, which uses SQLite full-text phrase match
+        plus explicit filters, `recall` accepts a natural-language prompt:
+        it drops function words and meta-verbs, measures how much of the
+        remaining query vocabulary each active memory's content covers, and
+        surfaces only entries at or above the coverage and confidence gates.
+        Relevance in the documented ranking formula is the coverage fraction.
+        """
+        if not isinstance(query, str) or not query.strip():
+            raise MemoryValidationError("recall query must be a non-empty string")
+        if limit < 0:
+            raise MemoryValidationError("limit must be >= 0")
+        if not 0.0 <= minimum_coverage <= 1.0:
+            raise MemoryValidationError("minimum_coverage must be between 0.0 and 1.0")
+        if not 0.0 <= minimum_confidence <= 1.0:
+            raise MemoryValidationError(
+                "minimum_confidence must be between 0.0 and 1.0"
+            )
+        repository = self._require_available()
+        terms = _recall_terms(query)
+        if not terms:
+            self._publish(
+                MEMORY_RETRIEVED,
+                {
+                    "mode": "recall",
+                    "query_length": len(query),
+                    "count": 0,
+                    "total": 0,
+                    "ids": [],
+                    "session_id": None,
+                },
+            )
+            return MemoryRetrieval(items=[], total=0)
+        now = utcnow()
+        ranked: list[RankedMemory] = []
+        for memory in repository.list(MemoryFilter()):
+            if float(memory.confidence) < minimum_confidence:
+                continue
+            document = frozenset(_recall_terms(content_text(memory.content)))
+            matched = sum(1 for term in terms if _term_present(term, document))
+            coverage = matched / len(terms)
+            if coverage < minimum_coverage:
+                continue
+            age_seconds = max((now - memory.created_at).total_seconds(), 0.0)
+            recency = 1.0 / (1.0 + age_seconds / DAY_SECONDS)
+            score = (
+                RANK_RELEVANCE * coverage
+                + RANK_CONFIDENCE * float(memory.confidence)
+                + RANK_RECENCY * recency
+            )
+            ranked.append(
+                RankedMemory(
+                    memory=memory,
+                    score=score,
+                    match_reason=f"recall: {matched}/{len(terms)} terms",
+                )
+            )
+        ranked.sort(key=lambda item: (-item.score, -item.memory.created_at.timestamp()))
+        total = len(ranked)
+        page = ranked[:limit]
+        self._publish(
+            MEMORY_RETRIEVED,
+            {
+                "mode": "recall",
+                "query_length": len(query),
+                "count": len(page),
+                "total": total,
+                "ids": [item.memory.id for item in page][:20],
+                "session_id": None,
+            },
+        )
+        return MemoryRetrieval(items=page, total=total)
 
     def get(
         self,

@@ -305,6 +305,12 @@ The agent loop never weakens the tool security pipeline:
   tool-argument values, and model output are never published.
   `AGENT_COMPLETED` carries `content_length`, never final text; Phase 4
   `TOOL_*` audit events keep flowing for every real execution.
+- **Intentions are logged before execution.** Before any tool call the
+  orchestrator writes metadata-only intention logs (`agent.intention.planned`
+  with the planned tool ids, and `agent.intention.tool_call` with task, step,
+  sequence, tool id, request id, and non-secret argument names). Argument
+  values are never included. `AGENT_TOOL_CALL_REQUESTED` still precedes each
+  call on the bus and audit log.
 - **Secrets stay out of context.** Memory retrieval for the loop is bounded
   (`_MEMORY_REFERENCE_LIMIT = 5`) and degrades silently on failure; results
   are never auto-saved to long-term memory.

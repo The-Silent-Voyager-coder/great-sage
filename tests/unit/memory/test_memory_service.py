@@ -224,6 +224,91 @@ def test_retrieve_search_finds_structured_content(service: MemoryService) -> Non
     assert result.items[0].memory.content["kind"] == "preference"
 
 
+def test_recall_gates_to_relevant_memories(service: MemoryService) -> None:
+    coffee = service.remember("prefers black coffee, no sugar", confidence=0.9)
+    service.remember("favorite color is blue", confidence=0.9)
+    service.remember("project deadline is Friday", confidence=0.9)
+    result = service.recall("what coffee do I prefer?")
+    assert [item.memory.id for item in result.items] == [coffee.id]
+    assert result.total == 1
+    assert result.items[0].match_reason == "recall: 2/2 terms"
+
+
+def test_recall_requires_coverage_threshold(service: MemoryService) -> None:
+    service.remember("coffee preference", confidence=0.9)
+    assert service.recall("quantum orbital calendar coffee").total == 0
+    relaxed = service.recall("quantum orbital calendar coffee", minimum_coverage=0.25)
+    assert relaxed.total == 1
+
+
+def test_recall_confidence_gate(service: MemoryService) -> None:
+    weak = service.remember("coffee preference", confidence=0.1)
+    assert service.recall("coffee preference").total == 0
+    result = service.recall("coffee preference", minimum_confidence=0.1)
+    assert [item.memory.id for item in result.items] == [weak.id]
+
+
+def test_recall_limit_and_total(service: MemoryService) -> None:
+    for index in range(5):
+        service.remember(f"project alpha note {index}", confidence=0.8)
+    result = service.recall("project alpha", limit=2)
+    assert len(result.items) == 2
+    assert result.total == 5
+
+
+def test_recall_stopword_only_query_surfaces_nothing(
+    service: MemoryService, publisher: RecordingPublisher
+) -> None:
+    service.remember("coffee preference", confidence=0.9)
+    result = service.recall("what do you remember?")
+    assert result.total == 0
+    assert result.items == []
+    payload = publisher.payload(MEMORY_RETRIEVED)
+    assert payload is not None
+    assert payload["mode"] == "recall"
+    assert payload["count"] == 0
+    assert payload["query_length"] == len("what do you remember?")
+
+
+def test_recall_event_never_carries_query_or_content(
+    service: MemoryService, publisher: RecordingPublisher
+) -> None:
+    service.remember("the snack I hide is mango", confidence=0.9)
+    service.recall("which snack do I hide")
+    payload = publisher.payload(MEMORY_RETRIEVED)
+    assert payload is not None
+    assert payload["mode"] == "recall"
+    assert payload["count"] == 1
+    assert "query" not in payload
+    assert "mango" not in str(payload)
+    assert "snack" not in str(payload)
+
+
+def test_recall_excludes_expired_and_deleted(service: MemoryService) -> None:
+    deleted = service.remember("alpha shore notes", confidence=0.9)
+    service.forget(deleted.id)
+    service.remember(
+        "alpha expired notes",
+        confidence=0.9,
+        expires_at=utcnow() - timedelta(days=1),
+    )
+    active = service.remember("beta harbor notes", confidence=0.9)
+    assert service.recall("alpha").total == 0
+    result = service.recall("beta")
+    assert [item.memory.id for item in result.items] == [active.id]
+
+
+def test_recall_validation(service: MemoryService) -> None:
+    with pytest.raises(MemoryValidationError, match="recall query"):
+        service.recall("   ")
+    with pytest.raises(MemoryValidationError, match="limit"):
+        service.recall("coffee", limit=-1)
+    with pytest.raises(MemoryValidationError, match="minimum_coverage"):
+        service.recall("coffee", minimum_coverage=1.5)
+    with pytest.raises(MemoryValidationError, match="minimum_confidence"):
+        service.recall("coffee", minimum_confidence=-0.1)
+
+
 def test_retrieve_excludes_expired_by_default(service: MemoryService) -> None:
     service.remember(
         "ephemeral fact",

@@ -193,9 +193,16 @@ Semantics:
   1024 is the tested floor for the default model.
 - Health probes `GET /models`; 401/403 marks the provider `unavailable`, an
   empty catalog is `degraded`, and a network failure never raises.
-- Streaming is not advertised (`STREAMING` is absent from its capabilities);
-  a streaming request is an explicit capability error, never a silent
-  fallback.
+- Streaming ships as SSE text deltas; tool calls are not streamed by this
+  adapter (a streaming request with tools is an explicit `ProviderError`).
+  Voice chat uses it; the agent loop keeps the non-streaming `generate`
+  path.
+- Transient upstream failures (HTTP 404, 408, 410, 425, 429, 500, 502, 503,
+  504 and connection errors) are retried up to 2 times with exponential
+  backoff (0.5 s, 1.0 s; bounded). Non-transient client errors and rejected
+  keys fail immediately. Retry logs carry status/attempt only — never the
+  API key or response body. Streaming retries only before the first text
+  delta is emitted.
 
 CLI: `greatsage ai health|providers|benchmark [--config PATH] [--json]`.
 `ai health` exits `1` when any provider is unhealthy (or both are

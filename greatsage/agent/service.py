@@ -72,7 +72,14 @@ _AGENT_SYSTEM_NOTE = (
     "network.search to find pages, network.webfetch to read one, or "
     "network.research for several angles at once), or stop and "
     "tell the user plainly what you could not find. Never claim you read "
-    "something you did not read."
+    "something you did not read.\n\n"
+    "Be plain about what you know. Separate what you observed or were told "
+    "(tool results, memory, the user's words) from what you inferred and what "
+    "you recommend; if something is a guess, say so. 'I don't know yet' or "
+    "'I'd need to check' is a fine answer; never present a guess as a fact. "
+    "If something is risky, say so as a plain warning. Before you call a "
+    "tool, say in one short sentence what you are about to do; never act "
+    "silently."
 )
 
 
@@ -567,10 +574,14 @@ class AgentService:
         if self._memory is None:
             return ()
         try:
-            result = self._memory.retrieve(
-                query=prompt,
-                limit=_MEMORY_REFERENCE_LIMIT,
-            )
+            recall = getattr(self._memory, "recall", None)
+            if callable(recall):
+                result = recall(prompt, limit=_MEMORY_REFERENCE_LIMIT)
+            else:
+                result = self._memory.retrieve(
+                    query=prompt,
+                    limit=_MEMORY_REFERENCE_LIMIT,
+                )
         except Exception as exc:
             log.debug("agent memory retrieval skipped: %s", exc, extra={"component": "agent"})
             return ()

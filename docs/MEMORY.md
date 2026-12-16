@@ -124,6 +124,27 @@ recency = 1 / (1 + age_days)
   with a `LIKE ... ESCAPE '\'` fallback otherwise — both paths exclude
   expired/deleted rows by default.
 
+### Recall gating (`MemoryService.recall`)
+
+Agent memory injection uses `recall(query, limit=5)` rather than raw full-text
+search, so the memory store decides what to surface for natural-language
+prompts:
+
+- Query terms are lowercase words with function words and conversational
+  meta-verbs dropped (capped at 24 terms).
+- Each active (non-expired, non-deleted) memory's content coverage is
+  `matched query terms / query terms`, with conservative prefix matching for
+  stems such as `prefer` → `preference`.
+- Only memories with coverage ≥ `minimum_coverage` (default `0.5`) and
+  confidence ≥ `minimum_confidence` (default `0.2`) surface.
+- Relevance in the ranking formula is the coverage fraction; `match_reason`
+  is `recall: <matched>/<terms> terms`. `total` counts all gated matches
+  before `limit`.
+- The `MemoryRetrieved` event for recall carries `mode="recall"`,
+  `query_length`, counts, and ids — never the query text or content.
+- Retrieval failures in the agent loop still degrade to no references
+  (context is fail-open; tool authority stays fail-closed).
+
 ## 6. Working Memory (session RAM)
 
 `WorkingMemoryStore` owns per-session `WorkingMemory` buckets:

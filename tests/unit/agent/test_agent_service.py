@@ -466,6 +466,47 @@ def test_memory_retrieval_is_bounded_and_plugged(tmp_path: Path) -> None:
     assert memory.calls == [("what do you remember", None, 5)]
 
 
+def test_prompts_cover_epistemic_honesty_and_intentions() -> None:
+    from greatsage.agent.service import _AGENT_SYSTEM_NOTE
+    from greatsage.chat import SYSTEM_PROMPT, VOICE_ACTION_NOTE
+
+    assert "Separate what you observed" in _AGENT_SYSTEM_NOTE
+    assert "I don't know yet" in _AGENT_SYSTEM_NOTE
+    assert "never act silently" in _AGENT_SYSTEM_NOTE
+    assert "Separate what you observed" in SYSTEM_PROMPT
+    assert "I'd need to check" in SYSTEM_PROMPT
+    assert "Before acting" in VOICE_ACTION_NOTE
+    assert "what you are about to do" in VOICE_ACTION_NOTE
+
+
+def test_memory_retrieval_prefers_gated_recall(tmp_path: Path) -> None:
+    class RecallMemory:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, int]] = []
+
+        def recall(self, query: str, *, limit: int):
+            self.calls.append((query, limit))
+            return _Retrieval([_Ranked(_MemoryItem("m1", "prefers black coffee"))])
+
+        def retrieve(self, *args, **kwargs):  # pragma: no cover - must not run
+            raise AssertionError("retrieve must not be used when recall exists")
+
+    memory = RecallMemory()
+    intelligence = FakeIntelligenceService(
+        FakeProviderRegistry({"local": FakeProvider("local")}),
+        [text_handler("done")],
+        keep_last=False,
+    )
+    service = AgentService(intelligence=intelligence, tools=FakeTools(), memory=memory)
+    service.start(_config(tmp_path))
+    result = service.run("what coffee do I prefer")
+    assert result.state is AgentState.COMPLETED
+    assert memory.calls == [("what coffee do I prefer", 5)]
+    prompt = intelligence.requests[0].system_prompt or ""
+    assert "prefers black coffee" in prompt
+    assert "[long_term]" in prompt
+
+
 def test_memory_failure_degrades_silently(tmp_path: Path) -> None:
     service = AgentService(
         intelligence=FakeIntelligenceService(

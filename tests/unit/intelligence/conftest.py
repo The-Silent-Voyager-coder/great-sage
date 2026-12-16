@@ -24,6 +24,7 @@ class FakeHttpServer(ThreadingHTTPServer):
     def __init__(self) -> None:
         super().__init__(("127.0.0.1", 0), FakeHandler)
         self.routes: dict[tuple[str, str], tuple[int, str]] = {}
+        self.sequences: dict[tuple[str, str], list[tuple[int, str, str]]] = {}
         self.requests: list[dict[str, Any]] = []
         self.sleep_seconds: float = 0.0
         self.respond_slowly_for: set[str] = set()
@@ -43,6 +44,21 @@ class FakeHttpServer(ThreadingHTTPServer):
             content_type = "application/json"
         self.routes[(method.upper(), path)] = (status, payload)
         self._content_type = content_type
+
+    def route_sequence(
+        self, method: str, path: str, responses: list[tuple[int, Any]]
+    ) -> None:
+        """Queue per-request responses (last one repeats when exhausted)."""
+        entries: list[tuple[int, str, str]] = []
+        for status, body in responses:
+            if isinstance(body, str):
+                payload = body
+                content_type = "text/plain"
+            else:
+                payload = json.dumps(body)
+                content_type = "application/json"
+            entries.append((status, payload, content_type))
+        self.sequences[(method.upper(), path)] = entries
 
     def slow(self, path: str) -> None:
         self.respond_slowly_for.add(path)
@@ -66,15 +82,24 @@ class FakeHandler(BaseHTTPRequestHandler):
             time.sleep(3.0)
 
         key = (self.command, self.path)
-        if key not in self.server.routes:
+        sequence = self.server.sequences.get(key)
+        if sequence:
+            if len(sequence) > 1:
+                status, payload, content_type = sequence.pop(0)
+            else:
+                status, payload, content_type = sequence[0]
+            body = payload.encode("utf-8")
+        elif key in self.server.routes:
+            status, payload = self.server.routes[key]
+            body = payload.encode("utf-8")
+            content_type = getattr(self.server, "_content_type", "application/json")
+        else:
             self.send_response(404)
             self.end_headers()
             self.wfile.write(b'{"error": "not found"}')
             return
-        status, payload = self.server.routes[key]
-        body = payload.encode("utf-8")
         self.send_response(status)
-        self.send_header("Content-Type", getattr(self.server, "_content_type", "application/json"))
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)

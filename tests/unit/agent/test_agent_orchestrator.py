@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 
 from greatsage.agent.approval import AgentApprovalProvider
 from greatsage.agent.cancellation import CancellationToken
@@ -623,6 +624,49 @@ def test_never_leaves_running_when_completed() -> None:
     result, status, _ = _run(intelligence, tools)
     assert result.state is not AgentState.RUNNING
     assert status.state.is_terminal
+
+
+def test_intentions_logged_before_tool_execution(caplog) -> None:
+    intelligence = FakeIntelligence(
+        [
+            tool_handler(
+                "filesystem.list",
+                {
+                    "path": "C:/GREATSAGE/workspaces",
+                    "api_key": "sk-secret-value-1234567890",
+                },
+            ),
+            text_handler("done"),
+        ],
+        keep_last=False,
+    )
+    tools = FakeTools()
+    with caplog.at_level(logging.INFO, logger="greatsage.agent.orchestrator"):
+        result, _, _ = _run(intelligence, tools)
+    assert result.state is AgentState.COMPLETED
+    planned = [
+        record
+        for record in caplog.records
+        if getattr(record, "event", None) == "agent.intention.planned"
+    ]
+    intentions = [
+        record
+        for record in caplog.records
+        if getattr(record, "event", None) == "agent.intention.tool_call"
+    ]
+    assert len(planned) == 1
+    assert planned[0].tool_ids == ["filesystem.list"]
+    assert planned[0].step == 1
+    assert len(intentions) == 1
+    assert intentions[0].tool_id == "filesystem.list"
+    assert intentions[0].request_id == "call_1"
+    assert intentions[0].step == 1
+    assert intentions[0].sequence == 1
+    # Secret-shaped argument names are omitted; values are never logged.
+    assert intentions[0].argument_keys == ["path"]
+    assert caplog.records.index(planned[0]) < caplog.records.index(intentions[0])
+    assert "sk-secret-value" not in caplog.text
+    assert "C:/GREATSAGE/workspaces" not in caplog.text
 
 
 def test_status_observability_tracked() -> None:

@@ -51,6 +51,7 @@ def make_provider(fake_server: Any, **overrides: Any) -> NimProvider:
         "model": MODEL,
         "api_key_env": "NIM_TEST_KEY",
         "timeout_seconds": 5.0,
+        "retry_backoff_seconds": 0.0,
     }
     kwargs.update(overrides)
     return NimProvider(**kwargs)
@@ -282,6 +283,108 @@ def test_generate_renders_assistant_tool_calls_and_results(fake_server) -> None:
         "path": "a.txt"
     }
     assert body["messages"][2]["tool_call_id"] == "call_1"
+
+
+def test_generate_retries_transient_failures_then_succeeds(fake_server) -> None:
+    provider = _ready(fake_server)
+    fake_server.route_sequence(
+        "POST",
+        "/chat/completions",
+        [
+            (502, {"message": "bad gateway"}),
+            (503, {"message": "service unavailable"}),
+            (200, chat_response(content="recovered")),
+        ],
+    )
+    response = provider.generate(AIRequest(messages=[Message.user("hi")]))
+    assert response.content == "recovered"
+    posts = [r for r in fake_server.requests if r["method"] == "POST"]
+    assert len(posts) == 3
+    assert provider.state is ProviderState.READY
+
+
+@pytest.mark.parametrize("status", [404, 408, 410, 429, 500, 502, 503, 504])
+def test_generate_retries_all_transient_statuses(fake_server, status: int) -> None:
+    provider = _ready(fake_server)
+    fake_server.route_sequence(
+        "POST",
+        "/chat/completions",
+        [(status, {"message": "transient"}), (200, chat_response(content="ok"))],
+    )
+    response = provider.generate(AIRequest(messages=[Message.user("hi")]))
+    assert response.content == "ok"
+    posts = [r for r in fake_server.requests if r["method"] == "POST"]
+    assert len(posts) == 2
+
+
+def test_generate_stops_after_retry_budget(fake_server) -> None:
+    provider = _ready(fake_server)
+    fake_server.route("POST", "/chat/completions", 502, {"message": "bad gateway"})
+    with pytest.raises(ProviderError) as excinfo:
+        provider.generate(AIRequest(messages=[Message.user("hi")]))
+    assert "502" in str(excinfo.value)
+    posts = [r for r in fake_server.requests if r["method"] == "POST"]
+    assert len(posts) == 3  # one attempt + two retries
+
+
+def test_generate_does_not_retry_non_transient_client_error(fake_server) -> None:
+    provider = _ready(fake_server)
+    fake_server.route("POST", "/chat/completions", 400, {"message": "bad request"})
+    with pytest.raises(ProviderError) as excinfo:
+        provider.generate(AIRequest(messages=[Message.user("hi")]))
+    assert "400" in str(excinfo.value)
+    posts = [r for r in fake_server.requests if r["method"] == "POST"]
+    assert len(posts) == 1
+
+
+def test_generate_retry_backoff_is_exponential(
+    fake_server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sleeps: list[float] = []
+    monkeypatch.setattr("greatsage.intelligence.nim.time.sleep", sleeps.append)
+    provider = _ready(fake_server, retry_backoff_seconds=0.25)
+    fake_server.route_sequence(
+        "POST",
+        "/chat/completions",
+        [
+            (503, {"message": "busy"}),
+            (503, {"message": "busy"}),
+            (200, chat_response(content="ok")),
+        ],
+    )
+    response = provider.generate(AIRequest(messages=[Message.user("hi")]))
+    assert response.content == "ok"
+    assert sleeps == [0.25, 0.5]
+
+
+def test_generate_retry_budget_is_clamped() -> None:
+    high = NimProvider(max_retries=99, retry_backoff_seconds=0.0)
+    low = NimProvider(max_retries=-3, retry_backoff_seconds=0.0)
+    assert high._max_retries == 5
+    assert low._max_retries == 0
+
+
+def test_stream_retries_transient_failure_before_first_chunk(fake_server) -> None:
+    sse = "\n".join(
+        [
+            'data: {"choices":[{"index":0,"delta":{"content":"Hello"},"finish_reason":null}]}',
+            'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}',
+            "data: [DONE]",
+            "",
+        ]
+    )
+    provider = _ready(fake_server)
+    fake_server.route_sequence(
+        "POST",
+        "/chat/completions",
+        [(503, {"message": "busy"}), (200, sse)],
+    )
+    request = AIRequest(messages=[Message.user("hi")])
+    chunks = asyncio.run(_collect(provider.stream(request)))
+    assert [chunk.text for chunk in chunks if chunk.kind == "text"] == ["Hello"]
+    assert chunks[-1].kind == "completion"
+    posts = [r for r in fake_server.requests if r["method"] == "POST"]
+    assert len(posts) == 2
 
 
 def test_generate_requires_ready(fake_server) -> None:

@@ -75,6 +75,7 @@ from greatsage.intelligence.models import (
     ToolCallPart,
     ToolDefinition,
 )
+from greatsage.tools.environment import is_secret_name
 from greatsage.tools.models import ToolRequest
 
 log = logging.getLogger("greatsage.agent.orchestrator")
@@ -169,6 +170,20 @@ class AgentOrchestrator:
                     calls = self._guard_calls(
                         response.tool_calls, limits, total_tool_calls, detector, task
                     )
+                    # Intention record before any execution: the planned tool
+                    # sequence is logged (ids only, never argument values) so
+                    # actions are not silent even before policy decisions.
+                    log.info(
+                        "agent planned tool calls",
+                        extra={
+                            "component": "agent",
+                            "event": "agent.intention.planned",
+                            "task_id": task.task_id,
+                            "session_id": task.session_id,
+                            "step": step_sequence,
+                            "tool_ids": [call.tool_id for call in calls],
+                        },
+                    )
                     # Protocol shape: the assistant's tool-call turn must
                     # precede its results in the conversation (providers such
                     # as Ollama validate/expect this ordering).
@@ -187,6 +202,24 @@ class AgentOrchestrator:
                                 "sequence": call.sequence,
                                 "tool_id": call.tool_id,
                                 "request_id": call.id,
+                            },
+                        )
+                        log.info(
+                            "agent tool intention",
+                            extra={
+                                "component": "agent",
+                                "event": "agent.intention.tool_call",
+                                "task_id": task.task_id,
+                                "session_id": task.session_id,
+                                "step": step_sequence,
+                                "sequence": call.sequence,
+                                "tool_id": call.tool_id,
+                                "request_id": call.id,
+                                "argument_keys": [
+                                    key
+                                    for key in sorted(call.arguments)
+                                    if not is_secret_name(str(key))
+                                ],
                             },
                         )
                         result = self._execute_call(

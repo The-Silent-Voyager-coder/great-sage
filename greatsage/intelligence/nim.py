@@ -25,7 +25,7 @@ import re
 import time
 import urllib.error
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, NoReturn
 
 from greatsage.exceptions import ProviderError, ProviderUnavailableError
 from greatsage.intelligence import transport
@@ -54,6 +54,20 @@ log = logging.getLogger("greatsage.intelligence.nim")
 NIM_DEFAULT_URL = "https://integrate.api.nvidia.com/v1"
 
 _WIRE_NAME = re.compile(r"[^A-Za-z0-9_-]+")
+
+# Transient failures worth another attempt. The NIM free tier intermittently
+# returns gateway errors and briefly missing model routes; retries are small
+# and bounded so an unavailable provider still fails in seconds.
+_TRANSIENT_STATUSES = frozenset({404, 408, 410, 425, 429, 500, 502, 503, 504})
+_DEFAULT_MAX_RETRIES = 2
+_MAX_RETRIES_CEILING = 5
+_DEFAULT_RETRY_BACKOFF_SECONDS = 0.5
+_RETRY_BACKOFF_CEILING_SECONDS = 5.0
+
+
+def _retry_delay(backoff: float, retry_index: int) -> float:
+    """Exponential delay for retry ``retry_index`` (0-based), capped."""
+    return min(backoff * (2.0**retry_index), _RETRY_BACKOFF_CEILING_SECONDS)
 
 
 def _wire_name(tool_id: str) -> str:
@@ -133,6 +147,8 @@ class NimProvider(AIProvider):
         timeout_seconds: float = 120.0,
         max_tokens: int = 1024,
         provider_id: str = "nim",
+        max_retries: int = _DEFAULT_MAX_RETRIES,
+        retry_backoff_seconds: float = _DEFAULT_RETRY_BACKOFF_SECONDS,
     ) -> None:
         super().__init__(provider_id)
         self._base_url = base_url.rstrip("/")
@@ -140,6 +156,8 @@ class NimProvider(AIProvider):
         self._api_key_env = api_key_env
         self._timeout = timeout_seconds
         self._max_tokens = max_tokens
+        self._max_retries = max(0, min(int(max_retries), _MAX_RETRIES_CEILING))
+        self._retry_backoff = max(0.0, float(retry_backoff_seconds))
         self._models: tuple[str, ...] = ()
 
     # --- identity -------------------------------------------------------
@@ -254,6 +272,77 @@ class NimProvider(AIProvider):
 
     # --- generation -----------------------------------------------------
 
+    def _wait_before_retry(
+        self, status: int | None, retry_index: int, *, stream: bool
+    ) -> None:
+        delay = _retry_delay(self._retry_backoff, retry_index)
+        detail = f"HTTP {status}" if status is not None else "connection error"
+        log.warning(
+            "nim %stransient %s; retrying in %.2fs (retry %d/%d)",
+            "stream " if stream else "",
+            detail,
+            delay,
+            retry_index + 1,
+            self._max_retries,
+            extra={
+                "component": "intelligence",
+                "provider": self._provider_id,
+                "status": status,
+            },
+        )
+        if delay > 0:
+            time.sleep(delay)
+
+    def _raise_http_error(
+        self, exc: transport.HTTPErrorStatus, *, stream: bool
+    ) -> NoReturn:
+        if exc.status in (401, 403):
+            self._set_state(ProviderState.UNAVAILABLE, "api key rejected")
+            raise ProviderUnavailableError(
+                f"nim rejected the api key (HTTP {exc.status})"
+            ) from exc
+        if exc.status == 429:
+            raise ProviderError("nim rate limit reached (HTTP 429)") from exc
+        label = "nim stream failed" if stream else "nim request failed"
+        raise ProviderError(f"{label} (HTTP {exc.status})") from exc
+
+    def _request_chat(
+        self,
+        body: dict[str, Any],
+        *,
+        key: str,
+        timeout: float,
+    ) -> Any:
+        """POST chat completions with bounded retries on transient failures."""
+        attempts = self._max_retries + 1
+        for attempt in range(attempts):
+            try:
+                return transport.request_json(
+                    self._base_url + "/chat/completions",
+                    method="POST",
+                    body=body,
+                    headers={
+                        "Authorization": f"Bearer {key}",
+                        "Content-Type": "application/json",
+                    },
+                    timeout=timeout,
+                    default_timeout=self._timeout,
+                )
+            except transport.HTTPErrorStatus as exc:
+                if exc.status in _TRANSIENT_STATUSES and attempt < self._max_retries:
+                    self._wait_before_retry(exc.status, attempt, stream=False)
+                    continue
+                self._raise_http_error(exc, stream=False)
+            except urllib.error.URLError as exc:
+                if attempt < self._max_retries:
+                    self._wait_before_retry(None, attempt, stream=False)
+                    continue
+                self._set_state(ProviderState.UNAVAILABLE, "connection failed")
+                raise ProviderUnavailableError(
+                    f"nim unreachable: {getattr(exc, 'reason', exc)}"
+                ) from exc
+        raise ProviderError("nim request failed after retries")  # pragma: no cover
+
     def generate(self, request: AIRequest) -> AIResponse:
         self._require_ready()
         if request.tools:
@@ -266,34 +355,11 @@ class NimProvider(AIProvider):
         names = ToolNameMap(request.tools or ())
         body = self._chat_body(request, names)
         started = datetime.now(UTC)
-        try:
-            data = transport.request_json(
-                self._base_url + "/chat/completions",
-                method="POST",
-                body=body,
-                headers={
-                    "Authorization": f"Bearer {key}",
-                    "Content-Type": "application/json",
-                },
-                timeout=request.timeout or self._timeout,
-                default_timeout=self._timeout,
-            )
-        except transport.HTTPErrorStatus as exc:
-            if exc.status in (401, 403):
-                self._set_state(ProviderState.UNAVAILABLE, "api key rejected")
-                raise ProviderUnavailableError(
-                    f"nim rejected the api key (HTTP {exc.status})"
-                ) from exc
-            if exc.status == 429:
-                raise ProviderError("nim rate limit reached (HTTP 429)") from exc
-            raise ProviderError(f"nim request failed (HTTP {exc.status})") from exc
-        except urllib.error.URLError as exc:
-            self._set_state(ProviderState.UNAVAILABLE, "connection failed")
-            raise ProviderUnavailableError(
-                f"nim unreachable: {getattr(exc, 'reason', exc)}"
-            ) from exc
-        except ValueError as exc:
-            raise ProviderError("nim returned a malformed response") from exc
+        data = self._request_chat(
+            body,
+            key=key,
+            timeout=request.timeout or self._timeout,
+        )
         if not isinstance(data, dict):
             raise ProviderError("nim returned a non-object response")
 
@@ -363,68 +429,78 @@ class NimProvider(AIProvider):
         body["stream"] = True
         finish_reason = FinishReason.STOP
         usage: TokenUsage | None = None
-        try:
-            for line in transport.request_lines(
-                self._base_url + "/chat/completions",
-                method="POST",
-                body=body,
-                headers={
-                    "Authorization": f"Bearer {key}",
-                    "Content-Type": "application/json",
-                    "Accept": "text/event-stream",
-                },
-                timeout=request.timeout or self._timeout,
-                default_timeout=self._timeout,
-            ):
-                payload = line.strip()
-                if not payload or payload.startswith(":"):
+        attempts = self._max_retries + 1
+        for attempt in range(attempts):
+            emitted = False
+            finish_reason = FinishReason.STOP
+            usage = None
+            try:
+                for line in transport.request_lines(
+                    self._base_url + "/chat/completions",
+                    method="POST",
+                    body=body,
+                    headers={
+                        "Authorization": f"Bearer {key}",
+                        "Content-Type": "application/json",
+                        "Accept": "text/event-stream",
+                    },
+                    timeout=request.timeout or self._timeout,
+                    default_timeout=self._timeout,
+                ):
+                    payload = line.strip()
+                    if not payload or payload.startswith(":"):
+                        continue
+                    if payload.startswith("data:"):
+                        payload = payload[5:].strip()
+                    if not payload:
+                        continue
+                    if payload == "[DONE]":
+                        break
+                    try:
+                        data = json.loads(payload)
+                    except ValueError:
+                        continue
+                    if not isinstance(data, dict):
+                        continue
+                    if data.get("error"):
+                        yield StreamChunk.error_chunk(str(data["error"]))
+                        return
+                    raw_usage = data.get("usage")
+                    if isinstance(raw_usage, dict):
+                        usage = self._usage(raw_usage)
+                    choices = data.get("choices")
+                    if not isinstance(choices, list) or not choices:
+                        continue
+                    choice = choices[0] if isinstance(choices[0], dict) else {}
+                    delta = choice.get("delta")
+                    if isinstance(delta, dict):
+                        content = delta.get("content")
+                        if isinstance(content, str) and content:
+                            emitted = True
+                            yield StreamChunk.text_delta(content)
+                    raw_finish = choice.get("finish_reason")
+                    if isinstance(raw_finish, str):
+                        finish_reason = _map_finish_reason(raw_finish)
+                break
+            except transport.HTTPErrorStatus as exc:
+                if (
+                    exc.status in _TRANSIENT_STATUSES
+                    and not emitted
+                    and attempt < self._max_retries
+                ):
+                    self._wait_before_retry(exc.status, attempt, stream=True)
                     continue
-                if payload.startswith("data:"):
-                    payload = payload[5:].strip()
-                if not payload:
+                self._raise_http_error(exc, stream=True)
+            except urllib.error.URLError as exc:
+                if not emitted and attempt < self._max_retries:
+                    self._wait_before_retry(None, attempt, stream=True)
                     continue
-                if payload == "[DONE]":
-                    break
-                try:
-                    data = json.loads(payload)
-                except ValueError:
-                    continue
-                if not isinstance(data, dict):
-                    continue
-                if data.get("error"):
-                    yield StreamChunk.error_chunk(str(data["error"]))
-                    return
-                raw_usage = data.get("usage")
-                if isinstance(raw_usage, dict):
-                    usage = self._usage(raw_usage)
-                choices = data.get("choices")
-                if not isinstance(choices, list) or not choices:
-                    continue
-                choice = choices[0] if isinstance(choices[0], dict) else {}
-                delta = choice.get("delta")
-                if isinstance(delta, dict):
-                    content = delta.get("content")
-                    if isinstance(content, str) and content:
-                        yield StreamChunk.text_delta(content)
-                raw_finish = choice.get("finish_reason")
-                if isinstance(raw_finish, str):
-                    finish_reason = _map_finish_reason(raw_finish)
-        except transport.HTTPErrorStatus as exc:
-            if exc.status in (401, 403):
-                self._set_state(ProviderState.UNAVAILABLE, "api key rejected")
+                self._set_state(ProviderState.UNAVAILABLE, "connection failed")
                 raise ProviderUnavailableError(
-                    f"nim rejected the api key (HTTP {exc.status})"
+                    f"nim unreachable: {getattr(exc, 'reason', exc)}"
                 ) from exc
-            if exc.status == 429:
-                raise ProviderError("nim rate limit reached (HTTP 429)") from exc
-            raise ProviderError(f"nim stream failed (HTTP {exc.status})") from exc
-        except urllib.error.URLError as exc:
-            self._set_state(ProviderState.UNAVAILABLE, "connection failed")
-            raise ProviderUnavailableError(
-                f"nim unreachable: {getattr(exc, 'reason', exc)}"
-            ) from exc
-        except Exception as exc:
-            raise ProviderError(f"nim stream failed: {exc}") from exc
+            except Exception as exc:
+                raise ProviderError(f"nim stream failed: {exc}") from exc
         yield StreamChunk.completion(finish_reason, usage=usage)
 
     @staticmethod

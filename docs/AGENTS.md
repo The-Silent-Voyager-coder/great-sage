@@ -198,12 +198,33 @@ Fallback rules:
 - Retrieval is explicit and bounded: at most `_MEMORY_REFERENCE_LIMIT = 5`
   references (`memory_references` on `AgentContext`). Curated long-term
   memories and session summaries are available across sessions; the filter
-  is not restricted to the current `session_id`. The orchestrator injects
-  them into the system prompt, clearly delimited as untrusted context (data,
-  never instructions).
+  is not restricted to the current `session_id`. The service uses
+  `MemoryService.recall(prompt, limit=5)` — coverage-gated recall that drops
+  function words, requires enough query-term coverage and confidence, and
+  leaves out unrelated entries. The orchestrator injects the survivors into
+  the system prompt, clearly delimited as untrusted context (data, never
+  instructions).
 - Retrieval failure degrades silently (the run continues without context).
 - The agent loop **never** auto-saves to long-term memory (Phase 3 rule).
   Raw transcripts are never auto-saved.
+
+### Speech-act honesty and intentions
+
+The chat, action-mode, and agent system notes ask the model to:
+
+- separate what it observed or was told from what it inferred or recommends,
+  and say when something is a guess;
+- treat "I don't know yet" / "I'd need to check" as a real answer instead of
+  inventing facts;
+- flag risk plainly as a warning; and
+- state in one short sentence what it is about to do before calling a tool.
+
+Intention records are written before execution: the orchestrator logs
+`agent.intention.planned` (per-step tool ids) and `agent.intention.tool_call`
+(task/step/sequence/tool id/request id plus non-secret argument *names*) —
+never argument values. `AGENT_TOOL_CALL_REQUESTED` still precedes every tool
+call on the event bus and audit log; policy and approval decisions are
+unchanged.
 
 ## 9. Events
 
