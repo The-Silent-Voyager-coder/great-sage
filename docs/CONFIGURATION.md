@@ -433,6 +433,11 @@ scheduler:
   enabled: true
   max_schedules: 50          # ceiling 200, refused above it
   database_path: C:/GREATSAGE/data/sage-scheduler.db
+skills:
+  enabled: true
+  max_steps: 12              # ceiling 25
+  max_skills: 200            # ceiling 500
+  database_path: C:/GREATSAGE/data/sage-skills.db
 telegram:
   enabled: false             # flip on after BotFather + allowlist (see below)
   token_env: "TELEGRAM_BOT_TOKEN"
@@ -447,7 +452,10 @@ until a token is present in the named env var AND at least one chat is
 allowlisted. The token never appears in files, logs, or events.
 
 CLI: `greatsage schedule add|list|remove|tick|health`,
-`greatsage telegram health|listen [--once] [--for SECONDS]`.
+`greatsage skills create|list|get|remove|run|health`,
+`greatsage telegram health|listen`. See `docs/SKILLS.md` for skill and
+standing-watch schedule payloads (`skill` / `agent` kinds, `allowed_tools`
+allowlist, `quiet_hours`, no standing approval).
 
 ## 13. Memory Embeddings (roadmap Phase B)
 

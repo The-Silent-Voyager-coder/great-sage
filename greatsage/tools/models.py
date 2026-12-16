@@ -113,6 +113,9 @@ class ToolRequest:
     task_id: str | None = None
     source: str = "ai"
     metadata: dict[str, Any] = field(default_factory=dict)
+    # Optional per-request tool allowlist (for scheduled/restricted runs).
+    # It can only tighten policy: an unlisted tool is denied even if SAFE.
+    allowed_tools: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)

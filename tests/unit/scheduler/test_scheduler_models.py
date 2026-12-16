@@ -10,7 +10,7 @@ from greatsage.scheduler.models import Schedule, ScheduleKind
 
 
 def test_kinds_closed_set() -> None:
-    assert {k.value for k in ScheduleKind} == {"briefing", "tool"}
+    assert {k.value for k in ScheduleKind} == {"briefing", "tool", "skill", "agent"}
 
 
 def test_valid_schedule() -> None:
@@ -52,6 +52,64 @@ def test_tool_kind_requires_tool_id() -> None:
 def test_unknown_kind_rejected() -> None:
     with pytest.raises(SchedulerValidationError):
         Schedule.from_dict({"name": "x", "kind": "nuke", "interval_seconds": 3600})
+
+
+def test_skill_and_agent_payloads_validate() -> None:
+    Schedule(
+        name="skill watch",
+        kind=ScheduleKind.SKILL,
+        interval_seconds=600,
+        payload={
+            "skill_id": "skill_abcd",
+            "params": {"root": "C:/GREATSAGE/workspaces"},
+            "allowed_tools": ["filesystem.list"],
+            "quiet_hours": {"start": "22:00", "end": "07:00"},
+        },
+    ).validate()
+    Schedule(
+        name="agent watch",
+        kind=ScheduleKind.AGENT,
+        interval_seconds=600,
+        payload={
+            "prompt": "check system health",
+            "provider": "local",
+            "model": "m",
+            "max_steps": 4,
+            "allowed_tools": ["system.info"],
+        },
+    ).validate()
+
+
+@pytest.mark.parametrize(
+    "kind,payload",
+    [
+        (ScheduleKind.AGENT, {}),
+        (ScheduleKind.AGENT, {"prompt": "   "}),
+        (ScheduleKind.AGENT, {"prompt": "x" * 2001}),
+        (ScheduleKind.AGENT, {"prompt": "ok", "max_steps": 0}),
+        (ScheduleKind.AGENT, {"prompt": "ok", "max_steps": 26}),
+        (ScheduleKind.AGENT, {"prompt": "ok", "max_steps": True}),
+        (ScheduleKind.AGENT, {"prompt": "ok", "allowed_tools": []}),
+        (ScheduleKind.AGENT, {"prompt": "ok", "allowed_tools": ["x"] * 51}),
+        (ScheduleKind.AGENT, {"prompt": "ok", "allowed_tools": "system.info"}),
+        (ScheduleKind.AGENT, {"prompt": "ok", "approved": True}),
+        (ScheduleKind.SKILL, {}),
+        (ScheduleKind.SKILL, {"skill_id": "  "}),
+        (ScheduleKind.SKILL, {"skill_id": "skill_abcd", "params": []}),
+        (ScheduleKind.SKILL, {"skill_id": "skill_abcd", "approval": "standing"}),
+        (ScheduleKind.SKILL, {"skill_id": "skill_abcd", "allowed_tools": [""]}),
+        (ScheduleKind.BRIEFING, {"quiet_hours": {"start": "25:00", "end": "07:00"}}),
+        (ScheduleKind.BRIEFING, {"quiet_hours": {"start": "07:00", "end": "07:00"}}),
+        (ScheduleKind.BRIEFING, {"quiet_hours": {"start": "22:00"}}),
+        (ScheduleKind.BRIEFING, {"quiet_hours": "22:00-07:00"}),
+        (ScheduleKind.BRIEFING, {"unserializable": {1, 2}}),
+    ],
+)
+def test_watch_payload_validation_rejects_invalid(
+    kind: ScheduleKind, payload: dict
+) -> None:
+    with pytest.raises(SchedulerValidationError):
+        Schedule(name="bad", kind=kind, interval_seconds=600, payload=payload).validate()
 
 
 def test_limits_defaults_and_ceilings() -> None:

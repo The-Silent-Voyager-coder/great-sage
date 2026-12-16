@@ -113,6 +113,13 @@ SCHEDULE_FAILED = "ScheduleFailed"
 TELEGRAM_RECEIVED = "TelegramReceived"
 TELEGRAM_REPLIED = "TelegramReplied"
 
+# Compiled procedure catalog (skills)
+SKILL_CREATED = "SkillCreated"
+SKILL_REMOVED = "SkillRemoved"
+SKILL_RUN_STARTED = "SkillRunStarted"
+SKILL_RUN_COMPLETED = "SkillRunCompleted"
+SKILL_RUN_FAILED = "SkillRunFailed"
+
 DOCUMENTED_EVENT_TYPES: frozenset[str] = frozenset(
     {
         USER_MESSAGE_RECEIVED,
@@ -197,6 +204,11 @@ DOCUMENTED_EVENT_TYPES: frozenset[str] = frozenset(
         SCHEDULE_FAILED,
         TELEGRAM_RECEIVED,
         TELEGRAM_REPLIED,
+        SKILL_CREATED,
+        SKILL_REMOVED,
+        SKILL_RUN_STARTED,
+        SKILL_RUN_COMPLETED,
+        SKILL_RUN_FAILED,
     }
 )
 

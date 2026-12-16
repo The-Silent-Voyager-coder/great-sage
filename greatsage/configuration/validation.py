@@ -31,6 +31,7 @@ from greatsage.configuration.model import (
     SchedulerConfig,
     SecurityConfig,
     SecurityMode,
+    SkillsConfig,
     SttConfig,
     TaskConfig,
     TasksConfig,
@@ -199,6 +200,12 @@ SCHEMA: dict[str, dict[str, Field]] = {
     "scheduler": {
         "enabled": Field("bool", _describe("bool")),
         "max_schedules": Field("positive_int", _describe("positive_int")),
+        "database_path": Field("path", _describe("path")),
+    },
+    "skills": {
+        "enabled": Field("bool", _describe("bool")),
+        "max_steps": Field("positive_int", _describe("positive_int")),
+        "max_skills": Field("positive_int", _describe("positive_int")),
         "database_path": Field("path", _describe("path")),
     },
     "telegram": {
@@ -460,6 +467,7 @@ def validate(raw: dict[str, Any]) -> list[ConfigProblem]:
     _validate_planning_ceilings(raw, errors)
     _validate_task_ceilings(raw, errors)
     _validate_scheduler_ceilings(raw, errors)
+    _validate_skills_ceilings(raw, errors)
     _validate_telegram(raw, errors)
 
     return errors
@@ -615,6 +623,30 @@ def _validate_scheduler_ceilings(raw: dict[str, Any], errors: list[ConfigProblem
         check_bounded("scheduler.max_schedules", value, MAX_SCHEDULES_CEILING)
     except ValueError as exc:
         errors.append(ConfigProblem("scheduler", "max_schedules", value, str(exc)))
+
+
+def _validate_skills_ceilings(raw: dict[str, Any], errors: list[ConfigProblem]) -> None:
+    """Reject skill catalog limits above their absolute ceilings."""
+    from greatsage.skills.limits import (
+        MAX_SKILL_STEPS_CEILING,
+        MAX_SKILLS_CEILING,
+        check_bounded,
+    )
+
+    skills = raw.get("skills")
+    if not isinstance(skills, dict):
+        return
+    for name, ceiling in (
+        ("max_steps", MAX_SKILL_STEPS_CEILING),
+        ("max_skills", MAX_SKILLS_CEILING),
+    ):
+        value = skills.get(name)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        try:
+            check_bounded(f"skills.{name}", value, ceiling)
+        except ValueError as exc:
+            errors.append(ConfigProblem("skills", name, value, str(exc)))
 
 
 def _validate_telegram(raw: dict[str, Any], errors: list[ConfigProblem]) -> None:
@@ -939,6 +971,13 @@ def build_config(raw: dict[str, Any]) -> SageConfig:
         database_path=p("scheduler", "database_path"),
     )
 
+    skills = SkillsConfig(
+        enabled=bool(raw["skills"]["enabled"]),
+        max_steps=int(raw["skills"]["max_steps"]),
+        max_skills=int(raw["skills"]["max_skills"]),
+        database_path=p("skills", "database_path"),
+    )
+
     telegram = TelegramConfig(
         enabled=bool(raw["telegram"]["enabled"]),
         token_env=str(raw["telegram"]["token_env"]),
@@ -990,6 +1029,7 @@ def build_config(raw: dict[str, Any]) -> SageConfig:
         planning=planning,
         task=task,
         scheduler=scheduler,
+        skills=skills,
         telegram=telegram,
         security=security,
         voice=voice,

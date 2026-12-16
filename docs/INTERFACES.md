@@ -987,3 +987,65 @@ OpenCode local-server configuration:
 Do not add shell/write/gui tools to the allowlist by default. If they are
 added, policy still governs each call, and `ASK` remains fail-closed under
 stdio.
+
+## 16. Skills (Compiled Procedures) and Standing-Watch Schedules
+
+Full contract: `docs/SKILLS.md`.
+
+```python
+# greatsage/skills/models.py
+class ParameterType(StrEnum):  # string | integer | number | boolean
+class SkillParameter:           # name, type, required, default, description, choices
+class SkillStep:                # sequence, description, tool_id, arguments, acceptance_criteria, rollback_hint
+class Skill:                    # id, name, description, parameters, steps, max_risk, metadata, timestamps
+
+# greatsage/skills/service.py
+class SkillsService:
+    def start(self, config: SageConfig | None = None) -> None: ...
+    def shutdown(self) -> None: ...
+    def add_skill(self, definition: dict[str, Any] | Skill) -> dict[str, Any]: ...
+    def get(self, skill_id: str) -> dict[str, Any] | None: ...
+    def list(self) -> list[dict[str, Any]]: ...
+    def remove(self, skill_id: str) -> dict[str, Any]: ...
+    def compile(self, skill_id: str, parameters: dict[str, Any] | None = None) -> Plan: ...
+    def run(self, skill_id: str, parameters: dict[str, Any] | None = None, *, approved: bool = False) -> TaskReport: ...
+    def allowed_tool_ids(self, skill_id: str) -> tuple[str, ...]: ...
+    def health(self) -> dict[str, Any]: ...
+```
+
+Rules:
+
+- Parameter placeholders `{{name}}`; exact match keeps typed value, embedded
+  text is stringified; unknown/undeclared placeholders fail validation.
+- Step tool risk must be ≤ `skill.max_risk`; `critical` tools and
+  `max_risk: critical` are refused. Runtime policy hooks still run unchanged.
+- Execution always compiles a READY `Plan` and goes through
+  `TaskService.run` → `ToolService.execute`. No direct tool invocation.
+- `approved=True` installs the task-scoped approval provider for that run
+  only; critical tools stay denied.
+
+Scheduler schedule kinds now include `skill` and `agent` in addition to
+`briefing` and `tool`:
+
+- `skill` payload: `skill_id`, optional `params` object, optional
+  `allowed_tools` list, optional `quiet_hours` `{start, end}`.
+- `agent` payload: `prompt` (≤2000 chars), optional `provider`, `model`,
+  `max_steps` (1..25), `allowed_tools`, `quiet_hours`.
+- Payloads with `approved` or `approval` are rejected. Scheduled agent runs
+  use a denying approval provider; skill/tool schedules have none, so `ASK`
+  decisions fail closed. `ToolRequest.allowed_tools` is enforced in
+  `SecurityPolicy` and can only tighten (never widen) the risk decision.
+- `quiet_hours` uses `core.timezone` (handles windows crossing midnight)
+  and skips due runs untouched; `tick` reports `skipped`/`skipped_count`.
+
+```text
+greatsage skills create --file PATH [--config PATH] [--json]
+greatsage skills list|get|remove|health [--config PATH] [--json]
+greatsage skills run SKILL_ID [--param KEY=VALUE ...] [--params JSON]
+        [--approve] [--config PATH] [--json]
+greatsage schedule add --kind skill --skill SKILL_ID [--params JSON]
+        [--allowed-tools a,b] [--quiet-hours HH:MM-HH:MM]
+greatsage schedule add --kind agent --prompt TEXT [--max-steps N]
+        [--provider NAME] [--model NAME] [--allowed-tools a,b]
+        [--quiet-hours HH:MM-HH:MM]
+```

@@ -201,6 +201,10 @@ class SecurityPolicy:
         return self._mode
 
     def evaluate(self, request: ToolRequest, tool: Tool) -> tuple[ToolDecision, str]:
+        if request.allowed_tools is not None and tool.id not in request.allowed_tools:
+            return ToolDecision.DENY, (
+                f"tool {tool.id} is not in the allowed tool list for this request"
+            )
         decision = _risk_decision(tool.risk_level, self._mode, self._allow_low)
         reasons: list[str] = []
         for hook in self._hooks:

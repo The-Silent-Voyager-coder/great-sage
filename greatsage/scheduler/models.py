@@ -1,12 +1,16 @@
 """Scheduler models (roadmap Phase C).
 
-A schedule is a named recurring job: `briefing` (daily-brief snapshot) or
-`tool` (one permissioned tool call through the Phase 4 pipeline).
+A schedule is a named recurring job: `briefing` (daily-brief snapshot),
+`tool` (one permissioned tool call through the Phase 4 pipeline), `skill`
+(one saved compiled procedure run through the task executor), or `agent`
+(a bounded agent run with fail-closed approvals and an optional tool
+allowlist). Standing watch jobs never carry standing approval.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -16,12 +20,16 @@ from typing import Any
 from greatsage.exceptions import SchedulerValidationError
 from greatsage.scheduler.limits import MAX_INTERVAL_SECONDS_CEILING, MIN_INTERVAL_SECONDS
 
+_QUIET_TIME = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+
 
 class ScheduleKind(StrEnum):
     """Supported job kinds (closed set — the tick executor rejects others)."""
 
     BRIEFING = "briefing"
     TOOL = "tool"
+    SKILL = "skill"
+    AGENT = "agent"
 
 
 def _utcnow() -> datetime:
@@ -62,6 +70,89 @@ class Schedule:
             )
         if self.kind is ScheduleKind.TOOL and not str(self.payload.get("tool_id", "")).strip():
             raise SchedulerValidationError("tool schedules require payload.tool_id")
+        if "approved" in self.payload or "approval" in self.payload:
+            raise SchedulerValidationError(
+                "schedules cannot carry standing approval; ASK tools fail closed"
+            )
+        if self.kind is ScheduleKind.AGENT:
+            self._validate_agent_payload()
+        if self.kind is ScheduleKind.SKILL:
+            self._validate_skill_payload()
+        self._validate_allowed_tools()
+        self._validate_quiet_hours()
+        try:
+            json.dumps(self.payload, ensure_ascii=True)
+        except (TypeError, ValueError) as exc:
+            raise SchedulerValidationError(
+                f"schedule payload must be JSON-serializable: {exc}"
+            ) from exc
+
+    def _validate_agent_payload(self) -> None:
+        prompt = self.payload.get("prompt")
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise SchedulerValidationError("agent schedules require payload.prompt")
+        if len(prompt) > 2000:
+            raise SchedulerValidationError("agent schedule prompt is capped at 2000 characters")
+        max_steps = self.payload.get("max_steps")
+        if max_steps is not None:
+            if isinstance(max_steps, bool) or not isinstance(max_steps, int):
+                raise SchedulerValidationError("agent schedule max_steps must be an integer")
+            if not 1 <= max_steps <= 25:
+                raise SchedulerValidationError("agent schedule max_steps must be 1..25")
+        for key in ("provider", "model"):
+            value = self.payload.get(key)
+            if value is not None and (not isinstance(value, str) or len(value) > 120):
+                raise SchedulerValidationError(
+                    f"agent schedule {key} must be a short string"
+                )
+        self._validate_allowed_tools()
+
+    def _validate_skill_payload(self) -> None:
+        skill_id = self.payload.get("skill_id")
+        if not isinstance(skill_id, str) or not skill_id.strip():
+            raise SchedulerValidationError("skill schedules require payload.skill_id")
+        params = self.payload.get("params")
+        if params is not None and not isinstance(params, dict):
+            raise SchedulerValidationError("skill schedule params must be an object")
+        self._validate_allowed_tools()
+
+    def _validate_allowed_tools(self) -> None:
+        raw = self.payload.get("allowed_tools")
+        if raw is None:
+            return
+        if not isinstance(raw, list) or not raw:
+            raise SchedulerValidationError(
+                "allowed_tools must be a non-empty list of tool ids"
+            )
+        if len(raw) > 50:
+            raise SchedulerValidationError("allowed_tools accepts at most 50 tool ids")
+        for item in raw:
+            if not isinstance(item, str) or not item.strip() or len(item) > 120:
+                raise SchedulerValidationError(
+                    "allowed_tools entries must be non-empty tool id strings"
+                )
+
+    def _validate_quiet_hours(self) -> None:
+        quiet = self.payload.get("quiet_hours")
+        if quiet is None:
+            return
+        if not isinstance(quiet, dict) or set(quiet) != {"start", "end"}:
+            raise SchedulerValidationError(
+                "quiet_hours must be an object with start and end HH:MM"
+            )
+        start = quiet.get("start")
+        end = quiet.get("end")
+        if (
+            not isinstance(start, str)
+            or not isinstance(end, str)
+            or not _QUIET_TIME.match(start)
+            or not _QUIET_TIME.match(end)
+        ):
+            raise SchedulerValidationError(
+                "quiet_hours start/end must be HH:MM (24-hour)"
+            )
+        if start == end:
+            raise SchedulerValidationError("quiet_hours start and end must differ")
 
     def to_dict(self) -> dict[str, Any]:
         return {

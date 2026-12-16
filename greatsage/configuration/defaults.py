@@ -126,6 +126,12 @@ DEFAULTS: dict[str, object] = {
         "max_schedules": 50,
         "database_path": "C:/GREATSAGE/data/sage-scheduler.db",
     },
+    "skills": {
+        "enabled": True,
+        "max_steps": 12,
+        "max_skills": 200,
+        "database_path": "C:/GREATSAGE/data/sage-skills.db",
+    },
     "telegram": {
         "enabled": False,
         "token_env": "TELEGRAM_BOT_TOKEN",

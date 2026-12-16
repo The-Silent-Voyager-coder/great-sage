@@ -189,7 +189,9 @@ class AgentOrchestrator:
                                 "request_id": call.id,
                             },
                         )
-                        result = self._execute_call(task, call)
+                        result = self._execute_call(
+                            task, call, allowed_tools=context.allowed_tools
+                        )
                         results.append(result)
                         total_tool_calls += 1
                         if not result.success:
@@ -437,7 +439,13 @@ class AgentOrchestrator:
                 )
         return validated
 
-    def _execute_call(self, task: Any, call: AgentToolCall) -> AgentToolCallResult:
+    def _execute_call(
+        self,
+        task: Any,
+        call: AgentToolCall,
+        *,
+        allowed_tools: tuple[str, ...] | None = None,
+    ) -> AgentToolCallResult:
         request = ToolRequest(
             request_id=call.id,
             tool_id=call.tool_id,
@@ -445,6 +453,7 @@ class AgentOrchestrator:
             source="agent",
             session_id=call.session_id or task.session_id,
             task_id=task.task_id,
+            allowed_tools=allowed_tools,
         )
         started = time.perf_counter()
         try:

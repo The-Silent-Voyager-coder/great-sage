@@ -130,6 +130,7 @@ def test_health_components_registered(valid_config_yaml: Path) -> None:
             "workspace": "HEALTHY",
             "planning": "HEALTHY",
             "task": "HEALTHY",
+            "skills": "HEALTHY",
             "scheduler": "HEALTHY",
             "telegram": "HEALTHY",
             "intelligence": reports["intelligence"],  # env-dependent provider state

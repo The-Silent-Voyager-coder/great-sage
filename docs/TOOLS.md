@@ -20,6 +20,9 @@ AI → ToolRequest → ToolRegistry → SecurityPolicy → Permission Decision
   returning a decision: `ALLOW`, `ASK`, or `DENY` — never a boolean.
 - `ASK` requests approval from the configured approval provider; without one
   the request is denied.
+- `request.allowed_tools`, when present, is enforced before the risk matrix
+  as an additional restriction: an unlisted tool is denied even when SAFE,
+  and an allowlist never widens permissions (standing-watch schedules).
 - Every attempt is published as an event, including denials (spec §32-33).
 
 `ToolService` (`greatsage/tools/service.py`) owns the registry, policy, approval
@@ -32,7 +35,7 @@ same code path.
 | Type | Purpose |
 |---|---|
 | `BaseTool` | Class attribute contract: `id`, `name`, `description`, `version`, `risk_level`, `category`, `capabilities`, `input_schema`, `output_schema`; `execute(args, context) -> ToolResult` |
-| `ToolRequest` | `request_id`, `tool_id`, `arguments`, `source` (`ai`/`cli`), `session_id`, `task_id` |
+| `ToolRequest` | `request_id`, `tool_id`, `arguments`, `source` (`ai`/`cli`), `session_id`, `task_id`, optional `allowed_tools` (tightening allowlist) |
 | `ToolContext` | `working_directory`, `environment` (scrubbed), `timeout_seconds`, `max_output_bytes` — built by the service from config |
 | `ToolResult` | `request_id`, `tool_id`, `success`, `output`, `error`, `metadata`, `duration_ms` |
 | `ToolRisk` | `safe` / `low` / `medium` / `high` / `critical` |

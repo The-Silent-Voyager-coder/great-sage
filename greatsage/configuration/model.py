@@ -176,6 +176,16 @@ class SchedulerConfig:
 
 
 @dataclass(frozen=True)
+class SkillsConfig:
+    """Compiled-procedure catalog settings."""
+
+    enabled: bool
+    max_steps: int
+    max_skills: int
+    database_path: Path
+
+
+@dataclass(frozen=True)
 class TelegramConfig:
     """Telegram bridge settings (remote chat, laptop stays home)."""
 
@@ -297,6 +307,7 @@ class SageConfig:
     planning: PlanningConfig
     task: TaskConfig
     scheduler: SchedulerConfig
+    skills: SkillsConfig
     telegram: TelegramConfig
     security: SecurityConfig
     voice: VoiceConfig

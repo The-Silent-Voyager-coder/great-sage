@@ -125,6 +125,29 @@ def test_memory_references_injected_into_system_prompt() -> None:
     assert result.memory_references == 1
 
 
+def test_agent_context_allowed_tools_reach_tool_request() -> None:
+    intelligence = FakeIntelligence(
+        [tool_handler("filesystem.list"), text_handler("listed")], keep_last=False
+    )
+    tools = FakeTools()
+    task = AgentTask(prompt="list")
+    context = AgentContext(
+        session_id=None,
+        task_id=task.task_id,
+        prompt="list",
+        conversation=(Message.user("list"),),
+        system_note="You are Great Sage",
+        allowed_tools=("filesystem.list",),
+    )
+    status = AgentRunStatus(task_id=task.task_id)
+    result = AgentOrchestrator(intelligence, tools).run(
+        task, context, AgentLimits(), status
+    )
+    assert result.state is AgentState.COMPLETED
+    assert len(tools.calls) == 1
+    assert tools.calls[0].allowed_tools == ("filesystem.list",)
+
+
 def test_single_tool_call_then_final() -> None:
     intelligence = FakeIntelligence(
         [tool_handler("filesystem.list"), text_handler("listed")], keep_last=False

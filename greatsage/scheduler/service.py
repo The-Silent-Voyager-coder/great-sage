@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any
 
 from greatsage.configuration.model import SageConfig
@@ -139,12 +139,26 @@ class SchedulerService:
         return [s.to_dict() for s in repo.list()]
 
     def tick(self, now: datetime | None = None) -> dict[str, Any]:
-        """Run every due, enabled schedule once. Bounded: one pass, no chains."""
+        """Run every due, enabled schedule once. Bounded: one pass, no chains.
+
+        Schedules inside their configured quiet hours are skipped untouched:
+        they stay due and run on the first tick after the window ends.
+        """
         repo = self._require_available()
         at = now or datetime.now(UTC)
         ran: list[dict[str, Any]] = []
+        skipped: list[dict[str, Any]] = []
         for schedule in repo.list():
             if not schedule.enabled or schedule.next_run_at > at:
+                continue
+            if self._quiet_hours_active(schedule, at):
+                skipped.append(
+                    {
+                        "schedule_id": schedule.id,
+                        "name": schedule.name,
+                        "reason": "quiet_hours",
+                    }
+                )
                 continue
             handler = self._handlers.get(schedule.kind.value)
             if handler is None:
@@ -175,7 +189,43 @@ class SchedulerService:
                 {"schedule_id": schedule.id, "name": schedule.name,
                  "summary": summary[:200]},
             )
-        return {"ran": ran, "ran_count": len(ran)}
+        result: dict[str, Any] = {
+            "ran": ran,
+            "ran_count": len(ran),
+            "skipped": skipped,
+            "skipped_count": len(skipped),
+        }
+        return result
+
+    def _quiet_hours_active(self, schedule: Schedule, at: datetime) -> bool:
+        quiet = schedule.payload.get("quiet_hours")
+        if not isinstance(quiet, dict):
+            return False
+        start = str(quiet.get("start", ""))
+        end = str(quiet.get("end", ""))
+        try:
+            start_h, start_m = (int(part) for part in start.split(":", 1))
+            end_h, end_m = (int(part) for part in end.split(":", 1))
+        except (TypeError, ValueError):
+            return False
+        try:
+            from zoneinfo import ZoneInfo
+
+            tz_name = self._config.core.timezone if self._config is not None else "UTC"
+            tz: tzinfo
+            try:
+                tz = ZoneInfo(tz_name)
+            except Exception:
+                tz = UTC
+            local = at.astimezone(tz)
+        except Exception:  # pragma: no cover - defensive
+            local = at
+        minutes = local.hour * 60 + local.minute
+        start_minutes = start_h * 60 + start_m
+        end_minutes = end_h * 60 + end_m
+        if start_minutes < end_minutes:
+            return start_minutes <= minutes < end_minutes
+        return minutes >= start_minutes or minutes < end_minutes
 
     def health(self) -> dict[str, Any]:
         base: dict[str, Any] = {

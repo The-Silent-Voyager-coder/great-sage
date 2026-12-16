@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from greatsage.memory.service import MemoryService
     from greatsage.planning.service import PlanningService
     from greatsage.scheduler.service import SchedulerService
+    from greatsage.skills.service import SkillsService
     from greatsage.task.service import TaskService
     from greatsage.telegram.service import TelegramService
     from greatsage.tools.service import ToolService
@@ -62,6 +63,7 @@ class Runtime:
         self._workspace: WorkspaceService | None = None
         self._planning: PlanningService | None = None
         self._task: TaskService | None = None
+        self._skills: SkillsService | None = None
         self._scheduler: SchedulerService | None = None
         self._telegram: TelegramService | None = None
 
@@ -152,6 +154,12 @@ class Runtime:
         if self._task is None:
             raise LifecycleError("task service not initialized")
         return self._task
+
+    @property
+    def skills(self) -> SkillsService:
+        if self._skills is None:
+            raise LifecycleError("skills service not initialized")
+        return self._skills
 
     @property
     def scheduler(self) -> SchedulerService:
@@ -268,7 +276,20 @@ class Runtime:
             task_service.start(self._config)
             task_service.register_health_check(health)
 
-            from greatsage.scheduler.handlers import make_briefing_handler, make_tool_handler
+            from greatsage.skills.service import SkillsService
+
+            skills_service = SkillsService(tools=tool_service, task=task_service)
+            self._skills = skills_service
+            skills_service.publisher = bus.publish_nowait
+            skills_service.start(self._config)
+            skills_service.register_health_check(health)
+
+            from greatsage.scheduler.handlers import (
+                make_agent_handler,
+                make_briefing_handler,
+                make_skill_handler,
+                make_tool_handler,
+            )
             from greatsage.scheduler.service import SchedulerService
 
             scheduler_service = SchedulerService()
@@ -277,6 +298,8 @@ class Runtime:
             scheduler_service.start(self._config)
             scheduler_service.register_health_check(health)
             scheduler_service.register_handler("tool", make_tool_handler(tool_service))
+            scheduler_service.register_handler("skill", make_skill_handler(skills_service))
+            scheduler_service.register_handler("agent", make_agent_handler(agent_service))
             scheduler_service.register_handler(
                 "briefing",
                 make_briefing_handler(
@@ -326,6 +349,8 @@ class Runtime:
             self._telegram.shutdown()
         if self._scheduler is not None:
             self._scheduler.shutdown()
+        if self._skills is not None:
+            self._skills.shutdown()
         if self._task is not None:
             self._task.shutdown()
         if self._planning is not None:

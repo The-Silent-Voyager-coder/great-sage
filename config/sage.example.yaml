@@ -174,6 +174,14 @@ scheduler:
   max_schedules: 50
   database_path: "C:/GREATSAGE/data/sage-scheduler.db"
 
+skills:
+  # Compiled procedures: named, parameterized tool steps run through the
+  # same ToolService security pipeline via the task executor.
+  enabled: true
+  max_steps: 12
+  max_skills: 200
+  database_path: "C:/GREATSAGE/data/sage-skills.db"
+
 telegram:
   # Remote chat: message the bot from anywhere; the laptop stays home online.
   # 1. Create a bot with @BotFather, 2. export TELEGRAM_BOT_TOKEN (never commit

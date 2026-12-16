@@ -278,6 +278,7 @@ class AgentContext:
     memory_references: tuple[dict[str, Any], ...] = ()
     system_note: str | None = None
     tools_enabled: bool = True
+    allowed_tools: tuple[str, ...] | None = None
 
 
 @dataclass

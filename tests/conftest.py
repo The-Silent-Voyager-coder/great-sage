@@ -76,6 +76,11 @@ scheduler:
   enabled: true
   max_schedules: 50
   database_path: "{d}/data/sage-scheduler.db"
+skills:
+  enabled: true
+  max_steps: 12
+  max_skills: 200
+  database_path: "{d}/data/sage-skills.db"
 security:
   mode: "normal"
   default_mode: "ask"

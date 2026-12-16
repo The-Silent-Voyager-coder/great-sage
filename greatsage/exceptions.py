@@ -265,6 +265,22 @@ class SchedulerUnavailableError(SchedulerError):
     """The scheduler subsystem failed to start and cannot serve requests."""
 
 
+class SkillError(SageError):
+    """The skills subsystem failed (compiled procedures or storage)."""
+
+
+class SkillValidationError(SkillError):
+    """A skill definition, parameter, or compile request was invalid."""
+
+
+class SkillUnavailableError(SkillError):
+    """The skills subsystem is not available."""
+
+
+class SkillExecutionError(SkillError):
+    """A compiled skill could not be executed."""
+
+
 class ChatError(SageError):
     """The chat subsystem failed (session history or resume)."""
 

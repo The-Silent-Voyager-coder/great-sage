@@ -94,9 +94,10 @@ verifies results before claiming success.
 | `workspace/` | Workspace discovery, scanner, persistence | 6 |
 | `planning/` | Deterministic plan decomposition + task-graph DAG + verification gate (no AI calls) | 6/7 |
 | `task/` | Bounded multi-step execution over the tool pipeline | 6 |
+| `skills/` | Compiled procedures catalog: typed parameters, ordered tool steps, risk cap, SQLite persistence, compile to Plan and execute via TaskService → ToolService | post-10 |
 | `voice/` | Wake word, STT, TTS local-first pipeline (mock default; faster-whisper/Piper/fuzzy opt-in, models under `C:/GREATSAGE/models`) | 6 + roadmap A |
 | `memory/` | … + local embeddings (Ollama `nomic-embed-text`, `memory_embeddings` table, semantic recall) | 3 + roadmap B |
-| `scheduler/` | SQLite-backed recurring jobs (`briefing`/`tool` kinds, bounded `tick`, no daemon) | roadmap C |
+| `scheduler/` | SQLite-backed recurring jobs (`briefing`/`tool`/`skill`/`agent` kinds, optional tool allowlist, quiet hours, bounded `tick`, no standing approval, no daemon) | roadmap C |
 | `telegram/` | Remote chat bridge (Bot API long-poll, allowlisted chats, bounded listen) | roadmap C |
 | `agents/` | Reserved for composable agents (empty — Phase 7 ships as `planning/graph.py` + `verify.py`) | 7+ (reserved) |
 | `security/` | Reserved (empty by design — Phase 9 ships as `tools/redaction.py` + policy tightening) | 9 (patch) |
@@ -112,7 +113,7 @@ verifies results before claiming success.
 
 `core` → `events`, `configuration`, `observability` (always available)
 `core` → `intelligence`, `memory`, `tools` (subsystems)
-`core` → `vision`, `voice`, `scheduler`, `telegram`, `workspace`, `planning`, `task` (subsystems)
+`core` → `vision`, `voice`, `scheduler`, `telegram`, `workspace`, `planning`, `task`, `skills` (subsystems)
 `control` → `agent`, `planning`, `task`, `interface` (presentation/control only; never calls a tool directly)
 `mcp` → `tools` (transport only; never executes a tool directly)
 `intelligence/opencode.py` (the OpenCode wire) depends on provider interfaces, never the reverse.
@@ -619,6 +620,24 @@ their own CLIs (`greatsage voice|vision|hud …`); vision currently has no
 `vision.*` config section (config-independent service — see integration
 notes). Phase 9 (security hardening) is done: secret redaction, path/command
 policy tightening, audit safety.
+
+### Skills and standing-watch schedules (post-Phase 10)
+
+`greatsage/skills/` adds a local catalog of compiled procedures (`models.py`,
+`compiler.py`, `sqlite_repository.py`, `service.py`). `SkillsService` depends
+on `ToolService` (for the registry and policy) and `TaskService`; compiling
+renders parameters into a READY `Plan`, and execution calls
+`TaskService.run(plan, task_id=..., approved=...)`, so every step crosses
+`ToolService.execute`. `--approve` installs the normal task-scoped provider,
+never a global auto-approval. See `docs/SKILLS.md`.
+
+Scheduler kinds `skill` and `agent` run standing-watch jobs via
+`make_skill_handler` / `make_agent_handler`. `ToolRequest.allowed_tools`
+restricts a run inside `SecurityPolicy` (tightening only). Scheduled runs
+never carry approval: agent jobs install a deterministic denying provider,
+skill/tool jobs have none, so `ASK` fails closed. `quiet_hours` skips due
+runs without consuming them. Runtime starts and stops the `skills` service
+before/after the task service and registers its `skills` health check.
 
 ## 5.6 Local MCP Transport (post-Phase 10)
 

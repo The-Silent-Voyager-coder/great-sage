@@ -46,6 +46,11 @@ Commands:
     greatsage briefing [--days N] [--config PATH]  deterministic daily brief
     greatsage schedule add|list|remove|tick [--config PATH]  recurring local jobs
             (bounded ticks; no daemon)
+    greatsage skills create --file PATH [--config PATH]  save a compiled procedure
+    greatsage skills list|get|remove|health [--config PATH]  manage procedures
+    greatsage skills run <skill_id> [--param KEY=VALUE ...] [--approve]
+            [--params JSON] [--config PATH] [--json]  run bounded steps through
+            the tool pipeline (approval never assumed)
     greatsage telegram health|listen [--config PATH]  remote chat bridge (allowlist)
     greatsage vision health [--config PATH]           vision subsystem health
     greatsage vision capture [--width N] [--height N] [--out PATH]
@@ -120,6 +125,8 @@ from greatsage.exceptions import (
     SageError,
     SchedulerUnavailableError,
     SchedulerValidationError,
+    SkillUnavailableError,
+    SkillValidationError,
     TaskUnavailableError,
     TaskValidationError,
     ToolNotFoundError,
@@ -172,6 +179,7 @@ COMPONENT_LABELS: dict[str, str] = {
     "workspace": "Workspace",
     "planning": "Planning",
     "task": "Task",
+    "skills": "Skills",
     "scheduler": "Scheduler",
     "telegram": "Telegram",
 }
@@ -748,12 +756,20 @@ def _build_parser() -> argparse.ArgumentParser:
 
     schedule_add = schedule_sub.add_parser("add", help="add a recurring schedule")
     schedule_add.add_argument("--name", metavar="NAME", required=True, help="schedule name")
-    schedule_add.add_argument("--kind", metavar="KIND", required=True, help="briefing | tool")
+    schedule_add.add_argument("--kind", metavar="KIND", required=True, help="briefing | tool | skill | agent")  # noqa: E501
     schedule_add.add_argument("--every", metavar="SECONDS", type=int, required=True, help="interval in seconds (>= 60)")  # noqa: E501
     schedule_add.add_argument("--days", metavar="N", type=int, default=1, help="briefing look-back days (briefing kind)")  # noqa: E501
     schedule_add.add_argument("--out", metavar="PATH", default=None, help="briefing JSON output path (inside allowed roots)")  # noqa: E501
     schedule_add.add_argument("--tool", metavar="TOOL_ID", default=None, help="tool id (tool kind)")  # noqa: E501
     schedule_add.add_argument("--args", metavar="JSON", default="{}", help="tool arguments as JSON (tool kind)")  # noqa: E501
+    schedule_add.add_argument("--skill", metavar="SKILL_ID", default=None, help="skill id (skill kind)")  # noqa: E501
+    schedule_add.add_argument("--params", metavar="JSON", default=None, help="skill params as JSON (skill kind)")  # noqa: E501
+    schedule_add.add_argument("--prompt", metavar="TEXT", default=None, help="bounded prompt (agent kind)")  # noqa: E501
+    schedule_add.add_argument("--provider", metavar="NAME", default=None, help="provider hint (agent kind)")  # noqa: E501
+    schedule_add.add_argument("--model", metavar="NAME", default=None, help="model hint (agent kind)")  # noqa: E501
+    schedule_add.add_argument("--max-steps", metavar="N", type=int, default=None, help="step limit 1..25 (agent kind)")  # noqa: E501
+    schedule_add.add_argument("--allowed-tools", metavar="LIST", default=None, help="comma-separated tool allowlist (tightens only)")  # noqa: E501
+    schedule_add.add_argument("--quiet-hours", metavar="START-END", default=None, help="local quiet window HH:MM-HH:MM (ticks skipped)")  # noqa: E501
     schedule_add.add_argument("--config", metavar="PATH", default=None, help="configuration file to use")  # noqa: E501
     schedule_add.add_argument("--json", action="store_true", help="machine-readable output")
 
@@ -773,6 +789,34 @@ def _build_parser() -> argparse.ArgumentParser:
     schedule_health = schedule_sub.add_parser("health", help="scheduler subsystem health")
     schedule_health.add_argument("--config", metavar="PATH", default=None, help="configuration file to use")  # noqa: E501
     schedule_health.add_argument("--json", action="store_true", help="machine-readable output")
+
+    skills_parser = subparsers.add_parser("skills", help="compiled procedures (skills)")  # noqa: E501
+    skills_sub = skills_parser.add_subparsers(dest="skills_command", metavar="SUBCOMMAND")  # noqa: E501
+    skills_create = skills_sub.add_parser("create", help="save a skill from a YAML/JSON definition file")  # noqa: E501
+    skills_create.add_argument("--file", metavar="PATH", required=True, help="skill definition file")  # noqa: E501
+    skills_create.add_argument("--config", metavar="PATH", default=None, help="configuration file to use")  # noqa: E501
+    skills_create.add_argument("--json", action="store_true", help="machine-readable output")  # noqa: E501
+    skills_list = skills_sub.add_parser("list", help="list saved skills")
+    skills_list.add_argument("--config", metavar="PATH", default=None, help="configuration file to use")  # noqa: E501
+    skills_list.add_argument("--json", action="store_true", help="machine-readable output")  # noqa: E501
+    skills_get = skills_sub.add_parser("get", help="show one skill definition")
+    skills_get.add_argument("skill_id", metavar="SKILL_ID", help="skill id or exact name")  # noqa: E501
+    skills_get.add_argument("--config", metavar="PATH", default=None, help="configuration file to use")  # noqa: E501
+    skills_get.add_argument("--json", action="store_true", help="machine-readable output")  # noqa: E501
+    skills_remove = skills_sub.add_parser("remove", help="remove a skill from the catalog")
+    skills_remove.add_argument("skill_id", metavar="SKILL_ID", help="skill id")
+    skills_remove.add_argument("--config", metavar="PATH", default=None, help="configuration file to use")  # noqa: E501
+    skills_remove.add_argument("--json", action="store_true", help="machine-readable output")  # noqa: E501
+    skills_run = skills_sub.add_parser("run", help="run a skill through the secure task pipeline")  # noqa: E501
+    skills_run.add_argument("skill_id", metavar="SKILL_ID", help="skill id")
+    skills_run.add_argument("--param", metavar="KEY=VALUE", action="append", default=None, help="parameter value (repeatable; coerced by declared type)")  # noqa: E501
+    skills_run.add_argument("--params", metavar="JSON", default=None, help="parameters as a JSON object (typed)")  # noqa: E501
+    skills_run.add_argument("--approve", action="store_true", help="explicit approval for this run only (critical tools remain denied)")  # noqa: E501
+    skills_run.add_argument("--config", metavar="PATH", default=None, help="configuration file to use")  # noqa: E501
+    skills_run.add_argument("--json", action="store_true", help="machine-readable output")  # noqa: E501
+    skills_health = skills_sub.add_parser("health", help="skills subsystem health")
+    skills_health.add_argument("--config", metavar="PATH", default=None, help="configuration file to use")  # noqa: E501
+    skills_health.add_argument("--json", action="store_true", help="machine-readable output")  # noqa: E501
 
     telegram_parser = subparsers.add_parser("telegram", help="remote chat bridge commands")
     telegram_sub = telegram_parser.add_subparsers(dest="telegram_command", metavar="SUBCOMMAND")
@@ -2507,6 +2551,297 @@ def _cmd_planning_health(args: argparse.Namespace) -> int:
     return EXIT_OK if data.get("available", False) else EXIT_FAILURE
 
 
+# --- skills ---------------------------------------------------------------
+
+
+def _resolve_skill_ref(service: Any, skill_ref: str) -> dict[str, Any] | None:
+    """Resolve a skill by id, else exact (case-insensitive) name."""
+    data = service.get(skill_ref)
+    if data is not None:
+        return data
+    ref = str(skill_ref).strip().casefold()
+    if not ref:
+        return None
+    for item in service.list():
+        if str(item.get("name", "")).strip().casefold() == ref:
+            return item
+    return None
+
+
+def _coerce_skill_param(definition: dict[str, Any], key: str, raw: str) -> Any:
+    """Coerce one --param KEY=VALUE string using the declared parameter type."""
+    specs = {
+        str(p.get("name")): p
+        for p in definition.get("parameters", [])
+        if isinstance(p, dict)
+    }
+    spec = specs.get(key)
+    if spec is None:
+        raise SkillValidationError(f"unknown skill parameter: {key!r}")
+    kind = str(spec.get("type", "string"))
+    if kind == "string":
+        return raw
+    if kind == "integer":
+        try:
+            return int(raw)
+        except ValueError as exc:
+            raise SkillValidationError(
+                f"parameter {key!r} must be an integer, got {raw!r}"
+            ) from exc
+    if kind == "number":
+        try:
+            return float(raw)
+        except ValueError as exc:
+            raise SkillValidationError(
+                f"parameter {key!r} must be a number, got {raw!r}"
+            ) from exc
+    if kind == "boolean":
+        lowered = raw.strip().lower()
+        if lowered in ("true", "yes", "1", "on"):
+            return True
+        if lowered in ("false", "no", "0", "off"):
+            return False
+        raise SkillValidationError(
+            f"parameter {key!r} must be a boolean (true/false), got {raw!r}"
+        )
+    raise SkillValidationError(f"unsupported parameter type for {key!r}: {kind!r}")
+
+
+def _cmd_skills_create(args: argparse.Namespace) -> int:
+    import yaml
+
+    path = Path(args.file)
+    try:
+        raw_text = path.read_text(encoding="utf-8")
+        definition = yaml.safe_load(raw_text)
+    except OSError as exc:
+        print(f"greatsage skills create: cannot read {path}: {exc}", file=sys.stderr)
+        return EXIT_INVALID
+    except yaml.YAMLError as exc:
+        print(f"greatsage skills create: invalid YAML: {exc}", file=sys.stderr)
+        return EXIT_INVALID
+    if not isinstance(definition, dict):
+        print("greatsage skills create: definition must be a mapping", file=sys.stderr)
+        return EXIT_INVALID
+    try:
+        runtime = _runtime_from_args(args)
+    except ConfigurationError as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_INVALID
+    try:
+        try:
+            data = runtime.skills.add_skill(definition)
+        except SkillValidationError as exc:
+            print(f"greatsage skills create: {exc}", file=sys.stderr)
+            return EXIT_INVALID
+        except SkillUnavailableError as exc:
+            print(f"greatsage skills create: {exc}", file=sys.stderr)
+            return EXIT_FAILURE
+    finally:
+        asyncio.run(runtime.stop())
+    if args.json:
+        print(json.dumps(data, indent=2))
+        return EXIT_OK
+    print(
+        f"Created skill {data['id']} ({data['name']}) with "
+        f"{len(data.get('steps', []))} step(s), max risk {data.get('max_risk')}."
+    )
+    return EXIT_OK
+
+
+def _cmd_skills_list(args: argparse.Namespace) -> int:
+    try:
+        runtime = _runtime_from_args(args)
+    except ConfigurationError as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_INVALID
+    try:
+        try:
+            items = runtime.skills.list()
+        except SkillUnavailableError as exc:
+            print(f"greatsage skills list: {exc}", file=sys.stderr)
+            return EXIT_FAILURE
+    finally:
+        asyncio.run(runtime.stop())
+    if args.json:
+        print(json.dumps(items, indent=2))
+        return EXIT_OK
+    print("Great Sage Skills")
+    if not items:
+        print("  (none)")
+    for item in items:
+        print(
+            f"  {item.get('id', '-'):<38} {item.get('max_risk', '-'):<7} "
+            f"{len(item.get('steps', [])):>2} steps  {item.get('name', '')}"
+        )
+    return EXIT_OK
+
+
+def _cmd_skills_get(args: argparse.Namespace) -> int:
+    try:
+        runtime = _runtime_from_args(args)
+    except ConfigurationError as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_INVALID
+    try:
+        try:
+            data = _resolve_skill_ref(runtime.skills, args.skill_id)
+        except SkillUnavailableError as exc:
+            print(f"greatsage skills get: {exc}", file=sys.stderr)
+            return EXIT_FAILURE
+    finally:
+        asyncio.run(runtime.stop())
+    if data is None:
+        print(f"greatsage skills get: unknown skill: {args.skill_id}", file=sys.stderr)
+        return EXIT_FAILURE
+    if args.json:
+        print(json.dumps(data, indent=2))
+        return EXIT_OK
+    print("Great Sage Skill")
+    print(f"  id          {data.get('id', '-')}")
+    print(f"  name        {data.get('name', '-')}")
+    print(f"  max_risk    {data.get('max_risk', '-')}")
+    print(f"  description {data.get('description', '-')}")
+    params = data.get("parameters", [])
+    if params:
+        print("  parameters")
+        for param in params:
+            req = "required" if param.get("required", True) else "optional"
+            default = (
+                f", default={param.get('default')!r}"
+                if param.get("default") is not None
+                else ""
+            )
+            print(f"    {param.get('name', '-')}: {param.get('type', 'string')} ({req}{default})")  # noqa: E501
+    print("  steps")
+    for step in data.get("steps", []):
+        print(
+            f"    {step.get('sequence', '-')}. [{step.get('tool_id', '-')}] "
+            f"{step.get('description', '')}"
+        )
+    return EXIT_OK
+
+
+def _cmd_skills_remove(args: argparse.Namespace) -> int:
+    try:
+        runtime = _runtime_from_args(args)
+    except ConfigurationError as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_INVALID
+    try:
+        try:
+            resolved = _resolve_skill_ref(runtime.skills, args.skill_id)
+            target = str(resolved.get("id")) if resolved else args.skill_id
+            data = runtime.skills.remove(target)
+        except SkillValidationError as exc:
+            print(f"greatsage skills remove: {exc}", file=sys.stderr)
+            return EXIT_INVALID
+        except SkillUnavailableError as exc:
+            print(f"greatsage skills remove: {exc}", file=sys.stderr)
+            return EXIT_FAILURE
+    finally:
+        asyncio.run(runtime.stop())
+    if args.json:
+        print(json.dumps(data, indent=2))
+        return EXIT_OK
+    if data.get("removed"):
+        print(f"Removed skill {data.get('skill_id', args.skill_id)}.")
+        return EXIT_OK
+    print(f"greatsage skills remove: unknown skill: {args.skill_id}", file=sys.stderr)
+    return EXIT_FAILURE
+
+
+def _cmd_skills_run(args: argparse.Namespace) -> int:
+    params: dict[str, Any] = {}
+    if args.params is not None:
+        try:
+            parsed = json.loads(args.params)
+        except json.JSONDecodeError as exc:
+            print(f"greatsage skills run: --params is not valid JSON: {exc}", file=sys.stderr)
+            return EXIT_INVALID
+        if not isinstance(parsed, dict):
+            print("greatsage skills run: --params must be a JSON object", file=sys.stderr)
+            return EXIT_INVALID
+        params.update(parsed)
+    try:
+        runtime = _runtime_from_args(args)
+    except ConfigurationError as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_INVALID
+    try:
+        try:
+            definition = _resolve_skill_ref(runtime.skills, args.skill_id)
+            if definition is None:
+                print(
+                    f"greatsage skills run: unknown skill: {args.skill_id}",
+                    file=sys.stderr,
+                )
+                return EXIT_FAILURE
+            for item in args.param or []:
+                if "=" not in item:
+                    print(
+                        "greatsage skills run: --param must be KEY=VALUE",
+                        file=sys.stderr,
+                    )
+                    return EXIT_INVALID
+                key, raw = item.split("=", 1)
+                key = key.strip()
+                try:
+                    params[key] = _coerce_skill_param(definition, key, raw)
+                except SkillValidationError as exc:
+                    print(f"greatsage skills run: {exc}", file=sys.stderr)
+                    return EXIT_INVALID
+            report = runtime.skills.run(
+                str(definition.get("id")), params, approved=args.approve
+            )
+        except SkillValidationError as exc:
+            print(f"greatsage skills run: {exc}", file=sys.stderr)
+            return EXIT_INVALID
+        except SkillUnavailableError as exc:
+            print(f"greatsage skills run: {exc}", file=sys.stderr)
+            return EXIT_FAILURE
+        except SageError as exc:
+            print(f"greatsage skills run: {exc}", file=sys.stderr)
+            return EXIT_FAILURE
+    finally:
+        asyncio.run(runtime.stop())
+    success = report.state == TaskState.COMPLETED
+    data = report.to_dict()
+    if args.json:
+        print(json.dumps(data, indent=2))
+        return EXIT_OK if success else EXIT_FAILURE
+    print("Great Sage Skill Run")
+    print(f"  skill_id {args.skill_id}")
+    print(f"  task_id  {data.get('task_id', '-')}")
+    print(f"  state    {data.get('state', '-')}")
+    print(f"  steps    {data.get('completed_steps', 0)}/{data.get('total_steps', 0)}")
+    if data.get("summary"):
+        print(f"  summary  {data['summary']}")
+    return EXIT_OK if success else EXIT_FAILURE
+
+
+def _cmd_skills_health(args: argparse.Namespace) -> int:
+    try:
+        runtime = _runtime_from_args(args)
+    except ConfigurationError as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_INVALID
+    try:
+        data = runtime.skills.health()
+    finally:
+        asyncio.run(runtime.stop())
+    if args.json:
+        print(json.dumps(data, indent=2))
+        return EXIT_OK if data.get("available", False) else EXIT_FAILURE
+    print("Great Sage Skills Health")
+    print(f"  status    {data.get('status', 'unknown')}")
+    print(f"  available {data.get('available', False)}")
+    print(f"  enabled   {data.get('enabled', '-')}")
+    print(f"  count     {data.get('count', 0)}")
+    print(f"  detail    {data.get('detail') or ''}")
+    return EXIT_OK if data.get("available", False) else EXIT_FAILURE
+
+
 # --- scheduler ------------------------------------------------------------
 
 
@@ -2514,9 +2849,10 @@ def _cmd_schedule_add(args: argparse.Namespace) -> int:
     from greatsage.scheduler.limits import MIN_INTERVAL_SECONDS
 
     kind = str(args.kind).strip().lower()
-    if kind not in ("briefing", "tool"):
+    if kind not in ("briefing", "tool", "skill", "agent"):
         print(
-            f"greatsage schedule add: unknown kind {args.kind!r} (expected briefing | tool)",
+            f"greatsage schedule add: unknown kind {args.kind!r} "
+            "(expected briefing | tool | skill | agent)",
             file=sys.stderr,
         )
         return EXIT_INVALID
@@ -2527,11 +2863,18 @@ def _cmd_schedule_add(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return EXIT_INVALID
+    allowed_tools: list[str] | None = None
+    if args.allowed_tools:
+        allowed_tools = [item.strip() for item in args.allowed_tools.split(",") if item.strip()]
+        if not allowed_tools:
+            print("greatsage schedule add: --allowed-tools must list tool ids", file=sys.stderr)
+            return EXIT_INVALID
+    payload: dict = {}
     if kind == "briefing":
-        payload: dict = {"days": args.days}
+        payload = {"days": args.days}
         if args.out:
             payload["out"] = args.out
-    else:
+    elif kind == "tool":
         if not str(args.tool or "").strip():
             print(
                 "greatsage schedule add: tool schedules require --tool TOOL_ID",
@@ -2547,12 +2890,78 @@ def _cmd_schedule_add(args: argparse.Namespace) -> int:
             print("greatsage schedule add: --args must be a JSON object", file=sys.stderr)
             return EXIT_INVALID
         payload = {"tool_id": args.tool.strip(), "arguments": parsed_args}
+    elif kind == "skill":
+        if not str(args.skill or "").strip():
+            print(
+                "greatsage schedule add: skill schedules require --skill SKILL_ID",
+                file=sys.stderr,
+            )
+            return EXIT_INVALID
+        params: dict = {}
+        if args.params is not None:
+            try:
+                parsed_params = json.loads(args.params)
+            except json.JSONDecodeError as exc:
+                print(
+                    f"greatsage schedule add: --params is not valid JSON: {exc}",
+                    file=sys.stderr,
+                )
+                return EXIT_INVALID
+            if not isinstance(parsed_params, dict):
+                print("greatsage schedule add: --params must be a JSON object", file=sys.stderr)
+                return EXIT_INVALID
+            params = parsed_params
+        payload = {"skill_id": args.skill.strip(), "params": params}
+    else:  # agent
+        if not str(args.prompt or "").strip():
+            print(
+                "greatsage schedule add: agent schedules require --prompt TEXT",
+                file=sys.stderr,
+            )
+            return EXIT_INVALID
+        payload = {"prompt": args.prompt.strip()}
+        if args.provider:
+            payload["provider"] = args.provider.strip()
+        if args.model:
+            payload["model"] = args.model.strip()
+        if args.max_steps is not None:
+            payload["max_steps"] = args.max_steps
+    if allowed_tools is not None:
+        payload["allowed_tools"] = allowed_tools
+    if args.quiet_hours:
+        raw_quiet = str(args.quiet_hours).strip()
+        start, sep, end = raw_quiet.partition("-")
+        if not sep or not start.strip() or not end.strip():
+            print(
+                "greatsage schedule add: --quiet-hours must be HH:MM-HH:MM",
+                file=sys.stderr,
+            )
+            return EXIT_INVALID
+        payload["quiet_hours"] = {"start": start.strip(), "end": end.strip()}
     try:
         runtime = _runtime_from_args(args)
     except ConfigurationError as exc:
         print(str(exc), file=sys.stderr)
         return EXIT_INVALID
     try:
+        if kind == "skill":
+            try:
+                needed = runtime.skills.allowed_tool_ids(payload["skill_id"])
+            except SkillValidationError as exc:
+                print(f"greatsage schedule add: {exc}", file=sys.stderr)
+                return EXIT_INVALID
+            except SkillUnavailableError as exc:
+                print(f"greatsage schedule add: {exc}", file=sys.stderr)
+                return EXIT_FAILURE
+            if allowed_tools is not None:
+                outside = sorted({tool for tool in needed if tool not in allowed_tools})
+                if outside:
+                    print(
+                        "greatsage schedule add: skill tools outside allowlist: "
+                        + ", ".join(outside),
+                        file=sys.stderr,
+                    )
+                    return EXIT_INVALID
         try:
             data = runtime.scheduler.add(
                 name=args.name, kind=kind,
@@ -2647,6 +3056,8 @@ def _cmd_schedule_tick(args: argparse.Namespace) -> int:
     for run in data.get("ran", []):
         mark = "ok" if run.get("ok") else "FAILED"
         print(f"  {run.get('schedule_id','-'):<38} {mark} {run.get('name','')}")
+    if data.get("skipped_count"):
+        print(f"Skipped {data.get('skipped_count', 0)} in quiet hours.")
     return EXIT_OK
 
 
@@ -3985,6 +4396,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.schedule_command == "health":
             return _cmd_schedule_health(args)
         parser.error("schedule requires a subcommand: add, list, remove, tick, health")
+    if args.command == "skills":
+        if args.skills_command == "create":
+            return _cmd_skills_create(args)
+        if args.skills_command == "list":
+            return _cmd_skills_list(args)
+        if args.skills_command == "get":
+            return _cmd_skills_get(args)
+        if args.skills_command == "remove":
+            return _cmd_skills_remove(args)
+        if args.skills_command == "run":
+            return _cmd_skills_run(args)
+        if args.skills_command == "health":
+            return _cmd_skills_health(args)
+        parser.error(
+            "skills requires a subcommand: create, list, get, remove, run, health"
+        )
     if args.command == "telegram":
         if args.telegram_command == "health":
             return _cmd_telegram_health(args)

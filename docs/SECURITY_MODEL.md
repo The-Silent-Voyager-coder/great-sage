@@ -400,3 +400,33 @@ The MCP server is another client of the tool pipeline, not another authority:
   native tools nor MCP tools can execute.
 - **No automatic tool grant.** Configuring an MCP client does not grant it
   Great Sage authority. The security layer still decides each call.
+
+## 15. Skills and Standing-Watch Schedules
+
+- **Skills are data, not authority.** A `Skill` declares typed parameters and
+  ordered tool steps; it cannot execute a tool itself. Every step runs via
+  `SkillsService` → `TaskService` → `ToolService.execute` with the full
+  policy/approval/audit pipeline. `critical` tools and `max_risk: critical`
+  are refused; every step's declared tool risk must be ≤ the skill cap.
+- **Parameter values are not published.** Events, plan metadata, errors, and
+  summaries carry ids/counts/state only; compiled step arguments exist only
+  in the task record (same as plan/task execution) and remain path-checked
+  and secret-argument-checked by policy. Rendered arguments still pass the
+  normal validator and hooks.
+- **No standing approval on schedules.** Scheduler payloads containing
+  `approved`/`approval` are rejected. Agent watch jobs run with
+  `DeterministicApprovalProvider(DENIED)`; skill and tool jobs run with no
+  approval provider. Any `ASK` decision fails closed; `critical` stays
+  denied. A scheduled run can never accumulate or remember a grant.
+- **Tool allowlists only tighten.** `ToolRequest.allowed_tools` is checked in
+  `SecurityPolicy.evaluate` before the risk matrix: an unlisted tool is
+  denied even when `safe`; an empty allowlist denies everything. For skill
+  schedules the handler also verifies the skill's step tools are a subset of
+  the allowlist before running.
+- **Quiet hours are not authorization.** They only skip due runs (left due)
+  during the configured local-time window; all limits and approvals remain
+  in force when the run executes.
+- **Bounded storage.** Skills live in a schema-versioned SQLite file; newer
+  schemas are refused without touching the file and corrupt databases are
+  kept as-is. `max_steps` (ceiling 25) and `max_skills` (ceiling 500) are
+  enforced from validated configuration.

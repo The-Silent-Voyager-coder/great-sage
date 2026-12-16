@@ -73,6 +73,56 @@ def test_development_mode_auto_allows_medium() -> None:
     assert policy.evaluate(make_request("high"), probe(ToolRisk.HIGH))[0] is ToolDecision.ASK
 
 
+def test_allowed_tools_tighten_only() -> None:
+    policy = SecurityPolicy(ToolSecurityMode.DEVELOPMENT)
+    listed = ToolRequest(
+        request_id="r1",
+        tool_id="probe.info",
+        arguments={},
+        source="test",
+        allowed_tools=("probe.info",),
+    )
+    assert policy.evaluate(listed, probe(ToolRisk.SAFE))[0] is ToolDecision.ALLOW
+    denied = ToolRequest(
+        request_id="r2",
+        tool_id="probe.info",
+        arguments={},
+        source="test",
+        allowed_tools=("system.info",),
+    )
+    decision, reason = policy.evaluate(denied, probe(ToolRisk.SAFE))
+    assert decision is ToolDecision.DENY
+    assert "allowed tool list" in reason
+    empty = ToolRequest(
+        request_id="r3",
+        tool_id="probe.info",
+        arguments={},
+        source="test",
+        allowed_tools=(),
+    )
+    assert policy.evaluate(empty, probe(ToolRisk.SAFE))[0] is ToolDecision.DENY
+
+
+def test_allowlist_never_widens_permissions() -> None:
+    policy = SecurityPolicy(ToolSecurityMode.NORMAL)
+    request = ToolRequest(
+        request_id="r1",
+        tool_id="medium",
+        arguments={},
+        source="test",
+        allowed_tools=("medium",),
+    )
+    assert policy.evaluate(request, probe(ToolRisk.MEDIUM, name="medium"))[0] is ToolDecision.ASK
+    request_critical = ToolRequest(
+        request_id="r2",
+        tool_id="critical",
+        arguments={},
+        source="test",
+        allowed_tools=("critical",),
+    )
+    assert policy.evaluate(request_critical, CriticalProbe())[0] is ToolDecision.DENY
+
+
 def test_critical_never_allowed_in_any_mode() -> None:
     for mode in ToolSecurityMode:
         for allow_low in (True, False):

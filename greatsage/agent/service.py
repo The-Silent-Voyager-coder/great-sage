@@ -151,16 +151,33 @@ class AgentService:
         system_note: str | None = None,
         conversation: Sequence[Message] = (),
         source: str = "agent",
+        allowed_tools: Sequence[str] | None = None,
     ) -> AgentResult:
         """Run one bounded agent task to a terminal state (blocks).
 
         ``conversation`` carries prior user/assistant turns only; the current
         ``prompt`` is appended by the service. It lets a chat session keep its
         in-session context without persisting anything automatically.
+        ``allowed_tools`` optionally tightens which registered tools this run
+        may execute (enforced by SecurityPolicy, never widening authority).
         """
         self._require_available()
         if not prompt or not prompt.strip():
             raise AgentValidationError("agent run requires a non-empty prompt")
+        normalized_allowed: tuple[str, ...] | None = None
+        if allowed_tools is not None:
+            if isinstance(allowed_tools, str) or not isinstance(allowed_tools, Sequence):
+                raise AgentValidationError("allowed_tools must be a sequence of tool ids")
+            cleaned: set[str] = set()
+            for item in allowed_tools:
+                if not isinstance(item, str) or not item.strip():
+                    raise AgentValidationError(
+                        "allowed_tools entries must be non-empty strings"
+                    )
+                cleaned.add(item.strip())
+            if len(cleaned) > 50:
+                raise AgentValidationError("allowed_tools accepts at most 50 tool ids")
+            normalized_allowed = tuple(sorted(cleaned))
         assert self._tools is not None
         assert self._intelligence is not None
         provider_id = self._select_run_provider(provider)
@@ -185,6 +202,7 @@ class AgentService:
                 else _AGENT_SYSTEM_NOTE
             ),
             tools_enabled=not is_conversational(prompt),
+            allowed_tools=normalized_allowed,
         )
         status = AgentRunStatus(task_id=task.task_id, session_id=session_id)
         token = CancellationToken()
