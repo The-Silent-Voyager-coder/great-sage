@@ -185,7 +185,9 @@ the request is denied — a fail-closed default.
 | `gui.click` | high | click at coordinates (Windows-only, always ASK-gated); optional `verify=true` reports whether the screen changed; optional `window` binds the action to a foreground title |
 | `gui.type` | high | type into focused window, capped (Windows-only, always ASK-gated); optional `verify=true` reports whether the screen changed; optional `window` binds the action to a foreground title |
 | `voice.listen`/`speak`/`wake` | safe | transcription, synthesis, wake-word check (bounded, metadata-only outputs) |
-| `vision.capture`/`locate` | medium | capture a bounded screen frame + local VLM grounding (metadata + regions, never pixels); `locate` captures and grounds in one ask-gated call with numbered pixel centers |
+| `vision.capture`/`locate` | medium | capture a bounded screen frame (`monitor` = `primary`, `all`, or a 1-based number; default 320x200, max 1600x1000, 6 MiB) + local VLM grounding (metadata + regions, never pixels); `locate` captures and grounds in one ask-gated call with numbered pixel centers already offset to screen coordinates (`origin_x`/`origin_y`) |
+| `vision.read` | medium | capture + local Windows OCR in one ask-gated call; returns redacted text lines with clickable screen centers and monitor metadata, never pixels or saved files |
+| `vision.ocr` | safe | local Windows OCR over a stored BMP frame the caller already has; returns bounded, secret-redacted text + numbered lines with frame-relative centers (never pixels) |
 | `vision.describe`/`compare` | safe | ground or compare BMP frames the caller already has (metadata + regions, never pixels) |
 
 `filesystem.search` walks a file or directory with `followlinks=False`,
@@ -281,18 +283,40 @@ redirects itself, so the initial URL is validated but a public page may still
 redirect to a local target visible in the browser; the user sees the final
 address. A search uses a fixed DuckDuckGo URL and a 500-character query cap.
 
-`vision.capture` and `vision.locate` are `medium` risk: in the default
-`normal` security mode they require approval, matching `gui.screenshot` and
-`docs/SECURITY_MODEL.md` section 11. A capture inside an agent run therefore
-pauses for a human decision; non-interactive runs deny it. `vision.describe`
-and `vision.compare` only read BMP frames the caller already has, so they stay
-`safe`.
+`vision.capture`, `vision.locate`, and `vision.read` are `medium` risk: in the
+default `normal` security mode they require approval, matching
+`gui.screenshot` and `docs/SECURITY_MODEL.md` section 11. A capture inside an
+agent run therefore pauses for a human decision; non-interactive runs deny it.
+`vision.describe`, `vision.compare`, and `vision.ocr` only read BMP frames the
+caller already has, so they stay `safe`.
 
 `vision.locate` combines capture and grounding in one ASK-gated call: it
 returns the capture metadata, a bounded summary, and numbered regions with
-pixel `center_x`/`center_y` values ready for `gui.click`. An optional absolute
-`output_path` saves the BMP for later `vision.compare`; the path is still
-subject to allowed-root and protected-file policy before execution.
+pixel `center_x`/`center_y` values ready for `gui.click`. When capturing a
+non-primary monitor or `all`, those centers already include the capture's
+virtual-screen origin (`origin_x`/`origin_y` in the output), so they can be
+passed straight to `gui.click`. An optional absolute `output_path` saves the
+BMP for later `vision.compare`; the path is still subject to allowed-root and
+protected-file policy before execution.
+
+**Perception breadth (multi-monitor, larger captures, OCR).**
+`vision.capture`, `vision.locate`, `vision.read`, and the CLI `vision capture`
+accept `monitor` = `primary` (default), `all` (bounding box of every monitor),
+or a 1-based monitor number. GDI capture enumerates monitors via
+`EnumDisplayMonitors` and reports `monitor_count`, `origin_x`, `origin_y`, and
+the bounded monitor layout; the stub backend has one synthetic monitor and
+rejects other indices. Dimension caps are 1600x1000 with a 6 MiB default
+image cap (12 MiB ceiling), and all captures remain ASK-gated. Local OCR uses
+Windows' built-in `Windows.Media.Ocr` through a bounded PowerShell child with
+an explicit argv list and timeout — no shell, no network, no model download;
+`GREATSAGE_VISION_OCR` (`auto` | `stub` | `windows`) overrides backend
+selection. The stub OCR backend is honestly unavailable and never fabricates
+text. Recognized text is untrusted, secret-dense screen content: lines and
+total characters are capped, high-confidence secrets are redacted, and the
+text is returned only in the tool result (never events, logs, or memory) with
+no pixel bytes. `vision.read` is not auto-approved by a `--control-window`
+session; stored-frame inspection (`vision.ocr`) remains SAFE like
+`vision.describe`.
 
 Visual verification is opt-in and metadata-only. `gui.click`/`gui.type` with
 `verify=true` capture an ephemeral frame before and after the action (within

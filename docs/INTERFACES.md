@@ -288,6 +288,10 @@ greatsage --version                     → "greatsage 0.3.0", exit 0
 greatsage --help
 greatsage config validate [--config PATH]   → "Configuration valid." + "Source: …"
 greatsage health [--config PATH]            → per-component + Overall health table
+greatsage doctor [--probe] [--config PATH] [--json]
+        → read-only installation diagnostics (Python, config, paths, key
+          presence, voice engines/assets, vision backends; --probe adds a
+          bounded loopback Ollama /api/tags GET); exit 1 on any failure
 greatsage ai health [--config PATH] [--json]     → provider health (exit 1 if any unhealthy)
 greatsage ai providers [--config PATH] [--json]  → registered providers + capabilities
 greatsage ai benchmark [--config PATH] [--json]  → read-only hardware diagnostics
@@ -800,6 +804,11 @@ subsystem, or non-completed task state; `2` invalid input/configuration
   (`greatsage vision health|capture|describe`, `greatsage hud|status|dashboard`);
   vision has no `vision.*` config section yet — the service is
   config-independent (see merge-risk notes in the Phase 6–10 QA report).
+  Perception extras stay config-independent: `GREATSAGE_VISION_OCR`
+  selects `auto`/`stub`/`windows`, `vision.capture`/`locate`/`read` accept
+  `monitor` (`primary`/`all`/1-based index), and the tools `vision.ocr` and
+  `vision.read` expose local OCR and one-call capture+OCR (see
+  `docs/TOOLS.md` §7b).
 - Phase 6 voice pipeline CLI is merged (`greatsage voice health|warmup|listen|speak|shortcut`),
   with conversational loop added (`greatsage chat` — voice and text modes).
 - Phase 7 (autonomy: planner + task-graph + verification on top of

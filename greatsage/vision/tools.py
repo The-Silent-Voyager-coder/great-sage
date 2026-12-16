@@ -31,6 +31,7 @@ from greatsage.vision.limits import (
     default_limits,
 )
 from greatsage.vision.models import VisionDescription, new_capture_id, sanitize_output_path
+from greatsage.vision.ocr import OcrBackend, OcrResult, StubOcr
 
 
 def _failure(tool_id: str, error: str) -> ToolResult:
@@ -49,15 +50,20 @@ def _capture_id_from_path(path: Path) -> str:
 
 
 def _region_payload(
-    description: VisionDescription, width: int, height: int
+    description: VisionDescription,
+    width: int,
+    height: int,
+    *,
+    origin_x: int = 0,
+    origin_y: int = 0,
 ) -> list[dict[str, Any]]:
-    """Serialize grounded regions with stable indexes and pixel centers."""
+    """Serialize grounded regions with stable indexes and screen pixel centers."""
     regions: list[dict[str, Any]] = []
     for index, region in enumerate(description.regions):
         item = region.to_dict()
         item["index"] = index
-        item["center_x"] = round((region.x + region.width / 2) * width)
-        item["center_y"] = round((region.y + region.height / 2) * height)
+        item["center_x"] = round((region.x + region.width / 2) * width) + origin_x
+        item["center_y"] = round((region.y + region.height / 2) * height) + origin_y
         regions.append(item)
     return regions
 
@@ -80,6 +86,7 @@ class VisionCaptureTool(BaseTool):
         "properties": {
             "width": {"type": "integer"},
             "height": {"type": "integer"},
+            "monitor": {"type": "string"},
             "output_path": {"type": "string"},
         },
         "required": [],
@@ -92,6 +99,10 @@ class VisionCaptureTool(BaseTool):
             "height": {"type": "integer"},
             "format": {"type": "string"},
             "size_bytes": {"type": "integer"},
+            "monitor": {"type": "string"},
+            "monitor_count": {"type": "integer"},
+            "origin_x": {"type": "integer"},
+            "origin_y": {"type": "integer"},
             "output_path": {"type": "string"},
         },
         "required": ["backend", "width", "height", "format", "size_bytes"],
@@ -112,7 +123,9 @@ class VisionCaptureTool(BaseTool):
         height = int(arguments.get("height", DEFAULT_HEIGHT))
         manager = self._capture
         try:
-            image, meta = manager.capture(width, height)
+            image, meta = manager.capture(
+                width, height, monitor=arguments.get("monitor", "primary")
+            )
         except VisionError as exc:
             return _failure(self.id, str(exc))
         output: dict[str, Any] = {
@@ -121,6 +134,10 @@ class VisionCaptureTool(BaseTool):
             "height": meta["height"],
             "format": meta["format"],
             "size_bytes": meta["size_bytes"],
+            "monitor": meta["monitor"],
+            "monitor_count": meta["monitor_count"],
+            "origin_x": meta["origin_x"],
+            "origin_y": meta["origin_y"],
         }
         raw_path = arguments.get("output_path")
         if raw_path is not None:
@@ -255,6 +272,7 @@ class VisionLocateTool(BaseTool):
         "properties": {
             "width": {"type": "integer"},
             "height": {"type": "integer"},
+            "monitor": {"type": "string"},
             "output_path": {"type": "string"},
             "max_regions": {"type": "integer"},
         },
@@ -269,6 +287,10 @@ class VisionLocateTool(BaseTool):
             "height": {"type": "integer"},
             "format": {"type": "string"},
             "size_bytes": {"type": "integer"},
+            "monitor": {"type": "string"},
+            "monitor_count": {"type": "integer"},
+            "origin_x": {"type": "integer"},
+            "origin_y": {"type": "integer"},
             "summary": {"type": "string"},
             "regions": {"type": "array"},
             "truncated": {"type": "boolean"},
@@ -303,7 +325,9 @@ class VisionLocateTool(BaseTool):
         width = int(arguments.get("width", DEFAULT_WIDTH))
         height = int(arguments.get("height", DEFAULT_HEIGHT))
         try:
-            image, meta = self._capture.capture(width, height)
+            image, meta = self._capture.capture(
+                width, height, monitor=arguments.get("monitor", "primary")
+            )
         except VisionError as exc:
             return _failure(self.id, str(exc))
         capture_id = new_capture_id()
@@ -314,6 +338,10 @@ class VisionLocateTool(BaseTool):
             "height": meta["height"],
             "format": meta["format"],
             "size_bytes": meta["size_bytes"],
+            "monitor": meta["monitor"],
+            "monitor_count": meta["monitor_count"],
+            "origin_x": meta["origin_x"],
+            "origin_y": meta["origin_y"],
         }
         raw_path = arguments.get("output_path")
         if raw_path is not None:
@@ -352,11 +380,250 @@ class VisionLocateTool(BaseTool):
             return _failure(self.id, f"grounding failed: {exc}")
         output["summary"] = description.summary
         output["regions"] = _region_payload(
-            description, meta["width"], meta["height"]
+            description,
+            meta["width"],
+            meta["height"],
+            origin_x=meta["origin_x"],
+            origin_y=meta["origin_y"],
         )
         output["truncated"] = description.truncated
         _ = context
         return ToolResult(request_id="", tool_id=self.id, success=True, output=output)
+
+
+class VisionReadTool(BaseTool):
+    """Capture the screen and extract readable text in one ask-gated call."""
+
+    id = "vision.read"
+    name = "Vision read"
+    description = (
+        "Capture the screen and read its text with local Windows OCR in one "
+        "ASK-gated call (metadata + redacted text/lines, never pixels)."
+    )
+    version = "1.0.0"
+    risk_level = ToolRisk.MEDIUM
+    category = ToolCategory.SYSTEM
+    capabilities: tuple[str, ...] = ("observe",)
+    PATH_ARGUMENTS: tuple[str, ...] = ()
+    input_schema: dict[str, object] = {
+        "type": "object",
+        "properties": {
+            "width": {"type": "integer"},
+            "height": {"type": "integer"},
+            "monitor": {"type": "string"},
+            "max_lines": {"type": "integer"},
+        },
+        "required": [],
+    }
+    output_schema: dict[str, object] = {
+        "type": "object",
+        "properties": {
+            "capture_id": {"type": "string"},
+            "backend": {"type": "string"},
+            "ocr_backend": {"type": "string"},
+            "language": {"type": "string"},
+            "text": {"type": "string"},
+            "lines": {"type": "array"},
+            "truncated": {"type": "boolean"},
+            "width": {"type": "integer"},
+            "height": {"type": "integer"},
+            "monitor": {"type": "string"},
+            "monitor_count": {"type": "integer"},
+            "origin_x": {"type": "integer"},
+            "origin_y": {"type": "integer"},
+        },
+        "required": [
+            "capture_id",
+            "backend",
+            "ocr_backend",
+            "language",
+            "text",
+            "lines",
+            "truncated",
+            "width",
+            "height",
+        ],
+    }
+
+    def __init__(
+        self,
+        limits: VisionLimits | None = None,
+        capture: CaptureManager | None = None,
+        ocr: OcrBackend | None = None,
+    ) -> None:
+        self._limits = limits or default_limits()
+        self._capture = capture or CaptureManager(
+            limits=self._limits, backend=StubCaptureBackend()
+        )
+        self._ocr = ocr or StubOcr()
+
+    def execute(self, arguments: dict[str, Any], context: ToolContext) -> ToolResult:
+        _ = context
+        width = int(arguments.get("width", DEFAULT_WIDTH))
+        height = int(arguments.get("height", DEFAULT_HEIGHT))
+        max_lines = arguments.get("max_lines", 50)
+        if (
+            isinstance(max_lines, bool)
+            or not isinstance(max_lines, int)
+            or max_lines <= 0
+        ):
+            return _failure(self.id, "max_lines must be a positive integer")
+        try:
+            image, meta = self._capture.capture(
+                width, height, monitor=arguments.get("monitor", "primary")
+            )
+        except VisionError as exc:
+            return _failure(self.id, str(exc))
+        try:
+            result = self._ocr.recognize(
+                image,
+                max_lines=max_lines,
+                max_chars=self._limits.max_description_chars,
+            )
+        except VisionError as exc:
+            return _failure(self.id, f"OCR failed: {exc}")
+        except Exception as exc:  # unexpected OCR failure is an honest tool failure
+            return _failure(self.id, f"OCR failed: {exc}")
+        origin_x = int(meta.get("origin_x", 0))
+        origin_y = int(meta.get("origin_y", 0))
+        lines: list[dict[str, Any]] = []
+        for index, line in enumerate(result.lines):
+            item = line.to_dict()
+            item["index"] = index
+            item["center_x"] = round((line.x + line.width / 2) * width) + origin_x
+            item["center_y"] = round((line.y + line.height / 2) * height) + origin_y
+            lines.append(item)
+        return ToolResult(
+            request_id="",
+            tool_id=self.id,
+            success=True,
+            output={
+                "capture_id": new_capture_id(),
+                "backend": meta["backend"],
+                "ocr_backend": result.backend,
+                "language": result.language,
+                "text": result.text,
+                "lines": lines,
+                "truncated": result.truncated,
+                "width": meta["width"],
+                "height": meta["height"],
+                "monitor": meta["monitor"],
+                "monitor_count": meta["monitor_count"],
+                "origin_x": origin_x,
+                "origin_y": origin_y,
+            },
+        )
+
+
+class VisionOcrTool(BaseTool):
+    """Extract bounded, secret-redacted text from a stored BMP frame."""
+
+    id = "vision.ocr"
+    name = "Vision OCR"
+    description = (
+        "Extract on-screen text from a stored BMP frame using local Windows OCR "
+        "(no network; text is secret-redacted and bounded)."
+    )
+    version = "1.0.0"
+    risk_level = ToolRisk.SAFE
+    category = ToolCategory.SYSTEM
+    capabilities: tuple[str, ...] = ("observe",)
+    PATH_ARGUMENTS: tuple[str, ...] = ("capture_path",)
+    input_schema: dict[str, object] = {
+        "type": "object",
+        "properties": {
+            "capture_path": {"type": "string"},
+            "max_lines": {"type": "integer"},
+        },
+        "required": ["capture_path"],
+    }
+    output_schema: dict[str, object] = {
+        "type": "object",
+        "properties": {
+            "backend": {"type": "string"},
+            "language": {"type": "string"},
+            "text": {"type": "string"},
+            "lines": {"type": "array"},
+            "truncated": {"type": "boolean"},
+            "width": {"type": "integer"},
+            "height": {"type": "integer"},
+        },
+        "required": ["backend", "language", "text", "lines", "truncated"],
+    }
+
+    def __init__(
+        self,
+        limits: VisionLimits | None = None,
+        ocr: OcrBackend | None = None,
+    ) -> None:
+        self._limits = limits or default_limits()
+        self._ocr = ocr or StubOcr()
+
+    def execute(self, arguments: dict[str, Any], context: ToolContext) -> ToolResult:
+        _ = context
+        raw = arguments.get("capture_path")
+        if not isinstance(raw, str) or not raw:
+            return _failure(self.id, "capture_path must be a non-empty string")
+        path = Path(raw)
+        if path.suffix.lower() != ".bmp":
+            return _failure(self.id, "capture_path must point at a .bmp file")
+        max_lines = arguments.get("max_lines", 50)
+        if (
+            isinstance(max_lines, bool)
+            or not isinstance(max_lines, int)
+            or max_lines <= 0
+        ):
+            return _failure(self.id, "max_lines must be a positive integer")
+        try:
+            image = path.read_bytes()
+        except OSError as exc:
+            return _failure(self.id, f"cannot read capture_path: {exc}")
+        if len(image) > self._limits.max_image_bytes:
+            return _failure(
+                self.id,
+                f"frame is {len(image)} bytes, over the {self._limits.max_image_bytes}-byte limit",
+            )
+        try:
+            width, height = parse_bmp_dimensions(image)
+        except VisionError as exc:
+            return _failure(self.id, str(exc))
+        if width > self._limits.max_width or height > self._limits.max_height:
+            return _failure(
+                self.id,
+                f"frame {width}x{height} exceeds "
+                f"{self._limits.max_width}x{self._limits.max_height}",
+            )
+        try:
+            result: OcrResult = self._ocr.recognize(
+                image,
+                max_lines=max_lines,
+                max_chars=self._limits.max_description_chars,
+            )
+        except VisionError as exc:
+            return _failure(self.id, f"OCR failed: {exc}")
+        except Exception as exc:  # unexpected OCR failure is an honest tool failure
+            return _failure(self.id, f"OCR failed: {exc}")
+        lines: list[dict[str, Any]] = []
+        for index, line in enumerate(result.lines):
+            item = line.to_dict()
+            item["index"] = index
+            item["center_x"] = round((line.x + line.width / 2) * width)
+            item["center_y"] = round((line.y + line.height / 2) * height)
+            lines.append(item)
+        return ToolResult(
+            request_id="",
+            tool_id=self.id,
+            success=True,
+            output={
+                "backend": result.backend,
+                "language": result.language,
+                "text": result.text,
+                "lines": lines,
+                "truncated": result.truncated,
+                "width": width,
+                "height": height,
+            },
+        )
 
 
 class VisionCompareTool(BaseTool):
@@ -465,6 +732,7 @@ def register_vision_tools(
     limits: VisionLimits | None = None,
     capture: CaptureManager | None = None,
     grounding: GroundingStub | OllamaGrounding | None = None,
+    ocr: OcrBackend | None = None,
 ) -> None:
     """Register Phase 8 vision tools into `registry` (duplicates raise).
 
@@ -477,3 +745,5 @@ def register_vision_tools(
         VisionLocateTool(limits=limits, capture=capture, grounding=grounding)
     )
     registry.register(VisionCompareTool(limits=limits))
+    registry.register(VisionOcrTool(limits=limits, ocr=ocr))
+    registry.register(VisionReadTool(limits=limits, capture=capture, ocr=ocr))

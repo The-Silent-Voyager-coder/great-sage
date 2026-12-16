@@ -4,6 +4,7 @@ Commands:
 
     greatsage config validate [--config PATH]    validate configuration
     greatsage health [--config PATH]             boot the runtime and report health
+    greatsage doctor [--probe] [--config PATH]   read-only installation diagnostics
     greatsage ai health [--config PATH]          AI provider health table
     greatsage ai providers [--config PATH]       list registered AI providers
     greatsage ai benchmark [--config PATH]       read-only hardware benchmark
@@ -55,7 +56,7 @@ Commands:
             the tool pipeline (approval never assumed)
     greatsage telegram health|listen [--config PATH]  remote chat bridge (allowlist)
     greatsage vision health [--config PATH]           vision subsystem health
-    greatsage vision capture [--width N] [--height N] [--out PATH]
+    greatsage vision capture [--width N] [--height N] [--monitor primary|all|N] [--out PATH]
             capture a bounded local frame (metadata only, never pixels)
     greatsage vision describe [--capture-id ID]       OCR-free stub description
     greatsage voice health [--config PATH]            voice subsystem health
@@ -215,6 +216,19 @@ def _build_parser() -> argparse.ArgumentParser:
     health_parser = subparsers.add_parser("health", help="report runtime component health")
     health_parser.add_argument(
         "--config", metavar="PATH", default=None, help="configuration file to use"
+    )
+
+    doctor_parser = subparsers.add_parser(
+        "doctor", help="read-only installation diagnostics (no files changed)"
+    )
+    doctor_parser.add_argument(
+        "--config", metavar="PATH", default=None, help="configuration file to check"
+    )
+    doctor_parser.add_argument("--json", action="store_true", help="machine-readable output")
+    doctor_parser.add_argument(
+        "--probe",
+        action="store_true",
+        help="also probe the configured local Ollama endpoint (loopback GET)",
     )
 
     briefing_parser = subparsers.add_parser(
@@ -928,6 +942,10 @@ def _build_parser() -> argparse.ArgumentParser:
     vision_capture.add_argument("--json", action="store_true", help="machine-readable output")
     vision_capture.add_argument("--width", type=int, default=None, help="frame width (bounded)")
     vision_capture.add_argument("--height", type=int, default=None, help="frame height (bounded)")
+    vision_capture.add_argument(
+        "--monitor", default="primary",
+        help="primary, all, or a 1-based monitor number (default: primary)",
+    )
     vision_capture.add_argument("--out", metavar="PATH", default=None, help="extra .bmp copy (must be inside allowed roots)")  # noqa: E501
     vision_capture.add_argument("--session-id", default=None, help="session capture-budget context")  # noqa: E501
 
@@ -1003,6 +1021,17 @@ def _cmd_config_validate(args: argparse.Namespace) -> int:
     print("Configuration valid.")
     print(f"Source: {loaded.source}")
     return EXIT_OK
+
+
+def _cmd_doctor(args: argparse.Namespace) -> int:
+    from greatsage.interface.doctor import format_doctor_report, run_doctor
+
+    report = run_doctor(args.config, probe_local=bool(args.probe))
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(format_doctor_report(report))
+    return EXIT_OK if report.get("ok") else EXIT_FAILURE
 
 
 def _cmd_ai_health(args: argparse.Namespace) -> int:
@@ -3736,6 +3765,7 @@ def _cmd_vision_capture(args: argparse.Namespace) -> int:
             record = service.capture(
                 width=args.width or DEFAULT_VISION_WIDTH,
                 height=args.height or DEFAULT_VISION_HEIGHT,
+                monitor=args.monitor,
                 session_id=args.session_id,
                 output_path=args.out,
             )
@@ -3754,6 +3784,7 @@ def _cmd_vision_capture(args: argparse.Namespace) -> int:
     print(f"  id           {record.id}")
     print(f"  backend      {record.backend.value}")
     print(f"  dimensions   {record.width}x{record.height}")
+    print(f"  monitor      {record.metadata.get('monitor', 'primary')}")
     print(f"  size_bytes   {record.size_bytes}")
     print(f"  sha256       {record.sha256[:16]}…")
     print(f"  output_path  {record.output_path or '-'}")
@@ -4476,6 +4507,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("config requires a subcommand: validate")
     if args.command == "health":
         return _cmd_health(args)
+    if args.command == "doctor":
+        return _cmd_doctor(args)
     if args.command == "briefing":
         return _cmd_briefing(args)
     if args.command == "chat":

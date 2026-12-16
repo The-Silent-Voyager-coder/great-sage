@@ -229,10 +229,16 @@ Without changing the §2 risk vocabulary or the allow/ask/deny matrix:
 - **Microphone and screen are sensors, not inputs.** Capture (mic audio,
   screenshots) requires explicit user enablement and is treated as at least
   `ASK`-gated `READ`: no background capture, no capture inside delegated or
-  autonomous runs without a fresh approval. The shipped `vision.capture` and
-  `vision.locate` tools are `medium` risk, so the default `normal` mode asks;
-  `vision.describe`/`vision.compare` inspect frames the caller already has and
-  stay `safe`.
+  autonomous runs without a fresh approval. The shipped `vision.capture`,
+  `vision.locate`, and `vision.read` tools are `medium` risk (including
+  multi-monitor and larger bounded captures), so the default `normal` mode
+  asks; `vision.describe`/`vision.compare`/`vision.ocr` inspect frames the
+  caller already has and stay `safe`. OCR runs locally via Windows'
+  built-in engine through a bounded, explicit-argv child process; no screen
+  text leaves the machine, and `GREATSAGE_VISION_OCR` can pin the honest
+  unavailable stub. `vision.read` is not auto-approved by a scoped
+  `--control-window` grant; only metadata-only screen reads remain in that
+  narrow session.
 - **Transcripts and pixels are untrusted.** STT output and on-screen text
   are attacker-influenced data (prompt injection via spoken/web content):
   they enter the agent loop as `Message.user`-equivalent content, never as
@@ -241,7 +247,11 @@ Without changing the §2 risk vocabulary or the allow/ask/deny matrix:
   and personal data: screenshots and OCR-equivalent text are never written
   to audit events or long-term memory without an explicit user save decision,
   are bounded in retention, and pass through `redact_secrets` before any
-  persisted summary.
+  persisted summary. OCR tool output is capped in lines and characters,
+  redacts high-confidence secret formats, and is never logged or published;
+  pixel bytes are never returned in tool output. Grounded/OCR centers carry
+  the capture's `origin_x`/`origin_y` so multi-monitor clicks target the
+  intended screen coordinates.
 - **Telegram screenshots stay in the pipeline.** `/screenshot` executes
   `gui.screenshot` through `ToolService` with source `telegram`. The
   `listen --content` standing opt-in installs a provider scoped to that

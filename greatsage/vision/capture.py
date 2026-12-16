@@ -96,6 +96,41 @@ def parse_bmp_dimensions(image: bytes) -> tuple[int, int]:
     return (width, abs(signed_height))
 
 
+def normalize_monitor(monitor: str | int | None) -> str:
+    """Validate a monitor selector: primary, all, or a 1-based index."""
+    if monitor is None:
+        return "primary"
+    if isinstance(monitor, bool):
+        raise VisionValidationError("monitor must be primary, all, or a monitor number")
+    if isinstance(monitor, int):
+        if 1 <= monitor <= 99:
+            return str(monitor)
+        raise VisionValidationError("monitor must be primary, all, or a monitor number")
+    if not isinstance(monitor, str):
+        raise VisionValidationError("monitor must be primary, all, or a monitor number")
+    spec = monitor.strip().lower()
+    if spec in ("", "primary"):
+        return "primary"
+    if spec == "all":
+        return "all"
+    if spec.isdigit() and 1 <= int(spec) <= 99:
+        return str(int(spec))
+    raise VisionValidationError("monitor must be primary, all, or a monitor number")
+
+
+def _stub_layout(width: int, height: int) -> list[dict[str, Any]]:
+    return [
+        {
+            "index": 1,
+            "left": 0,
+            "top": 0,
+            "width": width,
+            "height": height,
+            "primary": True,
+        }
+    ]
+
+
 class CaptureBackend(ABC):
     """Pluggable frame source; callers never touch OS capture directly."""
 
@@ -105,9 +140,22 @@ class CaptureBackend(ABC):
     def is_available(self) -> bool: ...
 
     @abstractmethod
-    def capture(self, width: int, height: int) -> bytes:
+    def capture(self, width: int, height: int, monitor: str = "primary") -> bytes:
         """Return one BMP frame of exactly width x height."""
         ...
+
+    def capture_frame(
+        self, width: int, height: int, monitor: str = "primary"
+    ) -> tuple[bytes, dict[str, Any]]:
+        """Capture a frame plus monitor metadata (default: one synthetic monitor)."""
+        image = self.capture(width, height, monitor)
+        return image, {
+            "monitor": monitor,
+            "monitor_count": 1,
+            "origin_x": 0,
+            "origin_y": 0,
+            "monitors": _stub_layout(width, height),
+        }
 
 
 class StubCaptureBackend(CaptureBackend):
@@ -121,7 +169,12 @@ class StubCaptureBackend(CaptureBackend):
     def is_available(self) -> bool:
         return True
 
-    def capture(self, width: int, height: int) -> bytes:
+    def capture(self, width: int, height: int, monitor: str = "primary") -> bytes:
+        spec = normalize_monitor(monitor)
+        if spec not in ("primary", "all", "1"):
+            raise VisionValidationError(
+                f"monitor {spec} is not available (stub backend has 1 monitor)"
+            )
         return encode_bmp(width, height, seed=self._seed)
 
 
@@ -174,18 +227,27 @@ class GdiCaptureBackend(CaptureBackend):
         except Exception:
             return False
 
-    def capture(self, width: int, height: int) -> bytes:
-        from greatsage.tools.gui_tools import capture_primary_monitor_bmp
+    def capture(self, width: int, height: int, monitor: str = "primary") -> bytes:
+        image, _meta = self.capture_frame(width, height, monitor)
+        return image
+
+    def capture_frame(
+        self, width: int, height: int, monitor: str = "primary"
+    ) -> tuple[bytes, dict[str, Any]]:
+        from greatsage.tools.gui_tools import capture_monitor_bmp
 
         try:
-            source_width, source_height, bmp = capture_primary_monitor_bmp()
+            source_width, source_height, bmp, info = capture_monitor_bmp(
+                normalize_monitor(monitor)
+            )
         except OSError as exc:
             raise VisionValidationError(f"screen capture failed: {exc}") from exc
         if source_width <= 0 or source_height <= 0:
             raise VisionValidationError("screen capture returned empty dimensions")
         # Our BMP writer uses a 54-byte offset (file header + 40-byte DIB).
         pixels = bmp[BMP_HEADER_SIZE:]
-        return _encode_scaled_bmp(pixels, source_width, source_height, width, height)
+        image = _encode_scaled_bmp(pixels, source_width, source_height, width, height)
+        return image, info
 
 
 def build_capture_backend() -> CaptureBackend:
@@ -233,7 +295,9 @@ class CaptureManager:
         except Exception:
             return False
 
-    def capture(self, width: int, height: int) -> tuple[bytes, dict[str, Any]]:
+    def capture(
+        self, width: int, height: int, monitor: str | int | None = "primary"
+    ) -> tuple[bytes, dict[str, Any]]:
         """Capture one bounded frame; returns (bmp bytes, metadata)."""
         if not isinstance(width, int) or not isinstance(height, int):
             raise VisionValidationError("capture dimensions must be integers")
@@ -248,8 +312,9 @@ class CaptureManager:
             )
         if not self.backend_available:
             raise VisionValidationError(f"capture backend {self._backend.name!r} is not available")
+        spec = normalize_monitor(monitor)
         started = time.perf_counter()
-        image = self._backend.capture(width, height)
+        image, monitor_meta = self._backend.capture_frame(width, height, spec)
         elapsed = time.perf_counter() - started
         if elapsed > self._limits.capture_timeout_seconds:
             raise VisionTimeoutError(
@@ -266,6 +331,7 @@ class CaptureManager:
             "format": "bmp",
             "size_bytes": len(image),
             "duration_ms": round(elapsed * 1000, 3),
+            **monitor_meta,
         }
         log.debug(
             "captured frame",

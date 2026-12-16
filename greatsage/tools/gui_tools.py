@@ -46,19 +46,15 @@ def _windll() -> Any:
     return windll
 
 
-def capture_primary_monitor_bmp() -> tuple[int, int, bytes]:
-    """Capture the primary monitor; returns (width, height, BMP file bytes).
-
-    Public helper shared by `gui.screenshot` and the vision GDI capture
-    backend (same proven ctypes path, no duplication).
-    """
+def _capture_screen_region_bmp(
+    left: int, top: int, width: int, height: int
+) -> tuple[int, int, bytes]:
+    """Capture one virtual-screen rectangle as a top-down 24-bit BMP."""
+    if width <= 0 or height <= 0:
+        raise OSError("could not determine screen dimensions")
     windll = _windll()
     user32 = windll.user32
     gdi32 = windll.gdi32
-    width = user32.GetSystemMetrics(0)
-    height = user32.GetSystemMetrics(1)
-    if width <= 0 or height <= 0:
-        raise OSError("could not determine screen dimensions")
     src_dc = user32.GetDC(None)
     if not src_dc:
         raise OSError("GetDC failed")
@@ -73,7 +69,9 @@ def capture_primary_monitor_bmp() -> tuple[int, int, bytes]:
             try:
                 old = gdi32.SelectObject(mem_dc, bitmap)
                 try:
-                    if not gdi32.BitBlt(mem_dc, 0, 0, width, height, src_dc, 0, 0, 0x00CC0020):
+                    if not gdi32.BitBlt(
+                        mem_dc, 0, 0, width, height, src_dc, left, top, 0x00CC0020
+                    ):
                         raise OSError("BitBlt failed")
                     stride = ((width * 3 + 3) // 4) * 4
                     size = stride * height
@@ -94,7 +92,9 @@ def capture_primary_monitor_bmp() -> tuple[int, int, bytes]:
                             ("clr_important", ctypes.c_uint32),
                         ]
 
-                    info = _Info(ctypes.sizeof(_Info), width, -height, 1, 24, 0, size, 0, 0, 0, 0)
+                    info = _Info(
+                        ctypes.sizeof(_Info), width, -height, 1, 24, 0, size, 0, 0, 0, 0
+                    )
                     lines = gdi32.GetDIBits(
                         mem_dc, bitmap, 0, height, buffer, ctypes.byref(info), 0
                     )
@@ -113,6 +113,146 @@ def capture_primary_monitor_bmp() -> tuple[int, int, bytes]:
     header = struct.pack("<2sIHHI", b"BM", file_size, 0, 0, 54)
     dib = struct.pack("<IiiHHIIiiII", 40, width, -height, 1, 24, 0, size, 0, 0, 0, 0)
     return width, height, header + dib + pixels
+
+
+def capture_primary_monitor_bmp() -> tuple[int, int, bytes]:
+    """Capture the primary monitor; returns (width, height, BMP file bytes).
+
+    Public helper shared by `gui.screenshot` and the vision GDI capture
+    backend (same proven ctypes path, no duplication).
+    """
+    user32 = _windll().user32
+    width = user32.GetSystemMetrics(0)
+    height = user32.GetSystemMetrics(1)
+    return _capture_screen_region_bmp(0, 0, width, height)
+
+
+def list_monitors() -> list[dict[str, Any]]:
+    """Enumerate monitors in virtual-screen order (index 1 = leftmost/topmost).
+
+    Returns bounded metadata only: index, left/top/width/height, and whether
+    the monitor is primary. Never pixel data.
+    """
+    windll = _windll()
+    user32 = windll.user32
+
+    class _Rect(ctypes.Structure):
+        _fields_ = [
+            ("left", ctypes.c_int32),
+            ("top", ctypes.c_int32),
+            ("right", ctypes.c_int32),
+            ("bottom", ctypes.c_int32),
+        ]
+
+    class _MonitorInfo(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", ctypes.c_uint32),
+            ("rcMonitor", _Rect),
+            ("rcWork", _Rect),
+            ("dwFlags", ctypes.c_uint32),
+        ]
+
+    monitors: list[dict[str, Any]] = []
+    callback_type = ctypes.WINFUNCTYPE(
+        ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(_Rect), ctypes.c_void_p
+    )
+
+    def _collect(
+        handle: int, _hdc: int, _rect: Any, _data: Any
+    ) -> int:
+        info = _MonitorInfo()
+        info.cbSize = ctypes.sizeof(_MonitorInfo)
+        if user32.GetMonitorInfoW(handle, ctypes.byref(info)):
+            rect = info.rcMonitor
+            monitors.append(
+                {
+                    "left": int(rect.left),
+                    "top": int(rect.top),
+                    "width": int(rect.right - rect.left),
+                    "height": int(rect.bottom - rect.top),
+                    "primary": bool(info.dwFlags & 0x1),
+                }
+            )
+        return 1
+
+    callback = callback_type(_collect)
+    if not user32.EnumDisplayMonitors(None, None, callback, 0):
+        raise OSError("EnumDisplayMonitors failed")
+    if not monitors:
+        raise OSError("no monitors found")
+    monitors.sort(key=lambda item: (item["left"], item["top"], item["width"], item["height"]))
+    for index, monitor in enumerate(monitors, start=1):
+        monitor["index"] = index
+    return monitors
+
+
+def capture_monitor_bmp(monitor: str = "primary") -> tuple[int, int, bytes, dict[str, Any]]:
+    """Capture the primary monitor, one monitor index, or the whole desktop.
+
+    Returns (width, height, BMP bytes, metadata). Metadata carries the
+    monitor layout and the captured frame origin in virtual-screen
+    coordinates so a caller can translate frame-relative points to screen
+    coordinates before clicking.
+    """
+    spec = str(monitor or "primary").strip().lower()
+    monitors = list_monitors()
+    primary = next((item for item in monitors if item["primary"]), monitors[0])
+    if spec in ("primary", ""):
+        selected = primary
+        origin_x = int(selected["left"])
+        origin_y = int(selected["top"])
+        width, height, bmp = _capture_screen_region_bmp(
+            origin_x, origin_y, int(selected["width"]), int(selected["height"])
+        )
+        label = "primary"
+    elif spec == "all":
+        origin_x = min(int(item["left"]) for item in monitors)
+        origin_y = min(int(item["top"]) for item in monitors)
+        right = max(int(item["left"]) + int(item["width"]) for item in monitors)
+        bottom = max(int(item["top"]) + int(item["height"]) for item in monitors)
+        width, height, bmp = _capture_screen_region_bmp(
+            origin_x, origin_y, right - origin_x, bottom - origin_y
+        )
+        label = "all"
+    else:
+        try:
+            index = int(spec)
+        except ValueError as exc:
+            raise OSError(
+                f"invalid monitor {monitor!r}; use primary, all, or 1..{len(monitors)}"
+            ) from exc
+        if not 1 <= index <= len(monitors):
+            raise OSError(f"monitor {index} is not available (found {len(monitors)})")
+        selected = monitors[index - 1]
+        origin_x = int(selected["left"])
+        origin_y = int(selected["top"])
+        width, height, bmp = _capture_screen_region_bmp(
+            origin_x, origin_y, int(selected["width"]), int(selected["height"])
+        )
+        label = str(index)
+    layout = [
+        {
+            "index": int(item["index"]),
+            "left": int(item["left"]),
+            "top": int(item["top"]),
+            "width": int(item["width"]),
+            "height": int(item["height"]),
+            "primary": bool(item["primary"]),
+        }
+        for item in monitors
+    ]
+    return (
+        width,
+        height,
+        bmp,
+        {
+            "monitor": label,
+            "monitor_count": len(monitors),
+            "origin_x": origin_x,
+            "origin_y": origin_y,
+            "monitors": layout,
+        },
+    )
 
 
 def _click_at(x: int, y: int, right: bool) -> None:

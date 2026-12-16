@@ -13,6 +13,7 @@ import pytest
 # (setdefault: an explicit operator override still wins, e.g. local probing.)
 os.environ.setdefault("GREATSAGE_VISION_BACKEND", "stub")
 os.environ.setdefault("GREATSAGE_VISION_GROUNDING", "stub")
+os.environ.setdefault("GREATSAGE_VISION_OCR", "stub")
 
 
 @pytest.fixture

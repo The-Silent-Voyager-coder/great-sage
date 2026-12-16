@@ -25,6 +25,8 @@ from greatsage.vision.tools import (
     VisionCompareTool,
     VisionDescribeTool,
     VisionLocateTool,
+    VisionOcrTool,
+    VisionReadTool,
     register_vision_tools,
 )
 
@@ -89,6 +91,8 @@ def test_register_vision_tools() -> None:
     assert "vision.describe" in registry.list_ids()
     assert "vision.locate" in registry.list_ids()
     assert "vision.compare" in registry.list_ids()
+    assert "vision.ocr" in registry.list_ids()
+    assert "vision.read" in registry.list_ids()
     info = registry.describe("vision.capture")
     assert info["risk_level"] == "medium"
     assert "output_path" in info["input_schema"]["properties"]
@@ -99,6 +103,10 @@ def test_tools_declare_risk_levels() -> None:
     assert VisionDescribeTool().risk_level is ToolRisk.SAFE
     assert VisionLocateTool().risk_level is ToolRisk.MEDIUM
     assert VisionCompareTool().risk_level is ToolRisk.SAFE
+    assert VisionOcrTool().risk_level is ToolRisk.SAFE
+    assert VisionOcrTool().PATH_ARGUMENTS == ("capture_path",)
+    assert VisionReadTool().risk_level is ToolRisk.MEDIUM
+    assert VisionReadTool().PATH_ARGUMENTS == ()
     assert VisionCaptureTool().PATH_ARGUMENTS == ("output_path",)
     assert VisionDescribeTool().PATH_ARGUMENTS == ("capture_path",)
     assert VisionLocateTool().PATH_ARGUMENTS == ("output_path",)
@@ -120,6 +128,25 @@ def test_capture_tool_rejects_oversize() -> None:
     tool = VisionCaptureTool(limits=VisionLimits(max_width=8, max_height=8))
     result = tool.execute({"width": 64, "height": 64}, make_context(Path(".")))
     assert not result.success
+
+
+def test_capture_tool_reports_monitor_metadata_and_rejects_bad_selector(
+    tmp_path: Path,
+) -> None:
+    context = make_context(tmp_path)
+    tool = VisionCaptureTool()
+    result = tool.execute({"width": 16, "height": 10, "monitor": "all"}, context)
+    assert result.success
+    assert result.output is not None
+    assert result.output["monitor"] == "all"
+    assert result.output["monitor_count"] == 1
+    assert result.output["origin_x"] == 0 and result.output["origin_y"] == 0
+    bad = tool.execute({"width": 16, "height": 10, "monitor": "2"}, context)
+    assert bad.success is False
+    locate_bad = VisionLocateTool().execute(
+        {"width": 16, "height": 10, "monitor": "left"}, context
+    )
+    assert locate_bad.success is False
 
 
 def test_capture_tool_writes_absolute_bmp(tmp_path: Path) -> None:
@@ -349,7 +376,7 @@ def test_pipeline_denies_outside_roots(tmp_path: Path) -> None:
 
 def test_normal_mode_asks_for_screen_capture() -> None:
     policy = SecurityPolicy(ToolSecurityMode.NORMAL)
-    for tool in (VisionCaptureTool(), VisionLocateTool()):
+    for tool in (VisionCaptureTool(), VisionLocateTool(), VisionReadTool()):
         assert tool.risk_level is ToolRisk.MEDIUM
         request = ToolRequest(request_id="r1", tool_id=tool.id, arguments={}, source="test")
         assert policy.evaluate(request, tool)[0] is ToolDecision.ASK
@@ -357,7 +384,7 @@ def test_normal_mode_asks_for_screen_capture() -> None:
 
 def test_normal_mode_allows_stored_frame_inspection() -> None:
     policy = SecurityPolicy(ToolSecurityMode.NORMAL)
-    for tool in (VisionDescribeTool(), VisionCompareTool()):
+    for tool in (VisionDescribeTool(), VisionCompareTool(), VisionOcrTool()):
         assert tool.risk_level is ToolRisk.SAFE
         request = ToolRequest(request_id="r1", tool_id=tool.id, arguments={}, source="test")
         assert policy.evaluate(request, tool)[0] is ToolDecision.ALLOW

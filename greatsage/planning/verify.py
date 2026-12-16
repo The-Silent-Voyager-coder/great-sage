@@ -25,6 +25,8 @@ def _known_tool_ids() -> frozenset[str]:
         VisionCompareTool,
         VisionDescribeTool,
         VisionLocateTool,
+        VisionOcrTool,
+        VisionReadTool,
     )
     from greatsage.voice.tools import VoiceListenTool, VoiceSpeakTool, VoiceWakeTool
 
@@ -37,6 +39,8 @@ def _known_tool_ids() -> frozenset[str]:
         VisionCompareTool,
         VisionDescribeTool,
         VisionLocateTool,
+        VisionOcrTool,
+        VisionReadTool,
     )
     ids: set[str] = set()
     for tool_class in classes:

@@ -154,12 +154,14 @@ class ToolService:
         """
         from greatsage.vision.capture import build_capture_manager
         from greatsage.vision.grounding import build_grounding
+        from greatsage.vision.ocr import build_ocr_backend
         from greatsage.vision.tools import register_vision_tools
 
         register_vision_tools(
             registry,
             capture=build_capture_manager(),
             grounding=build_grounding(base_url=config.ai.local.base_url),
+            ocr=build_ocr_backend(),
         )
         try:
             from greatsage.voice.backends import (

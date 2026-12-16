@@ -523,3 +523,28 @@ Coverage:
 - `tests/unit/tools/test_network_tools.py`/`test_research_tools.py` and
   `test_analysis_tools.py` cover bounded research and forecast determinism;
   full offline suite runs without real services.
+
+## 6r. Perception breadth + setup baseline
+
+- `tests/unit/vision/test_capture.py`: monitor normalization, stub layout
+  metadata, `all`/index rejection on the stub, 800x600 capture under the
+  raised byte cap, 1601-wide rejection, and GDI multi-monitor origin/layout
+  via a faked capture helper.
+- `tests/unit/vision/test_ocr.py`: stub honesty, backend env selection,
+  WindowsOcr parsing/normalization/redaction/line+char caps via a fake
+  subprocess, failure/timeout mapping, `vision.ocr` validation and clickable
+  centers, `vision.read` one-call capture+OCR, and locate origin offsets.
+- `tests/conftest.py` pins `GREATSAGE_VISION_OCR=stub` so no test invokes
+  the OS OCR engine; the real Windows OCR backend was smoke-tested separately
+  against a generated text BMP (recognized both lines, en-US).
+- `tests/unit/interface/test_doctor.py` + `tests/integration/test_cli_doctor.py`:
+  healthy config, invalid config, path conflicts, NIM key presence with no
+  value echo, telegram warnings, voice asset/package warnings/failures,
+  probe paths, and no files created; `scripts/install-windows.ps1` was
+  smoke-checked with `-DryRun` (prints the plan without mutation).
+- Tool count assertions updated to 31; `planning.verify.KNOWN_TOOLS` drift
+  guard stays green.
+- Full suite: 1,962 collected (1,959 passed, 3 skipped); `ruff` + `mypy`
+  clean at 173 source files. Live smoke: `vision.ocr` through
+  `greatsage tools execute` recognized a generated 640x180 BMP in ~0.8 s
+  (`backend=windows`, `en-US`); `list_monitors()` returned the local display.

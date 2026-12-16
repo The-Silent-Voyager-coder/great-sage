@@ -371,12 +371,15 @@ For `voice.stt.engine: faster-whisper`, `model` is a Whisper model name
 cache it under `{models_dir}/whisper/`, after which transcription is
 cache-only and fully offline.
 Vision (Phase 8) defines no `vision.*` config keys — its service is
-config-independent; the capture backend and grounding select automatically
-(GDI when on Windows, VLM when the local Ollama vision model is present)
-and can be overridden per-machine with the environment variables
-`GREATSAGE_VISION_BACKEND` (`auto` | `stub` | `gdi`) and
+config-independent; the capture backend, grounding, and OCR select
+automatically (GDI when on Windows, VLM when the local Ollama vision model is
+present, Windows OCR when PowerShell is available) and can be overridden
+per-machine with the environment variables
+`GREATSAGE_VISION_BACKEND` (`auto` | `stub` | `gdi`),
 `GREATSAGE_VISION_GROUNDING` (`auto` | `stub` | `ollama`, optional
-`GREATSAGE_VISION_GROUNDING_MODEL`). Phase 7 (autonomy) and Phase 9 (security)
+`GREATSAGE_VISION_GROUNDING_MODEL`), and `GREATSAGE_VISION_OCR` (`auto` |
+`stub` | `windows`). Capture bounds are code constants (1600x1000, 6 MiB
+default / 12 MiB ceiling), not config keys. Phase 7 (autonomy) and Phase 9 (security)
 add no new config sections by design: Phase 7 ships as
 `greatsage/planning/graph.py` + `verify.py` over the Phase 6 `planning:` /
 `task:` blocks, and Phase 9 ships as `tools/redaction.py` + policy
@@ -532,3 +535,23 @@ Rules:
 
 CLI: `greatsage mcp tools [--config PATH] [--json]`,
 `greatsage mcp serve --stdio [--config PATH]`.
+
+## 16. Installation and Diagnostics (no config keys)
+
+`scripts/install-windows.ps1` (wrapped by `scripts/install-windows.cmd` for
+double-click use) is a zero-cost local installer: it checks Python 3.11+,
+creates/reuses `.venv`, installs the editable package (optional `-Dev`,
+`-GpuVoice`, `-WarmupVoice` switches), copies `config/sage.example.yaml` to
+`config/sage.yaml` only when missing (never overwrites), validates config,
+installs the two Desktop launchers, and runs diagnostics. `-DryRun` prints
+the plan without changing files. It never writes secrets and makes no model
+downloads unless `-WarmupVoice` is passed.
+
+`greatsage doctor [--probe] [--config PATH] [--json]` is a read-only
+diagnostic report: Python version, configuration validity, writable core
+directories (missing directories are noted as created on first run), key
+environment-variable presence (names only, never values), voice engine
+packages and model assets, and selected vision capture/OCR backends. With
+`--probe` it also performs one bounded loopback `GET /api/tags` against the
+configured local Ollama endpoint. It creates no files and exits `1` when any
+check fails.

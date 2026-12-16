@@ -70,6 +70,12 @@ Rejected (recorded so nobody retries blindly):
 `openwakeword` (unneeded: donor-proven fuzzy text matching covers wake-word
 tolerance with stdlib `difflib`).
 
+No-dependency OS facilities: screen capture uses Windows GDI via `ctypes`,
+and local OCR uses the built-in Windows.Media.Ocr engine through a bounded
+PowerShell child (`greatsage/vision/ocr.py`); neither adds a Python package
+or a paid/network service, and both keep deterministic stubs for tests and
+fallback.
+
 ## 6. Dev-Only Dependencies
 
 `pyproject.toml [project.optional-dependencies] dev` holds `pytest`,

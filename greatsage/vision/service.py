@@ -152,6 +152,7 @@ class VisionService:
         width: int = DEFAULT_WIDTH,
         height: int = DEFAULT_HEIGHT,
         *,
+        monitor: str = "primary",
         session_id: str | None = None,
         task_id: str | None = None,
         output_path: str | Path | None = None,
@@ -178,7 +179,7 @@ class VisionService:
                     "create it first through the file tools"
                 )
         try:
-            image, meta = self._capture.capture(width, height)
+            image, meta = self._capture.capture(width, height, monitor=monitor)
         except Exception as exc:
             self._publish(
                 VISION_FAILED,
@@ -197,7 +198,13 @@ class VisionService:
             sha256=digest,
             size_bytes=len(image),
             output_path=str(scoped) if scoped is not None else None,
-            metadata={"duration_ms": meta["duration_ms"]},
+            metadata={
+                "duration_ms": meta["duration_ms"],
+                "monitor": meta.get("monitor", "primary"),
+                "monitor_count": meta.get("monitor_count", 1),
+                "origin_x": meta.get("origin_x", 0),
+                "origin_y": meta.get("origin_y", 0),
+            },
         )
         record.validate()
         repository.save(record, image)
@@ -213,6 +220,7 @@ class VisionService:
                 "width": record.width,
                 "height": record.height,
                 "size_bytes": record.size_bytes,
+                "monitor": record.metadata.get("monitor", "primary"),
             },
             session_id=session_id,
             task_id=task_id,

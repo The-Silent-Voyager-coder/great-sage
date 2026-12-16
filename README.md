@@ -60,8 +60,19 @@ human control surface around it:
   explicit spoken "yes" or "no" after announcing the action and its redacted
   arguments. `greatsage voice shortcut --act` puts it on the Desktop as
   "Great Sage Actions". Default chat stays tool-free.
-- Full suite: **1,639 tests collected** (1,636 passed, 3 skipped); `ruff` and
-  `mypy` clean.
+- Perception breadth: multi-monitor and larger bounded captures
+  (`monitor` = primary/all/N, up to 1600x1000), local Windows OCR via
+  `vision.ocr` (stored frame, SAFE) and `vision.read` (one ASK-gated
+  capture+OCR), with secret-redacted text and screen-offset centers.
+- Memory and learning: coverage-gated recall, explicit document ingestion
+  (`greatsage memory ingest PATH`), run-history token/tool metadata
+  (`greatsage traces summary|suggest`, advisory only), compiled skills, and
+  standing-watch schedules with no standing approval.
+- Setup: `scripts/install-windows.ps1` / `.cmd` local installer (venv,
+  editable install, config bootstrap, Desktop launchers) and read-only
+  `greatsage doctor` diagnostics.
+- Full suite: **1,962 tests collected** (1,959 passed, 3 skipped); `ruff` and
+  `mypy` clean (173 source files).
 
 ## Phase 4 — Tool System
 
@@ -71,13 +82,15 @@ foundation; Phase 4 adds the permissioned tool system on top of all three:
 - **One security pipeline, no bypass**: AI → `ToolRequest` → registry →
   security policy (ALLOW/ASK/DENY) → approval → execution → audit events.
   The CLI `tools execute` command drives the identical code path.
-- **Typed tool registry**: 26 built-in tools (`filesystem.list|stat|read|search|
+- **Typed tool registry**: 31 built-in tools (`filesystem.list|stat|read|search|
   mkdir|write`, `process.list|info`, `system.info`, `shell.execute`,
-  `network.fetch|webfetch`, `browser.open|search`, `homeassistant.states|call`,
+  `network.fetch|search|webfetch|research`, `analysis.forecast`,
+  `browser.open|search`, `homeassistant.states|call`,
   `gui.screenshot|click|type`,
-  `voice.listen|speak|wake`, `vision.capture|describe|locate|compare`) with
-  declared risk levels and JSON-schema validation; duplicate ids and invalid
-  schemas are rejected at registration
+  `voice.listen|speak|wake`,
+  `vision.capture|describe|locate|compare|ocr|read`) with declared risk
+  levels and JSON-schema validation; duplicate ids and invalid schemas are
+  rejected at registration
 - **Risk levels + modes**: `safe`/`low`/`medium`/`high`/`critical` with a
   per-mode decision matrix (`normal`/`lockdown`/`development`); `critical`
   tools are denied in every mode; `lockdown` allows only `safe`; policy `ASK`
@@ -134,8 +147,8 @@ Phase 5A adds the bounded, auditable AI↔tool loop on top of all four layers:
 security hardening — secret redaction + policy tightening (Phase 9) —
 voice pipeline with real local engines (Whisper/Kokoro, mock fallback), no model downloads (Phase 6), vision
 with real Windows GDI capture and local VLM grounding (stub fallbacks) (Phase 8), read-only HUD status/dashboard
-(Phase 10), and OpenCode delegation (Phase 5B). Semantic-memory ingestion
-remains future work.
+(Phase 10), and OpenCode delegation (Phase 5B). Semantic-memory ingestion is
+available as an explicit operator action (`greatsage memory ingest PATH`).
 
 ## Phase 5B — Delegation
 
@@ -203,13 +216,22 @@ great-sage/          → repository root
 > State your query. Great Sage acknowledges.
 
 ```powershell
-# create the virtual environment and install (editable, with dev tools)
+# one-command local setup (Python 3.11+): creates/reuses .venv, installs the
+# editable package, bootstraps config/sage.yaml if missing, installs the
+# Desktop voice launchers, and runs read-only diagnostics
+powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1
+# add -GpuVoice for CUDA speech, -Dev for test tools, -DryRun to preview;
+# or double-click scripts\install-windows.cmd
+
+# manual equivalent: create the virtual environment and install
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
 
-# validate the configuration (defaults or your own file)
+# validate the configuration and diagnose the installation (read-only)
 .\.venv\Scripts\greatsage.exe config validate
 .\.venv\Scripts\greatsage.exe config validate --config config\sage.example.yaml
+.\.venv\Scripts\greatsage.exe doctor
+.\.venv\Scripts\greatsage.exe doctor --probe   # also probes local Ollama
 
 # boot the runtime and report component health
 .\.venv\Scripts\greatsage.exe health

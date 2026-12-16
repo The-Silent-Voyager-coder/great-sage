@@ -120,6 +120,31 @@ def _fake_source(w: int, h: int, rows: list[tuple[int, int, int]]) -> tuple[int,
     return w, h, header + dib + pixels
 
 
+def _fake_monitor_source(
+    w: int, h: int, rows: list[tuple[int, int, int]], monitor: str = "primary"
+) -> tuple[int, int, bytes, dict]:
+    source = _fake_source(w, h, rows)
+    return (
+        *source,
+        {
+            "monitor": monitor,
+            "monitor_count": 1,
+            "origin_x": 0,
+            "origin_y": 0,
+            "monitors": [
+                {
+                    "index": 1,
+                    "left": 0,
+                    "top": 0,
+                    "width": w,
+                    "height": h,
+                    "primary": True,
+                }
+            ],
+        },
+    )
+
+
 def _row_colors(image: bytes, width: int, height: int) -> list[bytes]:
     """BGR pixels grouped per row, in file (bottom-up) order."""
     stride = ((width * 3 + 3) // 4) * 4
@@ -131,8 +156,8 @@ def test_gdi_scales_and_writes_bottom_up(monkeypatch) -> None:
     red, green, blue, white = (0, 0, 255), (0, 255, 0), (255, 0, 0), (255, 255, 255)
     source_rows = [red, green, blue, white]
     monkeypatch.setattr(
-        "greatsage.tools.gui_tools.capture_primary_monitor_bmp",
-        lambda: _fake_source(8, 4, source_rows),
+        "greatsage.tools.gui_tools.capture_monitor_bmp",
+        lambda monitor="primary": _fake_monitor_source(8, 4, source_rows, monitor),
     )
     image = GdiCaptureBackend().capture(4, 2)
     assert parse_bmp_dimensions(image) == (4, 2)
@@ -147,8 +172,8 @@ def test_gdi_nearest_neighbor_columns(monkeypatch) -> None:
     # 2x1 source with two distinct pixels → 4x1 keeps column blocks.
     row = (10, 20, 30) + (40, 50, 60)
     monkeypatch.setattr(
-        "greatsage.tools.gui_tools.capture_primary_monitor_bmp",
-        lambda: _fake_source(2, 1, [row]),
+        "greatsage.tools.gui_tools.capture_monitor_bmp",
+        lambda monitor="primary": _fake_monitor_source(2, 1, [row], monitor),
     )
     image = GdiCaptureBackend().capture(4, 1)
     pixels = _row_colors(image, 4, 1)[0]
@@ -156,9 +181,71 @@ def test_gdi_nearest_neighbor_columns(monkeypatch) -> None:
 
 
 def test_gdi_capture_failure_is_validation_error(monkeypatch) -> None:
-    def boom() -> tuple[int, int, bytes]:
+    def boom(monitor: str = "primary") -> tuple[int, int, bytes, dict]:
         raise OSError("GetDC failed")
 
-    monkeypatch.setattr("greatsage.tools.gui_tools.capture_primary_monitor_bmp", boom)
+    monkeypatch.setattr("greatsage.tools.gui_tools.capture_monitor_bmp", boom)
     with pytest.raises(VisionValidationError, match="screen capture failed"):
         GdiCaptureBackend().capture(8, 8)
+
+
+def test_manager_metadata_includes_monitor_layout() -> None:
+    manager = CaptureManager(limits=default_limits())
+    image, meta = manager.capture(32, 20)
+    assert parse_bmp_dimensions(image) == (32, 20)
+    assert meta["monitor"] == "primary"
+    assert meta["monitor_count"] == 1
+    assert meta["origin_x"] == 0 and meta["origin_y"] == 0
+    assert meta["monitors"][0]["index"] == 1
+
+
+def test_manager_monitor_validation_and_stub_limits() -> None:
+    manager = CaptureManager(limits=default_limits())
+    for spec in ("primary", "all", "1"):
+        _image, meta = manager.capture(16, 10, monitor=spec)
+        assert meta["monitor"] == spec
+    with pytest.raises(VisionValidationError, match="monitor"):
+        manager.capture(16, 10, monitor="2")
+    with pytest.raises(VisionValidationError, match="monitor"):
+        manager.capture(16, 10, monitor="left")
+    with pytest.raises(VisionValidationError, match="monitor"):
+        manager.capture(16, 10, monitor=True)
+
+
+def test_manager_allows_large_bounded_capture() -> None:
+    manager = CaptureManager(limits=default_limits())
+    # 800x600 used to exceed the old 1 MiB default while under the old
+    # dimension caps; the raised defaults fit it.
+    image, meta = manager.capture(800, 600)
+    assert parse_bmp_dimensions(image) == (800, 600)
+    assert meta["size_bytes"] == len(image) <= default_limits().max_image_bytes
+    with pytest.raises(VisionValidationError):
+        manager.capture(1601, 600)
+
+
+def test_gdi_multi_monitor_origin_and_layout(monkeypatch) -> None:
+    red = (0, 0, 255)
+    info = {
+        "monitor": "2",
+        "monitor_count": 2,
+        "origin_x": 1920,
+        "origin_y": 0,
+        "monitors": [
+            {"index": 1, "left": 0, "top": 0, "width": 1920, "height": 1080, "primary": True},
+            {"index": 2, "left": 1920, "top": 0, "width": 1280, "height": 1024, "primary": False},
+        ],
+    }
+    seen: list[str] = []
+
+    def fake_capture(monitor: str = "primary") -> tuple[int, int, bytes, dict]:
+        seen.append(monitor)
+        w, h, bmp = _fake_source(4, 2, [red, red])
+        return w, h, bmp, info
+
+    monkeypatch.setattr("greatsage.tools.gui_tools.capture_monitor_bmp", fake_capture)
+    image, meta = GdiCaptureBackend().capture_frame(8, 4, "2")
+    assert seen == ["2"]
+    assert parse_bmp_dimensions(image) == (8, 4)
+    assert meta["origin_x"] == 1920
+    assert meta["monitor_count"] == 2
+    assert [m["index"] for m in meta["monitors"]] == [1, 2]
