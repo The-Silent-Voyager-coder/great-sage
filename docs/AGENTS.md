@@ -252,6 +252,8 @@ greatsage agent run --prompt TEXT [--session-id SID] [--provider NAME]
                   [--control-minutes N] [--control-actions N]
                   [--json] [--config PATH]
 greatsage agent history [--limit N] [--config PATH] [--json]
+greatsage traces summary [--config PATH] [--json]
+greatsage traces suggest [--config PATH] [--json]
 ```
 
 `--control-window TITLE` is an explicit, bounded desktop-control grant: for
@@ -261,11 +263,27 @@ Other ASK-level tools are denied. The grant expires after `--control-minutes`
 (default 5, max 15) and `--control-actions` (default 20, max 100); `Ctrl+C`
 cancels. It cannot be combined with `--interactive`.
 
-Terminal runs are recorded in `core.data_dir/sage-agent-runs.db` as metadata
-only (state, counts including failed tool calls, provider/model, timings,
-redacted error/reason, prompt and output lengths). Prompts and model output
-are never stored. History failure never fails a run; `agent health` reports
-the history store state.
+Terminal runs are recorded in `core.data_dir/sage-agent-runs.db` (schema v3)
+as metadata only: state, counts including failed tool calls, provider/model,
+timings, redacted error/reason, prompt and output lengths, provider-reported
+`prompt_tokens`/`completion_tokens`/`total_tokens` (omitted when a provider
+reports no usage — never fabricated), and the ordered `tool_ids` call
+sequence (tool ids only; argument values are never stored). Older v1/v2
+databases migrate in place. Prompts and model output are never stored.
+History failure never fails a run; `agent health` reports the history store
+state.
+
+`greatsage traces summary` aggregates the retained run metadata (outcomes,
+latency, tokens, tool counts, per-provider success/latency/tokens). Because
+Great Sage is zero-cost, `estimated_cost_usd` is always `0.0` with an
+explicit pricing note; token counts are counts, not dollars.
+`greatsage traces suggest` emits deterministic, **advisory** suggestions:
+routing hints only when two providers each have ≥2 runs and differ clearly in
+success rate (or comparably reliable providers differ by ≥30% in average
+duration), reliability reviews for providers under 50% completion, and
+`save_skill` hints when ≥2 completed runs share the same 2–12 tool sequence.
+Suggestions never call a model, edit configuration, or change routing — an
+operator decides whether to act.
 
 `--interactive` prompts on stdin for every `ASK`-level tool call. Without it,
 the bounded agent approval window expires and denies — approval is never

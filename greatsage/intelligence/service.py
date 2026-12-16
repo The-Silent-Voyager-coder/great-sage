@@ -31,6 +31,7 @@ from greatsage.intelligence.models import (
     AIRequest,
     AIResponse,
     StreamChunk,
+    TokenUsage,
 )
 from greatsage.intelligence.nim import NimProvider
 from greatsage.intelligence.ollama import OllamaProvider
@@ -40,6 +41,20 @@ from greatsage.intelligence.registry import ProviderRegistry
 from greatsage.intelligence.router import Route, Router
 
 log = logging.getLogger("greatsage.intelligence.service")
+
+
+def _usage_fields(usage: TokenUsage | None) -> dict[str, int]:
+    """Provider-reported token counts only (missing values are omitted)."""
+    if usage is None:
+        return {}
+    fields: dict[str, int] = {}
+    if usage.prompt_tokens is not None:
+        fields["prompt_tokens"] = int(usage.prompt_tokens)
+    if usage.completion_tokens is not None:
+        fields["completion_tokens"] = int(usage.completion_tokens)
+    if usage.total_tokens is not None:
+        fields["total_tokens"] = int(usage.total_tokens)
+    return fields
 
 
 class IntelligenceService:
@@ -152,18 +167,17 @@ class IntelligenceService:
         except Exception as exc:
             self._publish_failure(request, exc, started)
             raise
-        self._publish(
-            AI_REQUEST_COMPLETED,
-            {
-                "request_id": request.request_id,
-                "provider": response.provider,
-                "model": response.model,
-                "duration_ms": (time.monotonic() - started) * 1000.0,
-                "finish_reason": response.finish_reason.value,
-                "content_length": len(response.content or ""),
-                "task_id": request.metadata.get("task_id"),
-            },
-        )
+        completed_payload: dict[str, Any] = {
+            "request_id": request.request_id,
+            "provider": response.provider,
+            "model": response.model,
+            "duration_ms": (time.monotonic() - started) * 1000.0,
+            "finish_reason": response.finish_reason.value,
+            "content_length": len(response.content or ""),
+            "task_id": request.metadata.get("task_id"),
+        }
+        completed_payload.update(_usage_fields(response.usage))
+        self._publish(AI_REQUEST_COMPLETED, completed_payload)
         return response
 
     async def stream(self, request: AIRequest) -> Any:
@@ -190,16 +204,15 @@ class IntelligenceService:
                 if chunk.kind in ("completion", "error"):
                     break
             if chunk is not None and chunk.kind == "completion":
-                self._publish(
-                    AI_STREAM_COMPLETED,
-                    {
-                        "request_id": request.request_id,
-                        "provider": provider.provider_id(),
-                        "duration_ms": (time.monotonic() - started) * 1000.0,
-                        "content_length": len(text),
-                        "task_id": request.metadata.get("task_id"),
-                    },
-                )
+                stream_payload: dict[str, Any] = {
+                    "request_id": request.request_id,
+                    "provider": provider.provider_id(),
+                    "duration_ms": (time.monotonic() - started) * 1000.0,
+                    "content_length": len(text),
+                    "task_id": request.metadata.get("task_id"),
+                }
+                stream_payload.update(_usage_fields(chunk.usage))
+                self._publish(AI_STREAM_COMPLETED, stream_payload)
             elif chunk is not None and chunk.kind == "error":
                 self._publish_failure(
                     request,

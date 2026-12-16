@@ -302,6 +302,9 @@ class AgentRunStatus:
     request_id: str | None = None
     reason: str | None = None
     error: str | None = None
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
 
     def transition(self, target: AgentState) -> None:
         self.state = transition_state(self.state, target)
@@ -325,6 +328,9 @@ class AgentResult:
     error: str | None = None
     reason: str | None = None
     memory_references: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -342,4 +348,7 @@ class AgentResult:
             "error": self.error,
             "reason": self.reason,
             "memory_references": self.memory_references,
+            "prompt_tokens": self.prompt_tokens,
+            "completion_tokens": self.completion_tokens,
+            "total_tokens": self.total_tokens,
         }

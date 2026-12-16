@@ -28,6 +28,7 @@ from greatsage.agent.models import (
     AgentTask,
 )
 from greatsage.agent.orchestrator import AgentOrchestrator
+from greatsage.agent.traces import suggest_optimizations, summarize_runs
 from greatsage.configuration.model import SageConfig
 from greatsage.core.health import HealthRegistry, HealthStatus
 from greatsage.exceptions import (
@@ -304,6 +305,60 @@ class AgentService:
             )
             return None
 
+    def trace_summary(self) -> dict[str, Any]:
+        """Token/latency/outcome summary over retained run metadata."""
+        store = self._history
+        if store is None:
+            return {
+                "available": False,
+                "detail": self._history_detail,
+                **summarize_runs([]),
+            }
+        try:
+            runs = store.all_runs()
+        except AgentHistoryError as exc:
+            log.warning(
+                "agent trace read failed: %s",
+                exc,
+                extra={"component": "agent"},
+            )
+            return {
+                "available": False,
+                "detail": str(exc),
+                **summarize_runs([]),
+            }
+        return {
+            "available": True,
+            "detail": self._history_detail,
+            **summarize_runs(runs),
+        }
+
+    def trace_suggestions(self) -> dict[str, Any]:
+        """Advisory routing/skill suggestions derived from run history."""
+        store = self._history
+        if store is None:
+            return {
+                "available": False,
+                "detail": self._history_detail,
+                "runs": 0,
+                "suggestions": [],
+            }
+        try:
+            runs = store.all_runs()
+        except AgentHistoryError as exc:
+            log.warning(
+                "agent trace read failed: %s",
+                exc,
+                extra={"component": "agent"},
+            )
+            return {"available": False, "detail": str(exc), "runs": 0, "suggestions": []}
+        return {
+            "available": True,
+            "detail": self._history_detail,
+            "runs": len(runs),
+            "suggestions": suggest_optimizations(runs),
+        }
+
     def history_health(self) -> dict[str, Any]:
         store = self._history
         if store is None:
@@ -387,6 +442,9 @@ class AgentService:
             provider=task.provider,
             model=task.model,
             error=f"{type(error).__name__}: {error}",
+            prompt_tokens=status.prompt_tokens,
+            completion_tokens=status.completion_tokens,
+            total_tokens=status.total_tokens,
         )
         self._record_history(
             result,

@@ -15,6 +15,8 @@ Commands:
     greatsage memory delete <id> [--config PATH] delete a memory (auditable)
     greatsage memory stats [--config PATH]       counts by type + subsystem state
     greatsage memory search <query> [--config PATH]
+    greatsage memory ingest <path> [--recursive] [--replace] [--config PATH]
+            chunk local text documents into semantic memories (explicit only)
     greatsage tools list [--config PATH]         list registered tools
     greatsage tools info <tool> [--config PATH]  tool metadata + schemas
     greatsage tools health [--config PATH]       tool subsystem health
@@ -82,6 +84,9 @@ Commands:
             read-only audit search (newest matches first)
     greatsage agent history [--limit N] [--config PATH] [--json]
             recent terminal agent runs (metadata only; no prompts/model text)
+    greatsage traces summary|suggest [--config PATH] [--json]
+            zero-cost token/latency/outcome summary and advisory suggestions
+            from retained run metadata (no model calls, no automatic changes)
 
 Exit codes: 0 success, 1 general failure, 2 invalid configuration/input.
 Memory content is never printed unless --content is passed.
@@ -488,6 +493,45 @@ def _build_parser() -> argparse.ArgumentParser:
         "--limit", metavar="N", type=int, default=500, help="max memories to embed (default 500)"
     )
 
+    mem_ingest = memory_sub.add_parser(
+        "ingest", help="ingest local text documents into semantic memory chunks"
+    )
+    mem_ingest.add_argument(
+        "path", metavar="PATH", help="file or directory inside configured allowed roots"
+    )
+    mem_ingest.add_argument(
+        "--config", metavar="PATH", default=None, help="configuration file to use"
+    )
+    mem_ingest.add_argument("--json", action="store_true", help="machine-readable output")
+    mem_ingest.add_argument(
+        "--recursive", action="store_true", help="descend into subdirectories"
+    )
+    mem_ingest.add_argument(
+        "--replace",
+        action="store_true",
+        help="remove that document's existing chunks before adding new ones",
+    )
+    mem_ingest.add_argument(
+        "--max-files", metavar="N", type=int, default=50,
+        help="maximum files to examine (default 50, max 200)",
+    )
+    mem_ingest.add_argument(
+        "--max-file-bytes", metavar="N", type=int, default=524288,
+        help="skip files larger than this (default 524288, max 2097152)",
+    )
+    mem_ingest.add_argument(
+        "--chunk-chars", metavar="N", type=int, default=1200,
+        help="maximum characters per chunk (default 1200, range 200..4000)",
+    )
+    mem_ingest.add_argument(
+        "--max-chunks", metavar="N", type=int, default=500,
+        help="maximum new chunks per run (default 500, max 2000)",
+    )
+    mem_ingest.add_argument(
+        "--confidence", metavar="VALUE", type=float, default=None,
+        help="confidence for ingested chunks (default: memory.default_confidence)",
+    )
+
     tools_parser = subparsers.add_parser("tools", help="tool commands")
     tools_sub = tools_parser.add_subparsers(dest="tools_command", metavar="SUBCOMMAND")
 
@@ -613,6 +657,25 @@ def _build_parser() -> argparse.ArgumentParser:
     agent_history.add_argument(
         "--limit", type=int, default=20, metavar="N", help="maximum entries (default 20)"
     )
+
+    traces_parser = subparsers.add_parser(
+        "traces", help="agent trace summaries and advisory suggestions"
+    )
+    traces_sub = traces_parser.add_subparsers(dest="traces_command", metavar="SUBCOMMAND")
+    traces_summary = traces_sub.add_parser(
+        "summary", help="token, latency, and outcome summary from run history"
+    )
+    traces_summary.add_argument(
+        "--config", metavar="PATH", default=None, help="configuration file to use"
+    )
+    traces_summary.add_argument("--json", action="store_true", help="machine-readable output")
+    traces_suggest = traces_sub.add_parser(
+        "suggest", help="deterministic routing/skill suggestions (advisory only)"
+    )
+    traces_suggest.add_argument(
+        "--config", metavar="PATH", default=None, help="configuration file to use"
+    )
+    traces_suggest.add_argument("--json", action="store_true", help="machine-readable output")
 
     delegation_parser = subparsers.add_parser("delegation", help="delegation commands")
     delegation_sub = delegation_parser.add_subparsers(
@@ -1385,6 +1448,58 @@ def _cmd_memory_reindex(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_memory_ingest(args: argparse.Namespace) -> int:
+    from greatsage.memory.ingest import DocumentIngester
+
+    try:
+        runtime = _memory_runtime(args)
+    except ConfigurationError as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_INVALID
+    try:
+        report = DocumentIngester(runtime.memory, runtime.config).ingest(
+            args.path,
+            recursive=args.recursive,
+            replace=args.replace,
+            max_files=args.max_files,
+            max_file_bytes=args.max_file_bytes,
+            chunk_chars=args.chunk_chars,
+            max_chunks=args.max_chunks,
+            confidence=args.confidence,
+        )
+    except MemoryValidationError as exc:
+        print(f"greatsage memory ingest: {exc}", file=sys.stderr)
+        return EXIT_INVALID
+    except MemoryError as exc:
+        print(f"greatsage memory ingest: {exc}", file=sys.stderr)
+        return EXIT_FAILURE
+    finally:
+        asyncio.run(runtime.stop())
+    data = report.to_dict()
+    if args.json:
+        print(json.dumps(data, indent=2))
+        return EXIT_OK
+    print("Great Sage Memory Ingest")
+    print(f"  path        {data['path']}")
+    print(
+        f"  files       scanned {data['files_scanned']}, "
+        f"ingested {data['files_ingested']}, skipped {data['files_skipped']}"
+    )
+    print(
+        f"  chunks      added {data['chunks_added']}, "
+        f"skipped {data['chunks_skipped']}, removed {data['chunks_removed']}"
+    )
+    print(f"  truncated   {data['truncated']}")
+    if data["skipped_reasons"]:
+        reasons = ", ".join(
+            f"{name}={count}" for name, count in data["skipped_reasons"].items()
+        )
+        print(f"  skipped     {reasons}")
+    if data["errors"]:
+        print(f"  errors      {len(data['errors'])} (see --json for details)")
+    return EXIT_OK
+
+
 def _cmd_memory_digest(args: argparse.Namespace) -> int:
     days = args.days
     if days is None or days < 1:
@@ -1965,6 +2080,96 @@ def _cmd_agent_history(args: argparse.Namespace) -> int:
     if not history_health.get("available") and not entries:
         detail = history_health.get("detail") or "history unavailable"
         print(f"greatsage agent history: {detail}", file=sys.stderr)
+        return EXIT_FAILURE
+    return EXIT_OK
+
+
+def _cmd_traces_summary(args: argparse.Namespace) -> int:
+    try:
+        runtime = _runtime_from_args(args)
+    except ConfigurationError as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_INVALID
+    try:
+        data = runtime.agent.trace_summary()
+    finally:
+        asyncio.run(runtime.stop())
+    if args.json:
+        print(json.dumps(data, indent=2))
+    else:
+        tokens = data.get("tokens", {})
+        duration = data.get("duration_ms", {})
+        print("Great Sage Traces (zero-cost; estimated cost $0.00)")
+        if not data.get("runs"):
+            print("  no agent runs recorded yet")
+        else:
+            print(
+                f"  runs          {data.get('runs', 0)} "
+                f"(completed {data.get('completed', 0)}, "
+                f"success {float(data.get('success_rate') or 0) * 100:.1f}%)"
+            )
+            print(
+                f"  duration      total {float(duration.get('total') or 0):.0f} ms, "
+                f"avg {float(duration.get('average') or 0):.1f} ms"
+            )
+            print(
+                f"  tokens        prompt {tokens.get('prompt', 0)}, "
+                f"completion {tokens.get('completion', 0)}, "
+                f"total {tokens.get('total', 0)} "
+                f"(avg {float(tokens.get('average_per_run') or 0):.1f}/run)"
+            )
+            print(
+                f"  tool calls    {data.get('tool_calls', 0)} "
+                f"(failed {data.get('failed_tool_calls', 0)})"
+            )
+            tools = data.get("tools") or {}
+            if tools:
+                summary = ", ".join(f"{name}={count}" for name, count in tools.items())
+                print(f"  tools         {summary}")
+            providers = data.get("providers") or {}
+            if providers:
+                print("  providers")
+                for name, stats in providers.items():
+                    print(
+                        f"    {name:<12} runs={stats.get('runs', 0)} "
+                        f"completed={stats.get('completed', 0)} "
+                        f"success={float(stats.get('success_rate') or 0) * 100:.1f}% "
+                        f"avg_ms={float(stats.get('avg_duration_ms') or 0):.1f} "
+                        f"avg_tokens={float(stats.get('avg_tokens') or 0):.1f}"
+                    )
+    if not data.get("available"):
+        detail = data.get("detail") or "agent trace history unavailable"
+        print(f"greatsage traces summary: {detail}", file=sys.stderr)
+        return EXIT_FAILURE
+    return EXIT_OK
+
+
+def _cmd_traces_suggest(args: argparse.Namespace) -> int:
+    try:
+        runtime = _runtime_from_args(args)
+    except ConfigurationError as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_INVALID
+    try:
+        data = runtime.agent.trace_suggestions()
+    finally:
+        asyncio.run(runtime.stop())
+    if args.json:
+        print(json.dumps(data, indent=2))
+    else:
+        print("Great Sage Trace Suggestions (advisory; nothing changes automatically)")
+        suggestions = data.get("suggestions") or []
+        if not suggestions:
+            print(
+                "  no suggestions yet (needs at least 2 runs per provider or "
+                "2 completed runs sharing a tool sequence)"
+            )
+        for index, item in enumerate(suggestions, start=1):
+            kind = item.get("kind", "suggestion")
+            print(f"  {index}. [{kind}] {item.get('message', '')}")
+    if not data.get("available"):
+        detail = data.get("detail") or "agent trace history unavailable"
+        print(f"greatsage traces suggest: {detail}", file=sys.stderr)
         return EXIT_FAILURE
     return EXIT_OK
 
@@ -4310,9 +4515,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_memory_digest(args)
         if args.memory_command == "reindex":
             return _cmd_memory_reindex(args)
+        if args.memory_command == "ingest":
+            return _cmd_memory_ingest(args)
         parser.error(
             "memory requires a subcommand: health, add, list, get, delete, stats, "
-            "search, digest, reindex"
+            "search, digest, reindex, ingest"
         )
     if args.command == "tools":
         if args.tools_command == "list":
@@ -4338,6 +4545,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.agent_command == "history":
             return _cmd_agent_history(args)
         parser.error("agent requires a subcommand: health, run, history")
+    if args.command == "traces":
+        if args.traces_command == "summary":
+            return _cmd_traces_summary(args)
+        if args.traces_command == "suggest":
+            return _cmd_traces_suggest(args)
+        parser.error("traces requires a subcommand: summary, suggest")
     if args.command == "delegation":
         if args.delegation_command == "health":
             return _cmd_delegation_health(args)

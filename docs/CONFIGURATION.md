@@ -479,7 +479,10 @@ Rules: off by default; enabling requires the embedding model pulled once
 down = save stands, vector missing); explicit `--semantic` search fails
 loudly instead of falling back. Vectors live in the local
 `memory_embeddings` table and die with their memory (`forget`/`delete`).
-CLI: `greatsage memory search QUERY --semantic`, `greatsage memory reindex`.
+CLI: `greatsage memory search QUERY --semantic`, `greatsage memory reindex`,
+`greatsage memory ingest PATH` (explicit local document ingestion; uses the
+`tools.allowed_roots`/`denied_roots` path policy and stores provenance-tagged
+`SEMANTIC` chunks — no new config keys and no automatic ingestion).
 
 ## 14. Local Control Plane (no config section)
 

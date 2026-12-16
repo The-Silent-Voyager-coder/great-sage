@@ -305,6 +305,10 @@ greatsage memory search QUERY [--config PATH] [--json] [--content] [--semantic] 
 #                 --session, --include-expired, --include-deleted
 greatsage memory digest [--days N] [--session SID] [--config PATH] [--json] [--content]
 greatsage memory reindex [--limit N] [--config PATH] [--json]
+greatsage memory ingest PATH [--recursive] [--replace] [--max-files N]
+        [--max-file-bytes N] [--chunk-chars N] [--max-chunks N]
+        [--confidence VALUE] [--config PATH] [--json]
+        → explicit local document ingestion into semantic-memory chunks
 greatsage tools list [--config PATH] [--json]                 → registered tools
 greatsage tools info ID [--config PATH] [--json]              → one declaration
 greatsage tools health [--config PATH] [--json]               → service + mode
@@ -386,7 +390,7 @@ class MemoryType(StrEnum):
     WORKING = "working"          # session-scoped; RAM store, not persisted
     LONG_TERM = "long_term"      # stable facts/preferences, survives sessions
     EPISODIC = "episodic"        # records of Great Sage actions
-    SEMANTIC = "semantic"        # storage/retrieval foundation only (no ingestion yet)
+    SEMANTIC = "semantic"        # document/notes chunks via explicit ingestion
 
 @dataclass(frozen=True)
 class Memory:
@@ -698,6 +702,8 @@ greatsage agent run --prompt TEXT [--session-id SID] [--provider NAME]
                   [--control-minutes N] [--control-actions N]
                   [--json] [--config PATH]
 greatsage agent history [--limit N] [--config PATH] [--json]
+greatsage traces summary [--config PATH] [--json]
+greatsage traces suggest [--config PATH] [--json]
 ```
 
 `--control-window TITLE` installs a scoped approval provider for the run:
@@ -710,12 +716,17 @@ Exit codes: `0` completed run / healthy / history available; `1` failure
 unavailable); `2` invalid prompt/configuration.
 
 `AgentService` records every terminal result in
-`core.data_dir/sage-agent-runs.db` (metadata only: state, step/tool counts,
-failed tool-call count, provider/model, timings, redacted error/reason, prompt
-length, output length).
+`core.data_dir/sage-agent-runs.db` (schema v3; metadata only: state,
+step/tool counts, failed tool-call count, provider/model, timings, redacted
+error/reason, prompt length, output length, provider-reported token counts
+when available, and ordered `tool_ids` without arguments).
 Prompts and model output are never persisted. `agent history` and the control
 plane's recent-runs view read this store newest-first; `--json` emits the
-stored metadata.
+stored metadata. `AgentService.trace_summary()`/`trace_suggestions()` (and the
+`greatsage traces summary|suggest` CLI) derive deterministic aggregates and
+advisory routing/skill suggestions from the same metadata; `estimated_cost_usd`
+is `0.0` under the zero-cost rule, and nothing changes routing or config
+automatically.
 
 ## 12. Workspace / Planning / Task Interfaces (Phase 6)
 

@@ -205,7 +205,129 @@ def test_v1_database_migrates_failed_tool_calls_column(tmp_path: Path) -> None:
     entry = store.list()[0]
     assert entry["task_id"] == "old_task"
     assert entry["failed_tool_calls"] == 0
-    assert store.health().schema_version == 2
+    assert entry["prompt_tokens"] == 0
+    assert entry["completion_tokens"] == 0
+    assert entry["total_tokens"] == 0
+    assert entry["tool_ids"] == []
+    assert store.health().schema_version == 3
+    store.close()
+
+
+def test_v2_database_migrates_token_and_tool_columns(tmp_path: Path) -> None:
+    path = tmp_path / "agent-runs.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        INSERT INTO schema_meta(key, value) VALUES ('schema_version', '2');
+        CREATE TABLE agent_runs (
+            task_id TEXT PRIMARY KEY,
+            session_id TEXT,
+            state TEXT NOT NULL,
+            source TEXT NOT NULL DEFAULT 'agent',
+            steps INTEGER NOT NULL,
+            tool_calls INTEGER NOT NULL,
+            failed_tool_calls INTEGER NOT NULL DEFAULT 0,
+            tool_output_bytes INTEGER NOT NULL,
+            duration_ms REAL NOT NULL,
+            provider TEXT,
+            model TEXT,
+            error TEXT,
+            reason TEXT,
+            memory_references INTEGER NOT NULL,
+            content_length INTEGER NOT NULL,
+            prompt_length INTEGER NOT NULL,
+            started_at TEXT NOT NULL,
+            finished_at TEXT NOT NULL
+        );
+        INSERT INTO agent_runs
+        (task_id, session_id, state, source, steps, tool_calls,
+         failed_tool_calls, tool_output_bytes, duration_ms, provider, model,
+         error, reason, memory_references, content_length, prompt_length,
+         started_at, finished_at)
+        VALUES ('v2_task', NULL, 'completed', 'cli', 2, 1, 0, 0, 2.0,
+                'nim', 'm', NULL, NULL, 0, 4, 1,
+                '2026-10-22T00:00:00+00:00', '2026-10-22T00:00:02+00:00');
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    store = AgentRunStore(path)
+    store.initialize()
+
+    entry = store.list()[0]
+    assert entry["task_id"] == "v2_task"
+    assert entry["prompt_tokens"] == 0
+    assert entry["total_tokens"] == 0
+    assert entry["tool_ids"] == []
+    assert store.health().schema_version == 3
+    store.close()
+
+
+def test_token_and_tool_metadata_are_persisted_without_arguments(
+    tmp_path: Path,
+) -> None:
+    from greatsage.agent.models import AgentStep, ToolCall
+
+    store = _store(tmp_path)
+    started, finished = _times()
+    result = AgentResult(
+        task_id="task_tokens",
+        session_id=None,
+        state=AgentState.COMPLETED,
+        steps=(
+            AgentStep(
+                sequence=1,
+                state=AgentState.EXECUTING_TOOL,
+                started_at=started,
+                completed_at=finished,
+                tool_calls=(
+                    ToolCall(
+                        id="call_1",
+                        tool_id="filesystem.list",
+                        arguments={"path": "C:/GREATSAGE/workspaces"},
+                    ),
+                ),
+            ),
+        ),
+        tool_calls=1,
+        provider="nim",
+        model="nvidia/nemotron",
+        prompt_tokens=120,
+        completion_tokens=30,
+        total_tokens=150,
+    )
+    store.record(
+        result,
+        source="agent",
+        prompt_length=10,
+        started_at=started,
+        finished_at=finished,
+    )
+    entry = store.list()[0]
+    assert entry["prompt_tokens"] == 120
+    assert entry["completion_tokens"] == 30
+    assert entry["total_tokens"] == 150
+    assert entry["tool_ids"] == ["filesystem.list"]
+    assert "C:/GREATSAGE/workspaces" not in json.dumps(entry)
+    assert "arguments" not in json.dumps(entry)
+    store.close()
+
+
+def test_all_runs_returns_full_retained_history(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    for index in range(3):
+        started, finished = _times(index)
+        store.record(
+            _result(f"task_{index}"),
+            source="agent",
+            prompt_length=1,
+            started_at=started,
+            finished_at=finished,
+        )
+    all_runs = store.all_runs()
+    assert [entry["task_id"] for entry in all_runs] == ["task_2", "task_1", "task_0"]
     store.close()
 
 
@@ -223,7 +345,7 @@ def test_health_reports_schema_and_count(tmp_path: Path) -> None:
     health = store.health()
 
     assert health.available is True
-    assert health.schema_version == 2
+    assert health.schema_version == 3
     assert health.runs == 1
     assert health.database_path.endswith("agent-runs.db")
     store.close()

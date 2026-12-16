@@ -339,12 +339,22 @@ def test_plain_run_completes(tmp_path: Path) -> None:
     assert "Answer directly when no tool is needed" in system_prompt
     assert "never print raw JSON" in system_prompt
     assert "explicitly asks" in system_prompt
+    assert result.prompt_tokens > 0
+    assert result.completion_tokens > 0
+    assert result.total_tokens >= result.prompt_tokens
     history = service.history()
     assert len(history) == 1
     assert history[0]["task_id"] == result.task_id
     assert history[0]["state"] == "completed"
+    assert history[0]["prompt_tokens"] == result.prompt_tokens
+    assert history[0]["total_tokens"] == result.total_tokens
     assert "prompt" not in history[0]
     assert "final_text" not in history[0]
+    summary = service.trace_summary()
+    assert summary["available"] is True
+    assert summary["runs"] == 1
+    assert summary["tokens"]["total"] == result.total_tokens
+    assert summary["estimated_cost_usd"] == 0.0
     service.shutdown()
     restarted = AgentService()
     restarted.start(_config(tmp_path))
@@ -375,6 +385,10 @@ def test_history_failure_disables_history_but_not_the_run(
     assert result.final_text == "still works"
     assert service.history() == []
     assert service.history_health()["available"] is False
+    summary = service.trace_summary()
+    assert summary["available"] is False
+    assert summary["runs"] == 0
+    assert service.trace_suggestions()["available"] is False
 
 
 def test_max_steps_override_is_applied(tmp_path: Path) -> None:

@@ -290,6 +290,70 @@ def test_agent_history_json_and_limit_validation(
     assert "--limit must be 1..200" in capsys.readouterr().err
 
 
+def test_traces_summary_after_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_agent_config(tmp_path)
+    with monkeypatch.context() as context:
+        context.setattr(cli_module, "_runtime_from_args", _start_runtime_with_mock)
+        assert (
+            main(
+                ["agent", "run", "--prompt", "check the system", "--config", str(config)]
+            )
+            == EXIT_OK
+        )
+    capsys.readouterr()
+
+    code = main(["traces", "summary", "--config", str(config)])
+    out = capsys.readouterr().out
+    assert code == EXIT_OK
+    assert "Great Sage Traces" in out
+    assert "estimated cost $0.00" in out
+    assert "runs          1" in out
+    assert "tokens" in out
+    assert "system.info" in out  # tool ids are metadata; arguments never are
+
+    code = main(["traces", "summary", "--json", "--config", str(config)])
+    out = capsys.readouterr().out
+    assert code == EXIT_OK
+    assert '"estimated_cost_usd": 0.0' in out
+    assert '"total_tokens":' in out
+    assert '"tool_ids":' not in out
+
+
+def test_traces_suggest_is_advisory_and_empty_without_patterns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_agent_config(tmp_path)
+    with monkeypatch.context() as context:
+        context.setattr(cli_module, "_runtime_from_args", _start_runtime_with_mock)
+        assert (
+            main(
+                ["agent", "run", "--prompt", "check the system", "--config", str(config)]
+            )
+            == EXIT_OK
+        )
+    capsys.readouterr()
+
+    code = main(["traces", "suggest", "--config", str(config)])
+    out = capsys.readouterr().out
+    assert code == EXIT_OK
+    assert "Great Sage Trace Suggestions" in out
+    assert "nothing changes automatically" in out
+    assert "no suggestions yet" in out
+
+    code = main(["traces", "suggest", "--json", "--config", str(config)])
+    out = capsys.readouterr().out
+    assert code == EXIT_OK
+    assert '"suggestions": []' in out
+
+
+def test_traces_requires_subcommand() -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        main(["traces"])
+    assert excinfo.value.code == 2
+
+
 def test_agent_history_empty_after_start(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

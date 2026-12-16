@@ -13,7 +13,7 @@
 | **working** | current task/conversation context | "step 2 in progress: wiring CLI tests" | session RAM only (`WorkingMemoryStore`), TTL, no auto-promotion |
 | **long_term** | stable, genuinely useful facts/preferences | "user's build machine is ASUS V16, 16 GB RAM" | SQLite, curated, persistent |
 | **episodic** | records of Great Sage actions | "created project → edited X → maven failed → fixed dep → build ok" | SQLite, `record_episode()` |
-| **semantic** | retrieved knowledge from documents/projects/notes | "API facts extracted from a README" | SQLite via `add_semantic()` — no ingestion pipeline yet |
+| **semantic** | retrieved knowledge from documents/projects/notes | "API facts extracted from a README" | SQLite chunks via `add_semantic()` or explicit `greatsage memory ingest PATH` |
 
 ## 2. Memory Entry Schema
 
@@ -195,10 +195,44 @@ initialization reports `unavailable` with detail while the runtime and every
 other subsystem keep running (failure isolation). `enabled: false` reports
 HEALTHY as a deliberate no-op.
 
+### Document ingestion (`greatsage memory ingest PATH`)
+
+Explicit operator action only (`DocumentIngester` in
+`greatsage/memory/ingest.py`); it is never reached automatically from chat or
+the agent loop, so the no-automatic-conversation-storage rule is unchanged.
+
+- **Path policy first.** The root is canonicalized and checked against
+  `tools.allowed_roots`/`tools.denied_roots`; every candidate is resolved and
+  skipped if it escapes the root, is protected (`sage-memory.db`, `.env`,
+  secret-stemmed files, …), is hidden, or sits in a vendor/cache directory
+  (`.git`, `node_modules`, `__pycache__`, `dist`, `build`, …).
+- **Bounded reads.** Supported text/code extensions only; files larger than
+  `--max-file-bytes` (default 512 KiB, ceiling 2 MiB), binary files (NUL byte
+  in the first 4 KiB), more than `--max-files` (default 50, ceiling 200),
+  more than `--max-chunks` new chunks (default 500, ceiling 2000), or more
+  than 8 MiB total are skipped / stop with `truncated: true`. Skipped
+  reasons are reported as counts (`protected`, `binary`, `unsupported`,
+  `too_large`, `outside_root`, `denied_root`, `unchanged`, `chunk_budget`,
+  `empty`, `error`).
+- **Deterministic chunks.** Lines are packed into chunks of at most
+  `--chunk-chars` (default 1200, range 200..4000); an oversized single line
+  is split on a nearby space.
+- **Provenance.** Every chunk is stored as a `SEMANTIC` memory with
+  `provenance="document"`, `source=<resolved path>`, and metadata
+  `{document, document_name, chunk_index, chunk_count, content_hash,
+  extension}`. Re-ingesting unchanged chunk text skips it by hash; editing a
+  document adds only the new chunks. `--replace` soft-deletes the document's
+  existing chunks first (auditable, like `forget`).
+- **No content in events/output.** Ingestion emits ordinary `MemoryCreated`
+  events (ids/metadata only); the CLI summary reports counts and skip reasons
+  and never echoes document text. `--content` on `memory search`/`get`
+  remains the only way to print stored text.
+
 ## 9. Out of Scope (later phases)
 
 - Embeddings / vector search / semantic similarity (replaces the literal
   relevance term, formula unchanged).
 - Automatic conversation-to-memory extraction and LLM-based triage.
-- Semantic-memory ingestion pipelines over documents/projects.
+- PDF/Office/OCR ingestion (text/code/markdown documents only) and
+  automatic re-ingestion watchers.
 - Cross-host synchronization, distributed storage, multi-process writers.

@@ -87,6 +87,9 @@ def test_generate_completion_event_has_no_content(
     assert completed.payload["content_length"] == len(response.content)
     assert "secret prompt" not in str(completed.payload)
     assert response.content not in str(completed.payload)
+    assert completed.payload["prompt_tokens"] == len("secret prompt")
+    assert completed.payload["completion_tokens"] == 4
+    assert completed.payload["total_tokens"] == len("secret prompt") + 4
 
 
 def test_generate_validation_rejected(service: IntelligenceService) -> None:
@@ -214,6 +217,9 @@ def test_stream_completion_event_has_no_content(service: IntelligenceService) ->
     assert completed.payload["content_length"] == len(text)
     assert "stream secret" not in str(completed.payload)
     assert text not in str(completed.payload)
+    # The mock stream reports no usage; token keys are omitted, never invented.
+    assert "prompt_tokens" not in completed.payload
+    assert "total_tokens" not in completed.payload
 
 
 def test_stop_marks_providers_stopped(service: IntelligenceService) -> None:

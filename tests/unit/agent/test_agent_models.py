@@ -129,6 +129,7 @@ def test_agent_result_to_dict_shape() -> None:
         "task_id", "session_id", "state", "steps", "tool_calls",
         "failed_tool_calls", "tool_output_bytes", "duration_ms", "final_text",
         "provider", "model", "error", "reason", "memory_references",
+        "prompt_tokens", "completion_tokens", "total_tokens",
     }
 
 

@@ -500,3 +500,26 @@ Coverage:
   None`; `--act` routes through `AgentService`, never the chat generation
   path, and tool calls still cross `ToolService.execute`.
 - No test records audio: speak/listen are injected callables.
+
+## 6q. Wave-1 and wave-2 baseline (skills, recall, traces, ingestion)
+
+- `tests/unit/skills/` + `tests/integration/test_cli_skills.py`: compile/run,
+  placeholder validation, risk-cap refusal, parameter redaction; `tests/unit/
+  scheduler/` covers `skill`/`agent` kinds, allowlist tightening, quiet hours,
+  and fail-closed approval.
+- `tests/unit/memory/test_memory_service.py` covers coverage-gated `recall`;
+  `tests/unit/intelligence/test_nim.py` covers bounded retry of transient
+  statuses/connection errors and no retry after a streamed delta.
+- `tests/unit/agent/test_traces.py` proves deterministic summary arithmetic,
+  advisory-only suggestions (routing needs ≥2 runs per provider; repeated
+  2–12 tool sequences need ≥2 completed runs), and never-fabricated token
+  totals; `tests/unit/agent/test_agent_history.py` covers v1/v2→v3 migration,
+  token columns, bounded `tool_ids`, and `all_runs()`.
+- `tests/unit/memory/test_memory_ingest.py` + `tests/integration/
+  test_cli_memory_ingest.py` cover chunk packing, supported/binary/protected/
+  hidden/size/budget skips, allowed/denied root refusal, deterministic hash
+  idempotence, `--replace` soft-delete, recursive traversal, and no document
+  text in CLI/JSON output or events.
+- `tests/unit/tools/test_network_tools.py`/`test_research_tools.py` and
+  `test_analysis_tools.py` cover bounded research and forecast determinism;
+  full offline suite runs without real services.

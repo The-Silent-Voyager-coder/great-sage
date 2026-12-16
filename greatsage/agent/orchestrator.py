@@ -353,6 +353,9 @@ class AgentOrchestrator:
             error=error,
             reason=reason,
             memory_references=len(context.memory_references),
+            prompt_tokens=status.prompt_tokens,
+            completion_tokens=status.completion_tokens,
+            total_tokens=status.total_tokens,
         )
 
     # --- internals -------------------------------------------------------
@@ -395,6 +398,18 @@ class AgentOrchestrator:
         status.provider = response.provider
         status.model = response.model
         status.request_id = response.request_id
+        usage = response.usage
+        if usage is not None:
+            prompt = int(usage.prompt_tokens or 0)
+            completion = int(usage.completion_tokens or 0)
+            total = (
+                int(usage.total_tokens)
+                if usage.total_tokens is not None
+                else prompt + completion
+            )
+            status.prompt_tokens += prompt
+            status.completion_tokens += completion
+            status.total_tokens += total
         return response
 
     @staticmethod
@@ -542,6 +557,9 @@ class AgentOrchestrator:
             "steps": status.steps,
             "tool_calls": status.tool_calls,
             "duration_ms": status.elapsed_ms,
+            "prompt_tokens": status.prompt_tokens,
+            "completion_tokens": status.completion_tokens,
+            "total_tokens": status.total_tokens,
         }
         if state is AgentState.COMPLETED:
             # Model output stays in the AgentResult/control state; the event

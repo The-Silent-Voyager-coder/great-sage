@@ -12,9 +12,11 @@ locked, or unavailable history database disables history, never the run.
 
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 import threading
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -25,9 +27,10 @@ from greatsage.tools.redaction import redact_secrets
 
 log = logging.getLogger("greatsage.agent.history")
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 MAX_RUNS = 500
 MAX_TEXT = 4000
+MAX_TOOL_IDS = 100
 
 MIGRATIONS: dict[int, list[str]] = {
     0: [
@@ -65,6 +68,16 @@ MIGRATIONS: dict[int, list[str]] = {
         "ALTER TABLE agent_runs ADD COLUMN failed_tool_calls "
         "INTEGER NOT NULL DEFAULT 0",
     ],
+    2: [
+        "ALTER TABLE agent_runs ADD COLUMN prompt_tokens "
+        "INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE agent_runs ADD COLUMN completion_tokens "
+        "INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE agent_runs ADD COLUMN total_tokens "
+        "INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE agent_runs ADD COLUMN tool_ids "
+        "TEXT NOT NULL DEFAULT '[]'",
+    ],
 }
 
 
@@ -101,6 +114,31 @@ def _text(value: Any, limit: int = MAX_TEXT) -> str | None:
     return cleaned
 
 
+def _tool_ids(result: AgentResult) -> list[str]:
+    """Ordered tool ids attempted by a run (metadata only, bounded)."""
+    found: list[str] = []
+    for step in result.steps:
+        for call in step.tool_calls:
+            tool_id = getattr(call, "tool_id", None)
+            if isinstance(tool_id, str) and tool_id:
+                found.append(tool_id[:100])
+                if len(found) >= MAX_TOOL_IDS:
+                    return found
+    return found
+
+
+def _decode_tool_ids(raw: Any) -> list[str]:
+    if not isinstance(raw, str):
+        return []
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return [item for item in parsed if isinstance(item, str)][:MAX_TOOL_IDS]
+
+
 def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "task_id": str(row["task_id"]),
@@ -119,6 +157,10 @@ def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
         "memory_references": int(row["memory_references"]),
         "content_length": int(row["content_length"]),
         "prompt_length": int(row["prompt_length"]),
+        "prompt_tokens": int(row["prompt_tokens"]),
+        "completion_tokens": int(row["completion_tokens"]),
+        "total_tokens": int(row["total_tokens"]),
+        "tool_ids": _decode_tool_ids(row["tool_ids"]),
         "started_at": str(row["started_at"]),
         "finished_at": str(row["finished_at"]),
     }
@@ -229,6 +271,10 @@ class AgentRunStore:
             max(0, int(prompt_length)),
             started_at.isoformat(),
             finished_at.isoformat(),
+            max(0, int(result.prompt_tokens)),
+            max(0, int(result.completion_tokens)),
+            max(0, int(result.total_tokens)),
+            json.dumps(_tool_ids(result), ensure_ascii=True),
         )
         with self._lock:
             conn = self._conn_or_raise()
@@ -240,8 +286,10 @@ class AgentRunStore:
                         (task_id, session_id, state, source, steps, tool_calls,
                          failed_tool_calls, tool_output_bytes, duration_ms, provider,
                          model, error, reason, memory_references, content_length,
-                         prompt_length, started_at, finished_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         prompt_length, started_at, finished_at, prompt_tokens,
+                         completion_tokens, total_tokens, tool_ids)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                                ?, ?, ?, ?)
                         """,
                         row,
                     )
@@ -271,6 +319,27 @@ class AgentRunStore:
                     LIMIT ?
                     """,
                     (limit,),
+                ).fetchall()
+            except sqlite3.DatabaseError as exc:
+                raise AgentHistoryError(f"could not read agent history: {exc}") from exc
+        return [_row_to_dict(row) for row in rows]
+
+    def all_runs(self) -> Sequence[dict[str, Any]]:
+        """All retained runs (bounded by MAX_RUNS), newest first.
+
+        Used by deterministic trace analysis; the command-facing `list`
+        keeps its stricter 1..200 page limit.
+        """
+        with self._lock:
+            conn = self._conn_or_raise()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM agent_runs
+                    ORDER BY finished_at DESC, rowid DESC
+                    LIMIT ?
+                    """,
+                    (MAX_RUNS,),
                 ).fetchall()
             except sqlite3.DatabaseError as exc:
                 raise AgentHistoryError(f"could not read agent history: {exc}") from exc
