@@ -102,7 +102,7 @@ verifies results before claiming success.
 | `agents/` | Reserved for composable agents (empty — Phase 7 ships as `planning/graph.py` + `verify.py`) | 7+ (reserved) |
 | `security/` | Reserved (empty by design — Phase 9 ships as `tools/redaction.py` + policy tightening) | 9 (patch) |
 | `vision/` | Bounded multi-monitor capture (real GDI on Windows), local VLM grounding (Ollama, stub fallback), local Windows OCR (stub fallback), BMP change comparison, permissioned tools (`vision.ocr`, `vision.read`) | 8 |
-| `control/` | Loopback HTTP control plane: token-gated dashboard, pending approvals, bounded agent runs, explicit approved plan/task runs (presentation only) | 10 + trust |
+| `control/` | Loopback HTTP control plane: token-gated dashboard, tool-free local-history chat, pending approvals, bounded agent runs, explicit approved plan/task runs (presentation only) | 10 + trust |
 | `integration/` | Reserved (empty — OpenCode wire lives in `intelligence/opencode.py` + `delegation/`) | 5 (via 5B) |
 | `mcp/` | Local stdio MCP transport exposing a configured tool allowlist to OpenCode/other clients through `ToolService` (no bypass) | post-10 |
 | `storage/` | Local filesystem layout, archive policy (Google Drive = external archive only) | 1 |
@@ -113,7 +113,7 @@ verifies results before claiming success.
 `core` → `events`, `configuration`, `observability` (always available)
 `core` → `intelligence`, `memory`, `tools` (subsystems)
 `core` → `vision`, `voice`, `scheduler`, `telegram`, `workspace`, `planning`, `task`, `skills` (subsystems)
-`control` → `agent`, `planning`, `task`, `interface` (presentation/control only; never calls a tool directly)
+`control` → `agent`, `planning`, `task`, `interface`, `chat_history`, `intelligence` (presentation/control only; chat is tool-free via `IntelligenceService.generate`; never calls a tool directly)
 `mcp` → `tools` (transport only; never executes a tool directly)
 `intelligence/opencode.py` (the OpenCode wire) depends on provider interfaces, never the reverse.
 
@@ -127,6 +127,11 @@ Rules:
 - `mcp` is a transport adapter: it maps MCP `tools/list` / `tools/call` to
   the registry and `ToolService.execute`; it holds no authority and no
   alternate execution path.
+- `control/chat.py` is the dashboard Chat controller: it builds a tool-free
+  `AIRequest` (`tools=None`, `metadata.source="chat"`), uses the shared
+  `chat_history` store (falling back to a bounded in-memory store when the
+  database is unavailable), and never calls the tool, agent, or memory
+  services.
 
 ## 5. Core Runtime
 

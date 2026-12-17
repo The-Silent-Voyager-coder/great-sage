@@ -243,3 +243,38 @@ class TestChatHistoryStore:
             assert message.to_dict()["role"] == "user"
         finally:
             store.close()
+
+
+class TestInMemoryChatHistory:
+    def test_in_memory_store_is_not_persistent(self, tmp_path: Path) -> None:
+        store = ChatHistoryStore.in_memory()
+        store.open()
+        try:
+            store.start_session(SESSION)
+            store.append(SESSION, "user", "hello")
+            store.append(SESSION, "assistant", "hi")
+            assert store.count() == 1
+            assert [m.content for m in store.messages(SESSION)] == ["hello", "hi"]
+        finally:
+            store.close()
+        assert list(tmp_path.iterdir()) == []
+
+        fresh = ChatHistoryStore.in_memory()
+        fresh.open()
+        try:
+            assert fresh.count() == 0
+            assert fresh.list_sessions() == []
+        finally:
+            fresh.close()
+
+    def test_title_for_normalizes_bounds_and_redacts(self) -> None:
+        from greatsage.chat_history import title_for
+
+        assert title_for("  hello   there\nnow  ") == "hello there now"
+        secret = "sk-ABCDEFGHIJKLMNOPQRSTUV"
+        redacted = title_for("my key " + secret)
+        assert secret not in redacted
+        assert "[REDACTED" in redacted
+        bounded = title_for("x" * (MAX_TITLE_CHARS + 50))
+        assert len(bounded) <= MAX_TITLE_CHARS
+        assert bounded.endswith("…")

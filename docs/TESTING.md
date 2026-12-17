@@ -597,3 +597,28 @@ Coverage:
   work, and runs the expected config/tests/lint/types checks.
 - Full suite: 1,992 collected (1,989 passed, 3 skipped) under `.venv`;
   `ruff` + `mypy` clean at 174 source files; both shipped configs validate.
+
+## 6u. Dashboard chat baseline
+
+- `tests/unit/control/test_control_chat.py`: tool-free `ControlChat` requests
+  (`AIRequest.tools is None`, `metadata.source="chat"`, never touches tools,
+  MCP, agent, or memory services), shared `sage-chat.db` persistence and
+  reload, validation/unknown-session errors, failed-generation user-turn
+  retention, redacted error logging, one-generation-at-a-time busy guards,
+  delete/clear, corrupt/missing history RAM fallback that keeps the file
+  unchanged, mid-exchange database failure reseeding the RAM transcript,
+  bounded session list/display/context, and handle release on close.
+- `tests/unit/chat/test_chat_history.py`: added `ChatHistoryStore.in_memory`
+  (non-persistent, no files) and public `title_for` normalization/bounds/
+  redaction coverage used by the dashboard fallback.
+- `tests/unit/control/test_control_server.py`: token/Host gating on chat
+  routes, thread-safe multi-turn send/history persistence, agent/memory
+  isolation, `/api/state` transcript omission, validation, explicit
+  `{"confirm": true}` delete/clear, `404`/`409`/`503` mapping, and corrupt-DB
+  `history_available=false` behavior without deleting the file.
+- `tests/unit/control/test_control_web.py`: Chat navigation/view markup,
+  composer and history targets, local-only text rendering (no `innerHTML`),
+  explicit confirmation text, and client API paths; `node --check` passes on
+  the generated inline script.
+- Full suite: 2,014 collected (2,011 passed, 3 skipped) under `.venv`;
+  `ruff` + `mypy` clean at 176 source files; both shipped configs validate.

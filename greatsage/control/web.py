@@ -53,6 +53,7 @@ __GREATSAGE_STYLES__
         </div>
         <div class="nav-group">
           <div class="nav-label">Operate</div>
+          <button class="nav-item" type="button" data-view="chat">Chat</button>
           <button class="nav-item" type="button" data-view="agent">Agent</button>
           <button class="nav-item" type="button" data-view="plans">Plans</button>
           <button class="nav-item" type="button" data-view="tasks">Tasks</button>
@@ -91,7 +92,8 @@ __GREATSAGE_STYLES__
               <span>COMPONENTS <b id="hero-components">—</b></span>
             </div>
             <div class="actions">
-              <button id="quick-run" class="primary" type="button">New agent run</button>
+              <button id="quick-chat" class="primary" type="button">Talk to Sage</button>
+              <button id="quick-run" type="button">New agent run</button>
               <button id="quick-approvals" type="button">Review approvals</button>
             </div>
           </div>
@@ -317,6 +319,66 @@ __GREATSAGE_STYLES__
             <div class="muted">
               Listening is manual. The bot token is never displayed or returned.
             </div>
+          </section>
+        </div>
+      </section>
+
+      <section id="view-chat" class="view" data-view="chat">
+        <div class="view-head">
+          <div>
+            <div class="eyebrow">THE SAGE'S OBSERVATORY · CHAT</div>
+            <h2>Chat</h2>
+            <p class="muted">
+              Talk with Great Sage. Conversation only — no tools.
+              Transcripts are saved only on this machine.
+            </p>
+          </div>
+          <div class="actions">
+            <button id="chat-new" type="button" class="primary">New chat</button>
+            <button id="chat-refresh" type="button">Refresh</button>
+          </div>
+        </div>
+        <div class="chat-layout">
+          <aside class="panel chat-sessions-panel" aria-label="Saved conversations">
+            <h2>Conversations</h2>
+            <p class="panel-lede">Saved locally in sage-chat.db. Never memory.</p>
+            <div id="chat-history-note" class="chat-history-note muted"></div>
+            <div id="chat-sessions" class="empty chat-session-list">
+              No saved conversations yet.
+            </div>
+            <div class="actions">
+              <button id="chat-clear" type="button" class="danger">Clear history</button>
+            </div>
+          </aside>
+          <section class="panel chat-main" aria-label="Conversation">
+            <div class="chat-main-head">
+              <div>
+                <h2 id="chat-title">New conversation</h2>
+                <div id="chat-meta" class="muted">
+                  Tool-free · stored only on this machine
+                </div>
+              </div>
+              <span class="badge neutral">CHAT</span>
+            </div>
+            <div id="chat-messages" class="chat-messages" aria-live="polite">
+              <div class="chat-empty">
+                <div class="chat-empty-mark" aria-hidden="true">GS</div>
+                <p>Say something to Great Sage.</p>
+                <span class="muted">
+                  Replies come from your configured AI provider.
+                  No tools are attached to this conversation.
+                </span>
+              </div>
+            </div>
+            <form id="chat-form" class="chat-form">
+              <label for="chat-input" class="sr-only">Message Great Sage</label>
+              <textarea id="chat-input" rows="2" maxlength="8000"
+                        placeholder="Message Great Sage (Enter to send)"></textarea>
+              <div class="chat-compose-actions">
+                <span id="chat-note" class="muted" role="status" aria-live="polite"></span>
+                <button id="chat-send" type="submit" class="primary">Send</button>
+              </div>
+            </form>
           </section>
         </div>
       </section>

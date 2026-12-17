@@ -3996,8 +3996,8 @@ def _cmd_serve_background(args: argparse.Namespace) -> int:
 
 
 def _cmd_serve(args: argparse.Namespace) -> int:
+    from greatsage.control.errors import ControlValidationError
     from greatsage.control.server import ControlServer
-    from greatsage.control.state import ControlValidationError
 
     if args.serve_command == "status":
         if args.background:

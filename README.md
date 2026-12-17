@@ -34,7 +34,8 @@ human control surface around it:
 - Failed task steps are retried on explicit resume.
 - Local control plane: `greatsage serve` exposes a loopback-only dashboard
   with an Overview landing page (health, current run, approvals, memory,
-  workspace, delegation, plans, tasks), a bounded live agent timeline,
+  workspace, delegation, plans, tasks), a tool-free Chat view with local
+  multi-turn history in `sage-chat.db`, a bounded live agent timeline,
   grouped approval cards, run-history search/state filters, pending approvals,
   bounded agent runs, explicit approved READY plan/task runs, and persisted
   recent-run metadata through the same pipeline.
@@ -71,8 +72,8 @@ human control surface around it:
 - Setup: `scripts/install-windows.ps1` / `.cmd` local installer (venv,
   editable install, config bootstrap, Desktop launchers) and read-only
   `greatsage doctor` diagnostics.
-- Full suite: **1,992 tests collected** (1,989 passed, 3 skipped); `ruff` and
-  `mypy` clean (174 source files).
+- Full suite: **2,014 tests collected** (2,011 passed, 3 skipped); `ruff` and
+  `mypy` clean (176 source files).
 
 ## Phase 4 — Tool System
 
@@ -294,7 +295,7 @@ python -m venv .venv
 .\.venv\Scripts\greatsage.exe chat --forget chat_<id>
 .\.venv\Scripts\greatsage.exe chat --clear-history --yes
 # history lives in core.data_dir/sage-chat.db, is never read by memory,
-# and is written only when you run the chat command
+# and is written only by the chat command or the dashboard Chat view
 
 # local control plane: approvals + bounded agent runs + approved READY plans
 .\.venv\Scripts\greatsage.exe serve --port 8765

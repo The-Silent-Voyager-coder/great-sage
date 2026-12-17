@@ -10,6 +10,7 @@ def test_dashboard_has_navigation_shell_and_overview() -> None:
         "overview",
         "activity",
         "services",
+        "chat",
         "agent",
         "plans",
         "tasks",
@@ -149,3 +150,43 @@ def test_dashboard_throttles_open_detail_refetches() -> None:
     assert "DETAIL_REFRESH_MS = 4000" in INDEX_HTML
     for name in ("lastRunDetailAt", "lastPlanDetailAt", "lastTaskDetailAt"):
         assert f"Date.now() - {name} > DETAIL_REFRESH_MS" in INDEX_HTML
+
+
+def test_dashboard_chat_view_is_local_tool_free_and_confirmed() -> None:
+    assert 'data-view="chat"' in INDEX_HTML
+    assert '<button class="nav-item" type="button" data-view="chat">Chat</button>' in INDEX_HTML
+    assert "OBSERVATORY \u00b7 CHAT" in INDEX_HTML
+    for target in (
+        "quick-chat",
+        "chat-title",
+        "chat-meta",
+        "chat-history-note",
+        "chat-sessions",
+        "chat-clear",
+        "chat-new",
+        "chat-refresh",
+        "chat-messages",
+        "chat-form",
+        "chat-input",
+        "chat-send",
+        "chat-note",
+    ):
+        assert f'id="{target}"' in INDEX_HTML
+    assert "Conversation only" in INDEX_HTML
+    assert "No tools are attached to this conversation." in INDEX_HTML
+    assert "Saved locally in sage-chat.db. Never memory." in INDEX_HTML
+
+    assert "function renderChat()" in INDEX_HTML
+    assert "function renderChatSessions()" in INDEX_HTML
+    assert "function fetchChatSession(id)" in INDEX_HTML
+    assert 'api("/api/chat/sessions")' in INDEX_HTML
+    assert 'api("/api/chat/sessions/" + encodeURIComponent(id))' in INDEX_HTML
+    assert 'api("/api/chat", {' in INDEX_HTML
+    assert '"/api/chat/sessions/" + encodeURIComponent(session.id) + "/delete"' in INDEX_HTML
+    assert 'api("/api/chat/clear", {' in INDEX_HTML
+    assert "JSON.stringify({confirm: true})" in INDEX_HTML
+    assert "Delete saved conversation" in INDEX_HTML
+    assert "Clear all saved conversations from this machine?" in INDEX_HTML
+    assert "chatSessions = data.sessions || [];" in INDEX_HTML
+    assert "chatMessages = data.messages || [];" in INDEX_HTML
+    assert "innerHTML" not in INDEX_HTML

@@ -1,9 +1,9 @@
 # Dashboard Guide
 
 The dashboard is Great Sage's local front door: a loopback-only browser
-surface for health, agent runs, plans, tasks, approvals, memory, activity,
-services, and system information. It is a **presentation and control surface**
-over the existing services — not a second execution path.
+surface for chat, health, agent runs, plans, tasks, approvals, memory,
+activity, services, and system information. It is a **presentation and control
+surface** over the existing services — not a second execution path.
 
 ## 1. Start and stop
 
@@ -29,6 +29,7 @@ dashboard URL alone is not authority.
 | **Overview** | overall health, current/last run, pending approvals, memory, workspace, delegation, plans, tasks | quick links only |
 | **Activity** | audit feed (search, event, source filters) and bounded runtime log (level filter) | refresh only |
 | **Services** | voice, vision, delegation, scheduler, Telegram health plus bounded metadata | text transcript/TTS tests, scheduler tick, delegation cancel |
+| **Chat** | saved local conversation list, multi-turn message thread, composer, history availability notice | start a new chat, send tool-free messages, delete one conversation or clear history with confirmation |
 | **Agent** | bounded agent run form, live timeline, grouped approvals, run history and filters | start a run, cancel, approve/reject |
 | **Plans** | deterministic draft plans, steps, risk, redacted argument previews | create a draft, approve, run |
 | **Tasks** | task history, merged step timeline (status, duration, redacted errors) | cancel, resume with explicit approval |
@@ -38,12 +39,20 @@ dashboard URL alone is not authority.
 
 The shell uses the Observatory design language: a sage/gold palette, serif
 display type, layered glass panels, and a dark/light toggle. Navigation is
-grouped into **Observe** (Overview, Activity, Services), **Operate** (Agent,
-Plans, Tasks, Approvals), **Know** (Memory), and **System**. The Overview
-astrolabe mirrors overall health; the other views use the same panel rules,
-ledger lists, and sticky detail panes.
+grouped into **Observe** (Overview, Activity, Services), **Operate** (Chat,
+Agent, Plans, Tasks, Approvals), **Know** (Memory), and **System**. The
+Overview astrolabe mirrors overall health; the other views use the same panel
+rules, ledger lists, and sticky detail panes.
 
 ## 3. The normal workflows
+
+**Talk with Sage.** Open Chat (or use *Talk to Sage* on Overview), type a
+message, and press Enter (Shift+Enter adds a new line). Replies use the
+configured AI provider with no tools attached, no agent run, no MCP server,
+and no automatic memory write. Conversations are stored locally in
+`sage-chat.db`; select a saved conversation to reopen it, start a new chat,
+or delete/clear history through an explicit browser confirmation. If history
+storage fails, the view reports that it is RAM-only instead of breaking chat.
 
 **Ask the agent.** Open Agent, describe the outcome, optionally set provider,
 model, or a step limit, and start. `ASK`-level tools pause the run until you
@@ -78,7 +87,9 @@ is no daemon. Delegation can be cancelled but not started from the dashboard.
   a permission scope.
 - **No direct tools.** Every tool execution — agent, plan/task, scheduler —
   crosses `ToolService.execute` (policy, path checks, approval, audit). The
-  dashboard cannot call a tool directly.
+  dashboard cannot call a tool directly, and Chat is tool-free by contract
+  (`AIRequest.tools=None`, no ToolService/MCP/approval path). Agent runs and
+  Chat are separate: tool use requires the Agent view or an MCP client.
 - **Approvals are pending-only.** Stale request ids are rejected, argument
   previews are redacted and bounded, and critical tools remain denied.
 - **Sensors stay explicit.** The dashboard never opens the microphone and
@@ -111,6 +122,8 @@ every one-second poll.
 | Health shows "checking" briefly | initial health probes; the next poll updates it |
 | A subsystem is disabled | its panel shows DISABLED with the service's own detail text |
 | No run history / plans / tasks | the view explains when the subsystem is unavailable instead of claiming there is no data |
+| Chat shows a RAM-only notice | `sage-chat.db` is corrupt, locked, or newer-schema; the file is kept as-is and chat continues without persistence |
+| Chat says a reply is busy (`409`) | one dashboard chat reply generates at a time; wait for the current reply or refresh the page |
 | Approval buttons disappeared | decisions are pending-only; a finished or stale request is rejected |
 
 ## 7. Related documentation

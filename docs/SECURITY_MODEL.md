@@ -108,12 +108,14 @@ lines become redacted `raw` records rather than crashing the view.
   enabled — validation refuses `true` with an explicit error. Memory writes
   always require a deliberate save decision (`greatsage memory add --text …`
   or a direct `remember()` call).
-- **Chat transcripts are not memory.** `greatsage chat` stores local
-  transcripts in `core.data_dir/sage-chat.db` (schema-versioned, local-only,
-  secret-redacted one-line titles). The store is never read by the memory
-  subsystem or the agent loop, is written only by the chat command, and is
-  opt-out (`--no-history`) and clearable (`--clear-history --yes`). It is not
-  an automatic conversation-to-memory path.
+- **Chat transcripts are not memory.** `greatsage chat` and the dashboard
+  Chat view share the local `core.data_dir/sage-chat.db` store
+  (schema-versioned, local-only, secret-redacted one-line titles). The store
+  is never read by the memory subsystem or the agent loop, is written only by
+  the chat command or an explicit dashboard Chat message, and is opt-out
+  (`--no-history`) and clearable (`--clear-history --yes` or the dashboard
+  confirmation). It is not an automatic conversation-to-memory path; the
+  dashboard never calls the memory service during chat.
 - **Events and logs carry no content.** `MemoryCreated/Updated/Deleted/
   Expired/Retrieved` payloads and INFO-level logs contain only
   `memory_id`, `memory_type`, `source`, `provenance`, `session_id`. The CLI
@@ -347,6 +349,19 @@ The interactive dashboard is a control surface, not a second execution path:
   a plan calls `TaskService.run(plan_id, approved=True)`. Every tool call still
   crosses the standard `ToolService.execute` pipeline (policy, path checks,
   approval, bounded execution, audit events).
+- **Chat is tool-free and local-history backed.** The dashboard Chat view
+  sends messages through `ControlChat` to `IntelligenceService.generate` with
+  `AIRequest.tools=None` and `metadata.source="chat"` (OpenCode still applies
+  its deny-all session ruleset). It never calls `ToolService`, MCP,
+  `AgentService`, or `MemoryService`; requests are capped at 8,000 characters,
+  history reads are bounded, and transcripts stay in `sage-chat.db` plus the
+  loopback page. A failed generation keeps the user's turn locally; a
+  corrupt or newer-schema database is kept as-is while chat degrades to a
+  bounded RAM-only store. Deleting one conversation or clearing history
+  requires `{"confirm": true}`, and only one reply can generate at a time
+  (a concurrent send or history change returns `409`). Transcript content is
+  returned only by token-gated loopback endpoints, never placed in events,
+  logs, or `/api/state`, and is rendered with `textContent`.
 - **Plan execution is an explicit human gate.** Only `READY` plans can run;
   plan approval and run require `{"approved": true}` in the request body. The
   run installs a provider scoped to that task id — never a global
@@ -415,7 +430,8 @@ The MCP server is another client of the tool pipeline, not another authority:
   coding/agent clients; conversation remains conversation. The explicit
   `chat --always-on --act` opt-in routes the utterance through `AgentService`
   and a spoken approval gate instead; the chat `AIRequest` still has no
-  tools. If chat is routed through OpenCode, the provider creates the
+  tools. The dashboard Chat view uses the same tool-free contract with
+  `metadata.source="chat"`. If chat is routed through OpenCode, the provider creates the
   OpenCode session with a deny-all permission ruleset so neither OpenCode's
   native tools nor MCP tools can execute.
 - **No automatic tool grant.** Configuring an MCP client does not grant it

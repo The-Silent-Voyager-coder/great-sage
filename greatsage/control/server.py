@@ -18,13 +18,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, cast
 from urllib.parse import parse_qs, unquote, urlparse
 
-from greatsage.control.state import (
+from greatsage.control.errors import (
     ControlBusyError,
     ControlNotFoundError,
-    ControlState,
     ControlUnavailableError,
     ControlValidationError,
 )
+from greatsage.control.state import ControlState
 from greatsage.control.web import INDEX_HTML
 
 log = logging.getLogger("greatsage.control.server")
@@ -43,6 +43,10 @@ _TASK_CANCEL_PATH = re.compile(r"^/api/tasks/([A-Za-z0-9_-]+)/cancel$")
 _TASK_RESUME_PATH = re.compile(r"^/api/tasks/([A-Za-z0-9_-]+)/resume$")
 _DELEGATION_CANCEL_PATH = re.compile(
     r"^/api/delegation/([A-Za-z0-9_-]+)/cancel$"
+)
+_CHAT_SESSION_PATH = re.compile(r"^/api/chat/sessions/([A-Za-z0-9_-]+)$")
+_CHAT_SESSION_DELETE_PATH = re.compile(
+    r"^/api/chat/sessions/([A-Za-z0-9_-]+)/delete$"
 )
 
 
@@ -149,6 +153,16 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             self._handle_list(path)
             return
+        if path == "/api/chat/sessions":
+            if not self._authorized():
+                return
+            try:
+                data = self._state.chat_sessions()
+            except Exception as exc:
+                self._send_state_error(exc)
+                return
+            self._send_json(200, data)
+            return
         if path in (
             "/api/activity",
             "/api/logs",
@@ -177,6 +191,17 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             self._handle_run_detail(unquote(match.group(1)))
             return
+        match = _CHAT_SESSION_PATH.match(path)
+        if match:
+            if not self._authorized():
+                return
+            try:
+                data = self._state.get_chat(unquote(match.group(1)))
+            except Exception as exc:
+                self._send_state_error(exc)
+                return
+            self._send_json(200, data)
+            return
         match = _PLAN_PATH.match(path)
         if match:
             if not self._authorized():
@@ -203,6 +228,16 @@ class _Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/api/agent":
             self._handle_start()
+            return
+        if path == "/api/chat":
+            self._handle_chat_send()
+            return
+        if path == "/api/chat/clear":
+            self._handle_chat_clear()
+            return
+        match = _CHAT_SESSION_DELETE_PATH.match(path)
+        if match:
+            self._handle_chat_delete(unquote(match.group(1)))
             return
         if path == "/api/memories":
             self._handle_memory_add()
@@ -335,6 +370,39 @@ class _Handler(BaseHTTPRequestHandler):
                 data = self._state.services()
             else:
                 data = self._state.system()
+        except Exception as exc:
+            self._send_state_error(exc)
+            return
+        self._send_json(200, data)
+
+    def _handle_chat_send(self) -> None:
+        payload = self._read_json()
+        if payload is None:
+            return
+        try:
+            data = self._state.send_chat(
+                payload.get("message"), session_id=payload.get("session_id")
+            )
+        except Exception as exc:
+            self._send_state_error(exc)
+            return
+        self._send_json(200, data)
+
+    def _handle_chat_delete(self, session_id: str) -> None:
+        if not self._read_confirmed():
+            return
+        try:
+            data = self._state.delete_chat(session_id)
+        except Exception as exc:
+            self._send_state_error(exc)
+            return
+        self._send_json(200, data)
+
+    def _handle_chat_clear(self) -> None:
+        if not self._read_confirmed():
+            return
+        try:
+            data = self._state.clear_chat()
         except Exception as exc:
             self._send_state_error(exc)
             return

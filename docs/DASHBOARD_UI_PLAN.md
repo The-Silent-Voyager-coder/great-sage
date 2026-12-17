@@ -269,6 +269,27 @@ assets, build step, or new execution path.
 - [x] Tests cover the new views, reindex confirmation/errors, and dashboard
       inline script syntax (`node --check`).
 
+## Dashboard chat (2026-12-17)
+
+- [x] Tool-free Chat view in the Observatory shell (Operate group + Talk to
+      Sage quick action): saved conversation list, multi-turn thread,
+      composer, loading/error states, new chat/refresh, and explicit
+      confirmation for deleting one conversation or clearing history.
+- [x] `ControlChat` reuses the local `sage-chat.db` store lazily and falls
+      back to a bounded in-memory store when history is corrupt/unavailable
+      (the file is kept as-is); requests carry `tools=None` and
+      `metadata.source="chat"` and never touch ToolService, MCP, agents, or
+      memory.
+- [x] Token-gated loopback routes: `GET /api/chat/sessions`,
+      `GET /api/chat/sessions/<id>`, `POST /api/chat`,
+      `POST /api/chat/sessions/<id>/delete`, `POST /api/chat/clear`; delete
+      and clear require `{"confirm": true}`, and one reply generates at a
+      time (`409` for concurrent send/history changes).
+- [x] Tests cover tool-free requests, shared history reload, validation,
+      failed-generation turn retention, RAM fallback, mid-exchange database
+      failure, bounded history/context, busy/delete/clear confirmation,
+      server auth/status mapping, and dashboard markup/client script checks.
+
 ## Separate workstreams (not in Phase 1)
 
 - [x] Memory write path (CLI + API + UI) — PRs #39 and #43.
@@ -277,8 +298,9 @@ assets, build step, or new execution path.
 - [x] Durable event/activity store — the append-only audit log already
       receives every bus event; the Activity view reads it (PR #44).
 - [ ] Backup/archive service (Google Drive policy is docs-only today).
-- [x] Session persistence and resume — `greatsage chat` stores local
-      transcripts (`sage-chat.db`) and supports `--resume`, `--history`,
-      `--show`, `--forget`, and `--clear-history`. It is never read as memory.
+- [x] Session persistence and resume — `greatsage chat` and the dashboard
+      Chat view store local transcripts (`sage-chat.db`); the CLI supports
+      `--resume`, `--history`, `--show`, `--forget`, and `--clear-history`.
+      It is never read as memory.
 - [ ] Structured output implementation and token/context budgets.
 - [ ] Real acoustic wake-word model (current wake check is transcript-based).

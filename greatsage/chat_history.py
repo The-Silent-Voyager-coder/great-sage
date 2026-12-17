@@ -66,7 +66,7 @@ def _iso(value: datetime) -> str:
     return value.astimezone(UTC).isoformat()
 
 
-def _title_for(content: str) -> str:
+def title_for(content: str) -> str:
     """One-line, secret-redacted preview used as a session title."""
     summary = " ".join(content.split())
     summary = redact_secrets(summary) or ""
@@ -122,8 +122,14 @@ class ChatHistoryStore:
 
     def __init__(self, database_path: str | Path) -> None:
         self._path = Path(database_path)
+        self._in_memory = str(database_path) == ":memory:"
         self._lock = threading.RLock()
         self._conn: sqlite3.Connection | None = None
+
+    @classmethod
+    def in_memory(cls) -> ChatHistoryStore:
+        """An in-process store used only as the failure fallback."""
+        return cls(":memory:")
 
     @property
     def database_path(self) -> Path:
@@ -133,17 +139,19 @@ class ChatHistoryStore:
         """Create the parent directory, open the database, and migrate."""
         if self._conn is not None:
             return
+        conn: sqlite3.Connection | None = None
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
+            target = ":memory:" if self._in_memory else str(self._path)
+            if not self._in_memory:
+                self._path.parent.mkdir(parents=True, exist_ok=True)
             conn = sqlite3.connect(
-                str(self._path), timeout=5.0, check_same_thread=False
+                target, timeout=5.0, check_same_thread=False
             )
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys = ON")
             conn.execute("PRAGMA busy_timeout = 5000")
             version = int(conn.execute("PRAGMA user_version").fetchone()[0])
             if version > SCHEMA_VERSION:
-                conn.close()
                 raise ChatHistoryError(
                     f"chat history schema v{version} is newer than supported "
                     f"v{SCHEMA_VERSION}: {self._path}"
@@ -152,9 +160,17 @@ class ChatHistoryStore:
                 conn.executescript(_SCHEMA)
                 conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         except ChatHistoryError:
+            if conn is not None:
+                conn.close()
             raise
         except (OSError, sqlite3.Error) as exc:
+            if conn is not None:
+                try:
+                    conn.close()
+                except sqlite3.Error:
+                    pass
             raise ChatHistoryError(f"chat history unavailable: {exc}") from exc
+        assert conn is not None
         self._conn = conn
 
     def close(self) -> None:
@@ -260,7 +276,7 @@ class ChatHistoryStore:
                         conn.execute(
                             "UPDATE chat_sessions SET updated_at = ?, title = ? "
                             "WHERE id = ?",
-                            (stamp, _title_for(text), session_id),
+                            (stamp, title_for(text), session_id),
                         )
                     else:
                         conn.execute(

@@ -347,16 +347,20 @@ configuration/input.
 
 ### Chat history
 
-`greatsage chat` stores transcripts in `core.data_dir/sage-chat.db`: a
-schema-versioned local SQLite file with session metadata and a
-secret-redacted one-line title. History is local-only, is never read by the
-memory subsystem or the agent loop, and is written only when the chat command
-runs. `--no-history` keeps a run RAM-only; `--resume [SESSION_ID]` loads the
+`greatsage chat` and the dashboard Chat view share transcripts in
+`core.data_dir/sage-chat.db`: a schema-versioned local SQLite file with
+session metadata and a secret-redacted one-line title. History is
+local-only, is never read by the memory subsystem or the agent loop, and is
+written only by the chat command or an explicit dashboard Chat message.
+`--no-history` keeps a CLI run RAM-only; `--resume [SESSION_ID]` loads the
 most recent session (or the named one); `--history`, `--show SESSION_ID`,
 `--forget SESSION_ID`, and `--clear-history --yes` manage stored sessions.
-A database failure degrades the session to RAM-only history rather than
-failing the conversation, and a newer schema version is refused without
-touching the file.
+The dashboard's `ControlChat` opens the same store lazily, exposes
+token-gated `/api/chat*` routes, and requires explicit confirmation to
+delete one conversation or clear all history. A database failure degrades
+the conversation to a bounded in-memory (RAM-only) store rather than failing
+chat, and a corrupt or newer-schema database is refused without touching
+the file.
 
 ## 8. Provider Health Contract
 
@@ -851,6 +855,21 @@ greatsage serve stop [--config PATH]
   workspace, and delegation state (`hud.sections`), and a bounded
   metadata-only live timeline for the current/last agent run
   (`run.timeline`; no prompts or tool-argument values).
+- Chat (tool-free, local history):
+  - `GET /api/chat/sessions` — bounded saved-conversation metadata and
+    `history_available` / `history_detail` (never transcripts).
+  - `GET /api/chat/sessions/<session_id>` — one stored transcript with
+    messages for the Chat view.
+  - `POST /api/chat` — body `{message, session_id?}`; generates one reply
+    through `IntelligenceService.generate` with `tools=None` and
+    `metadata.source="chat"` (no ToolService, MCP, agent run, or memory
+    write), persists the exchange in `core.data_dir/sage-chat.db`, and
+    returns the session and bounded transcript. A second concurrent send
+    returns `409`.
+  - `POST /api/chat/sessions/<session_id>/delete` and
+    `POST /api/chat/clear` — require `{"confirm": true}`; delete one
+    conversation or all saved conversations. History changes return `409`
+    while a reply is generating.
 - `GET /api/activity` — read-only audit feed (`query`, `event` substring,
   `source`, `limit`). The audit log is the durable event store: every bus
   event is appended there, so the feed shows runtime activity without a
@@ -933,10 +952,13 @@ greatsage serve stop [--config PATH]
   can run. `critical` tools remain denied in every mode.
 - Prompt/body limits are enforced locally; `max_steps` is bounded to 25.
 
-The dashboard uses a sidebar shell (Overview, Activity, Services, Agent, Plans,
-Tasks, Approvals, Memory, System) and an Overview landing page with health,
+The dashboard uses a sidebar shell (Overview, Activity, Services, Chat, Agent,
+Plans, Tasks, Approvals, Memory, System) and an Overview landing page with health,
 current-run, approval, memory, workspace, delegation, plan, and task
-summaries. The Agent view adds a bounded live timeline from `AGENT_*` events,
+summaries. The Chat view lists saved conversations, opens transcripts, sends
+tool-free messages, and confirms conversation deletion/clear; it shows an
+honest RAM-only notice when `sage-chat.db` is unavailable. The Agent view
+adds a bounded live timeline from `AGENT_*` events,
 grouped approval cards, run-history search/state filters, and the final answer
 for the current/last run. The Services view reports voice/vision/delegation/
 scheduler/Telegram health and bounded metadata; it never captures the screen

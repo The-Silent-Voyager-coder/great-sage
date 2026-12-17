@@ -27,6 +27,14 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
     let lastRunDetailAt = 0;
     let lastPlanDetailAt = 0;
     let lastTaskDetailAt = 0;
+    let chatSessions = [];
+    let chatSessionId = null;
+    let chatMessages = [];
+    let chatLoaded = false;
+    let chatLoading = false;
+    let chatSending = false;
+    let chatHistoryAvailable = true;
+    let chatHistoryDetail = "";
 
     function showError(message) {
       const node = $("run-error");
@@ -465,7 +473,7 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
     }
 
     const VIEWS = [
-      "overview", "activity", "services", "agent", "plans", "tasks",
+      "overview", "activity", "services", "chat", "agent", "plans", "tasks",
       "approvals", "memory", "system",
     ];
     let activeView = "overview";
@@ -493,6 +501,7 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
         }
       }
       if (view === "agent" && openRunId) showRun(openRunId);
+      if (view === "chat") loadChat();
       if (view === "activity") {
         loadActivity();
         loadLogs();
@@ -2082,6 +2091,263 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
       }
     }
 
+    function chatNote(message, isError) {
+      const note = $("chat-note");
+      if (!note) return;
+      note.textContent = message || "";
+      note.className = isError ? "error" : "muted";
+    }
+
+    function scrollChatToBottom() {
+      const thread = $("chat-messages");
+      if (thread) thread.scrollTop = thread.scrollHeight;
+    }
+
+    function renderChatSessions() {
+      const root = $("chat-sessions");
+      if (!root) return;
+      root.replaceChildren();
+      if (!chatSessions.length) {
+        root.className = "empty chat-session-list";
+        root.textContent = chatHistoryAvailable
+          ? "No saved conversations yet."
+          : "History unavailable — chatting in RAM only.";
+        return;
+      }
+      root.className = "chat-session-list";
+      for (const session of chatSessions) {
+        const row = text(
+          "div", null,
+          "chat-session-row" + (session.id === chatSessionId ? " active" : "")
+        );
+        const open = text("button", null, "chat-session-open");
+        open.type = "button";
+        open.appendChild(text("strong", session.title || "Untitled conversation"));
+        const when = session.updated_at
+          ? String(session.updated_at).replace("T", " ").slice(0, 16)
+          : "";
+        const turns = session.turns || 0;
+        open.appendChild(text(
+          "span",
+          turns + " turn" + (turns === 1 ? "" : "s") + (when ? " · " + when : ""),
+          "muted"
+        ));
+        open.addEventListener("click", () => openChatSession(session.id));
+        const remove = text("button", "×", "chat-session-delete");
+        remove.type = "button";
+        remove.setAttribute(
+          "aria-label", "Delete conversation " + (session.title || "Untitled")
+        );
+        remove.title = "Delete conversation";
+        remove.addEventListener("click", (event) => {
+          event.stopPropagation();
+          deleteChatSession(session);
+        });
+        row.appendChild(open);
+        row.appendChild(remove);
+        root.appendChild(row);
+      }
+    }
+
+    function renderChat() {
+      const root = $("chat-messages");
+      if (!root) return;
+      root.replaceChildren();
+      if (!chatMessages.length) {
+        const empty = text("div", null, "chat-empty");
+        empty.appendChild(text("div", "GS", "chat-empty-mark"));
+        empty.appendChild(text("p", "Say something to Great Sage."));
+        empty.appendChild(text(
+          "span",
+          "Replies come from your configured AI provider. " +
+            "No tools are attached to this conversation.",
+          "muted"
+        ));
+        root.appendChild(empty);
+      } else {
+        for (const message of chatMessages) {
+          const isUser = message.role === "user";
+          const bubble = text(
+            "div", null,
+            "chat-bubble " + (isUser ? "user" : "assistant")
+          );
+          const head = text("div", null, "chat-bubble-head");
+          head.appendChild(text("strong", isUser ? "You" : "Great Sage"));
+          if (message.created_at) {
+            const when = new Date(message.created_at);
+            if (!Number.isNaN(when.getTime())) {
+              head.appendChild(text(
+                "span", when.toLocaleTimeString(), "muted"
+              ));
+            }
+          }
+          bubble.appendChild(head);
+          bubble.appendChild(text(
+            "div", message.content || "", "chat-bubble-body"
+          ));
+          root.appendChild(bubble);
+        }
+      }
+      const active = chatSessions.find((item) => item.id === chatSessionId);
+      setText(
+        "chat-title",
+        (active && active.title) ||
+          (chatMessages.length ? "Conversation" : "New conversation")
+      );
+      setText(
+        "chat-meta",
+        chatHistoryAvailable
+          ? "Tool-free · transcripts stay in local sage-chat.db"
+          : "Tool-free · history unavailable, this session is RAM-only"
+      );
+      renderChatSessions();
+      scrollChatToBottom();
+    }
+
+    function startNewChat() {
+      if (chatSending) return;
+      chatSessionId = null;
+      chatMessages = [];
+      chatLoaded = true;
+      chatNote("", false);
+      renderChat();
+      const input = $("chat-input");
+      if (input) input.focus();
+    }
+
+    async function loadChatSessions() {
+      if (chatLoading) return null;
+      chatLoading = true;
+      try {
+        const data = await api("/api/chat/sessions");
+        chatSessions = data.sessions || [];
+        chatHistoryAvailable = data.history_available !== false;
+        chatHistoryDetail = data.history_detail || "";
+        const note = $("chat-history-note");
+        if (note) {
+          note.textContent = chatHistoryAvailable
+            ? ""
+            : (chatHistoryDetail || "History storage unavailable; this session is RAM-only.");
+        }
+        renderChatSessions();
+        return data;
+      } catch (err) {
+        chatNote(err.message, true);
+        return null;
+      } finally {
+        chatLoading = false;
+      }
+    }
+
+    async function fetchChatSession(id) {
+      const data = await api("/api/chat/sessions/" + encodeURIComponent(id));
+      chatSessionId = (data.session && data.session.id) || id;
+      chatMessages = data.messages || [];
+      chatHistoryAvailable = data.history_available !== false;
+      chatHistoryDetail = data.history_detail || "";
+      chatLoaded = true;
+      return data;
+    }
+
+    async function openChatSession(id) {
+      if (chatSending || chatLoading) return;
+      chatLoading = true;
+      try {
+        await fetchChatSession(id);
+        renderChat();
+      } catch (err) {
+        if (/not found/i.test(err.message)) {
+          startNewChat();
+          await loadChatSessions();
+        } else {
+          chatNote(err.message, true);
+        }
+      } finally {
+        chatLoading = false;
+      }
+    }
+
+    async function loadChat() {
+      if (chatSending) return;
+      const wasLoaded = chatLoaded;
+      const data = await loadChatSessions();
+      if (!data) return;
+      if (!wasLoaded) {
+        chatLoaded = true;
+        if (chatSessions.length) {
+          await openChatSession(chatSessions[0].id);
+        } else {
+          startNewChat();
+        }
+      } else {
+        renderChat();
+      }
+    }
+
+    async function refreshChat() {
+      if (chatSending) return;
+      const data = await loadChatSessions();
+      if (!data) return;
+      if (chatSessionId && chatSessions.some((item) => item.id === chatSessionId)) {
+        await openChatSession(chatSessionId);
+      } else if (chatSessions.length) {
+        await openChatSession(chatSessions[0].id);
+      } else {
+        startNewChat();
+      }
+    }
+
+    async function deleteChatSession(session) {
+      if (chatSending) return;
+      if (!confirm(
+        "Delete saved conversation \"" +
+          (session.title || "Untitled conversation") + "\"?"
+      )) {
+        return;
+      }
+      try {
+        await api(
+          "/api/chat/sessions/" + encodeURIComponent(session.id) + "/delete",
+          {method: "POST", body: JSON.stringify({confirm: true})}
+        );
+        if (chatSessionId === session.id) {
+          chatSessionId = null;
+          chatMessages = [];
+          chatNote("", false);
+        }
+        await loadChatSessions();
+        renderChat();
+      } catch (err) {
+        chatNote(err.message, true);
+        showError(err.message);
+      }
+    }
+
+    async function clearChatHistory() {
+      if (chatSending) return;
+      if (!confirm(
+        "Clear all saved conversations from this machine? This cannot be undone."
+      )) {
+        return;
+      }
+      try {
+        await api("/api/chat/clear", {
+          method: "POST", body: JSON.stringify({confirm: true}),
+        });
+        chatSessionId = null;
+        chatMessages = [];
+        chatSessions = [];
+        chatNote("", false);
+        await loadChatSessions();
+        renderChat();
+        const input = $("chat-input");
+        if (input) input.focus();
+      } catch (err) {
+        chatNote(err.message, true);
+        showError(err.message);
+      }
+    }
+
     async function refresh() {
       if (refreshing || document.hidden) return;
       refreshing = true;
@@ -2216,12 +2482,93 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
       button.addEventListener("click", () => showView(button.dataset.view, true));
     });
 
+    $("quick-chat").addEventListener("click", () => {
+      showView("chat");
+      $("chat-input").focus();
+    });
     $("quick-run").addEventListener("click", () => {
       showView("agent");
       $("prompt").focus();
     });
     $("quick-approvals").addEventListener("click", () => showView("approvals"));
     $("approvals-count").addEventListener("click", () => showView("approvals"));
+    $("chat-new").addEventListener("click", () => startNewChat());
+    $("chat-refresh").addEventListener("click", () => refreshChat());
+    $("chat-clear").addEventListener("click", () => clearChatHistory());
+    $("chat-input").addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+        event.preventDefault();
+        $("chat-form").requestSubmit();
+      }
+    });
+    $("chat-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (chatSending) return;
+      const input = $("chat-input");
+      const message = input.value.trim();
+      if (!message) {
+        chatNote("Message must not be empty.", true);
+        return;
+      }
+      const previousId = chatSessionId;
+      const priorSessionIds = new Set(chatSessions.map((item) => item.id));
+      const optimistic = {
+        role: "user",
+        content: message,
+        created_at: new Date().toISOString(),
+      };
+      chatMessages = chatMessages.concat([optimistic]);
+      chatSending = true;
+      $("chat-send").disabled = true;
+      chatNote("Great Sage is thinking...", false);
+      renderChat();
+      const payload = {message};
+      if (previousId) payload.session_id = previousId;
+      try {
+        const data = await api("/api/chat", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+        chatSessionId = (data.session && data.session.id) || previousId;
+        chatMessages = data.messages || [];
+        chatHistoryAvailable = data.history_available !== false;
+        chatHistoryDetail = data.history_detail || "";
+        chatLoaded = true;
+        input.value = "";
+        chatNote("", false);
+        await loadChatSessions();
+        renderChat();
+      } catch (err) {
+        // A failed generation may still have saved the user's turn locally.
+        chatMessages = chatMessages.filter((item) => item !== optimistic);
+        await loadChatSessions();
+        let targetId = previousId;
+        if (!targetId) {
+          const added = chatSessions.find((item) => !priorSessionIds.has(item.id));
+          targetId = added ? added.id : null;
+        }
+        if (targetId) {
+          try {
+            await fetchChatSession(targetId);
+          } catch (_) {
+            if (!previousId) {
+              chatSessionId = null;
+              chatMessages = [];
+            }
+          }
+        } else {
+          chatSessionId = null;
+          chatMessages = [];
+        }
+        chatNote(err.message, true);
+        renderChat();
+        showError(err.message);
+      } finally {
+        chatSending = false;
+        $("chat-send").disabled = false;
+        input.focus();
+      }
+    });
     $("memory-refresh").addEventListener("click", () => {
       loadMemories();
       refresh();

@@ -17,8 +17,9 @@ import pytest
 
 from greatsage.configuration.defaults import DEFAULTS
 from greatsage.configuration.validation import build_config
+from greatsage.control.errors import ControlValidationError
 from greatsage.control.server import ControlServer
-from greatsage.control.state import ControlState, ControlValidationError
+from greatsage.control.state import ControlState
 from greatsage.events.bus import EventBus
 from greatsage.events.models import (
     AGENT_COMPLETED,
@@ -746,6 +747,25 @@ class _FakeProviderRegistry:
 class _FakeIntelligence:
     def __init__(self) -> None:
         self.registry = _FakeProviderRegistry()
+
+
+class _ChatIntelligence(_FakeIntelligence):
+    def __init__(self, reply: str = "Hello from Sage.") -> None:
+        super().__init__()
+        self.reply = reply
+        self.error: Exception | None = None
+        self.gate: tuple[threading.Event, threading.Event] | None = None
+        self.calls: list[Any] = []
+
+    def generate(self, request: Any) -> Any:
+        self.calls.append(request)
+        if self.gate is not None:
+            started, release = self.gate
+            started.set()
+            release.wait(timeout=5)
+        if self.error is not None:
+            raise self.error
+        return SimpleNamespace(content=self.reply)
 
 
 class _FakeToolRegistry:
@@ -1728,3 +1748,273 @@ def test_delegation_cancel_success_and_unknown_task(control_server: Any) -> None
     )
     assert status == 400
     assert b"unknown delegation task" in body
+
+
+def test_chat_endpoints_are_token_gated_and_persist_locally(
+    control_server: Any, tmp_path: Any
+) -> None:
+    server, runtime = control_server
+    runtime.config = _service_config(tmp_path)
+    intelligence = _ChatIntelligence()
+    runtime.intelligence = intelligence
+    memory_before = copy.deepcopy(runtime.memory.items)
+
+    status, _ = _request(server, "GET", "/api/chat/sessions", token=None)
+    assert status == 403
+    status, _ = _request(
+        server, "POST", "/api/chat", payload={"message": "hi"}, token=None
+    )
+    assert status == 403
+    status, _ = _request(
+        server, "GET", "/api/chat/sessions/chat_missing00001", token="wrong"
+    )
+    assert status == 403
+    status, _ = _request(
+        server, "POST", "/api/chat/clear", payload={"confirm": True}, token=None
+    )
+    assert status == 403
+    assert intelligence.calls == []
+
+    status, body = _request(
+        server, "POST", "/api/chat", payload={"message": "Hello dashboard"}
+    )
+    assert status == 200
+    data = json.loads(body)
+    sid = data["session"]["id"]
+    assert sid.startswith("chat_")
+    assert data["session"]["title"] == "Hello dashboard"
+    assert data["session"]["turns"] == 1
+    assert [m["content"] for m in data["messages"]] == [
+        "Hello dashboard",
+        "Hello from Sage.",
+    ]
+    assert data["history_available"] is True
+    request = intelligence.calls[0]
+    assert request.tools is None
+    assert request.metadata["source"] == "chat"
+    assert request.metadata["session_id"] == sid
+    assert runtime.memory.items == memory_before
+    assert runtime.agent.calls == []
+
+    status, body = _request(server, "GET", "/api/chat/sessions")
+    assert status == 200
+    listing = json.loads(body)
+    assert listing["history_available"] is True
+    assert [item["id"] for item in listing["sessions"]] == [sid]
+    assert "messages" not in listing["sessions"][0]
+
+    status, body = _request(server, "GET", f"/api/chat/sessions/{sid}")
+    assert status == 200
+    transcript = json.loads(body)
+    assert transcript["session"]["id"] == sid
+    assert [m["role"] for m in transcript["messages"]] == ["user", "assistant"]
+    assert transcript["messages"][0]["content"] == "Hello dashboard"
+
+    intelligence.reply = "Second reply."
+    status, body = _request(
+        server,
+        "POST",
+        "/api/chat",
+        payload={"message": "Follow up", "session_id": sid},
+    )
+    assert status == 200
+    second = json.loads(body)
+    assert second["session"]["id"] == sid
+    assert second["session"]["turns"] == 2
+    assert [m["content"] for m in second["messages"]] == [
+        "Hello dashboard",
+        "Hello from Sage.",
+        "Follow up",
+        "Second reply.",
+    ]
+    assert [m.content for m in intelligence.calls[1].messages][-3:] == [
+        "Hello dashboard",
+        "Hello from Sage.",
+        "Follow up",
+    ]
+
+    status, body = _request(server, "GET", "/api/state")
+    assert status == 200
+    assert b"Hello dashboard" not in body
+    assert b"Second reply." not in body
+    assert (tmp_path / "data" / "sage-chat.db").is_file()
+    assert not (tmp_path / "data" / "sage-memory.db").exists()
+
+
+def test_chat_validation_delete_and_clear_require_confirmation(
+    control_server: Any, tmp_path: Any
+) -> None:
+    server, runtime = control_server
+    runtime.config = _service_config(tmp_path)
+    intelligence = _ChatIntelligence()
+    runtime.intelligence = intelligence
+
+    status, _ = _request(server, "POST", "/api/chat", payload={})
+    assert status == 400
+    status, _ = _request(server, "POST", "/api/chat", payload={"message": ""})
+    assert status == 400
+    status, _ = _request(
+        server, "POST", "/api/chat", payload={"message": 5}
+    )
+    assert status == 400
+    status, _ = _request(
+        server,
+        "POST",
+        "/api/chat",
+        payload={"message": "hi", "session_id": "../bad"},
+    )
+    assert status == 400
+    status, _ = _request(
+        server,
+        "POST",
+        "/api/chat",
+        payload={"message": "hi", "session_id": "chat_missing00001"},
+    )
+    assert status == 404
+    assert intelligence.calls == []
+
+    status, body = _request(
+        server, "POST", "/api/chat", payload={"message": "Delete me"}
+    )
+    assert status == 200
+    sid = json.loads(body)["session"]["id"]
+    status, _ = _request(server, "GET", "/api/chat/sessions/chat_missing00001")
+    assert status == 404
+
+    status, _ = _request(
+        server, "POST", f"/api/chat/sessions/{sid}/delete", payload={}
+    )
+    assert status == 400
+    status, _ = _request(
+        server,
+        "POST",
+        f"/api/chat/sessions/{sid}/delete",
+        payload={"confirm": False},
+    )
+    assert status == 400
+    status, body = _request(
+        server,
+        "POST",
+        f"/api/chat/sessions/{sid}/delete",
+        payload={"confirm": True},
+    )
+    assert status == 200
+    assert json.loads(body)["deleted"] == sid
+    assert json.loads(body)["deleted_count"] == 1
+    status, _ = _request(server, "GET", f"/api/chat/sessions/{sid}")
+    assert status == 404
+    status, _ = _request(
+        server,
+        "POST",
+        f"/api/chat/sessions/{sid}/delete",
+        payload={"confirm": True},
+    )
+    assert status == 404
+
+    status, _ = _request(
+        server, "POST", "/api/chat", payload={"message": "Another"}
+    )
+    assert status == 200
+    status, _ = _request(server, "POST", "/api/chat/clear", payload={})
+    assert status == 400
+    status, body = _request(
+        server, "POST", "/api/chat/clear", payload={"confirm": True}
+    )
+    assert status == 200
+    assert json.loads(body)["cleared"] == 1
+    status, body = _request(server, "GET", "/api/chat/sessions")
+    assert status == 200
+    assert json.loads(body)["sessions"] == []
+
+
+def test_chat_busy_maps_to_409_and_unavailable_to_503(
+    control_server: Any, tmp_path: Any
+) -> None:
+    server, runtime = control_server
+    runtime.config = _service_config(tmp_path)
+    intelligence = _ChatIntelligence()
+    runtime.intelligence = intelligence
+    status, body = _request(
+        server, "POST", "/api/chat", payload={"message": "first"}
+    )
+    assert status == 200
+    sid = json.loads(body)["session"]["id"]
+
+    started = threading.Event()
+    release = threading.Event()
+    intelligence.gate = (started, release)
+    outcome: list[tuple[int, bytes]] = []
+
+    def slow_send() -> None:
+        outcome.append(
+            _request(
+                server,
+                "POST",
+                "/api/chat",
+                payload={"message": "slow", "session_id": sid},
+            )
+        )
+
+    thread = threading.Thread(target=slow_send)
+    thread.start()
+    try:
+        assert started.wait(timeout=3)
+        status, body = _request(
+            server, "POST", "/api/chat", payload={"message": "second"}
+        )
+        assert status == 409
+        assert b"already being generated" in body
+        status, body = _request(
+            server,
+            "POST",
+            f"/api/chat/sessions/{sid}/delete",
+            payload={"confirm": True},
+        )
+        assert status == 409
+        status, body = _request(
+            server, "POST", "/api/chat/clear", payload={"confirm": True}
+        )
+        assert status == 409
+    finally:
+        release.set()
+        thread.join(timeout=5)
+    assert not thread.is_alive()
+    assert outcome and outcome[0][0] == 200
+
+    runtime.intelligence = None
+    status, body = _request(
+        server, "POST", "/api/chat", payload={"message": "no provider"}
+    )
+    assert status == 503
+    assert b"intelligence service is not available" in body
+
+
+def test_chat_corrupt_history_reports_unavailable_without_deleting_file(
+    control_server: Any, tmp_path: Any
+) -> None:
+    server, runtime = control_server
+    runtime.config = _service_config(tmp_path)
+    runtime.intelligence = _ChatIntelligence()
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True)
+    database = data_dir / "sage-chat.db"
+    original = b"not sqlite" * 100
+    database.write_bytes(original)
+
+    status, body = _request(
+        server, "POST", "/api/chat", payload={"message": "still works"}
+    )
+    assert status == 200
+    data = json.loads(body)
+    assert data["history_available"] is False
+    assert data["history_detail"]
+    assert [m["content"] for m in data["messages"]] == [
+        "still works",
+        "Hello from Sage.",
+    ]
+    status, body = _request(server, "GET", "/api/chat/sessions")
+    assert status == 200
+    listing = json.loads(body)
+    assert listing["history_available"] is False
+    assert len(listing["sessions"]) == 1
+    assert database.read_bytes() == original

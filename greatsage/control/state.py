@@ -19,6 +19,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from greatsage.agent.approval_broker import ApprovalBroker
+from greatsage.control.chat import ControlChat
+from greatsage.control.errors import (
+    ControlBusyError,
+    ControlNotFoundError,
+    ControlUnavailableError,
+    ControlValidationError,
+)
 from greatsage.control.views import (
     agent_run_detail,
     agent_run_summary,
@@ -153,22 +160,6 @@ _TIMELINE_KEYS = (
 )
 
 
-class ControlValidationError(ValueError):
-    """A control-plane request failed local validation."""
-
-
-class ControlNotFoundError(ControlValidationError):
-    """A requested plan or task does not exist."""
-
-
-class ControlUnavailableError(RuntimeError):
-    """The subsystem required for a control-plane request is unavailable."""
-
-
-class ControlBusyError(RuntimeError):
-    """Only one agent/task execution may be active at a time."""
-
-
 class ControlState:
     """Thread-safe, transport-neutral state for one local control server."""
 
@@ -176,6 +167,7 @@ class ControlState:
         self._runtime = runtime
         self._token = token
         self._lock = threading.Lock()
+        self._chat = ControlChat(runtime)
         self._broker: ApprovalBroker | None = None
         self._thread: threading.Thread | None = None
         self._kind: str | None = None
@@ -232,6 +224,7 @@ class ControlState:
                         extra={"component": "control"},
                     )
         self._subscriptions.clear()
+        self._chat.close()
 
     def _on_agent_event(self, event: Event) -> None:
         """Record one bounded, metadata-only live timeline entry."""
@@ -587,6 +580,30 @@ class ControlState:
         except Exception as exc:
             raise _memory_error(exc) from exc
         return {"deleted": identifier, "deleted_count": 1}
+
+    # --- dashboard chat (tool-free) ------------------------------------
+
+    def chat_sessions(self) -> dict[str, Any]:
+        """Saved conversation metadata for the local Chat view."""
+        return self._chat.sessions()
+
+    def get_chat(self, session_id: Any) -> dict[str, Any]:
+        """One saved conversation transcript (loopback + token gated)."""
+        return self._chat.get(session_id)
+
+    def send_chat(
+        self, message: Any, *, session_id: Any = None
+    ) -> dict[str, Any]:
+        """Generate one tool-free reply through IntelligenceService."""
+        return self._chat.send(message, session_id=session_id)
+
+    def delete_chat(self, session_id: Any) -> dict[str, Any]:
+        """Delete one saved conversation; the server checks confirmation."""
+        return self._chat.delete(session_id)
+
+    def clear_chat(self) -> dict[str, Any]:
+        """Clear every saved conversation; the server checks confirmation."""
+        return self._chat.clear()
 
     def reindex_memory(self, *, limit: Any = None) -> dict[str, Any]:
         """Explicit embedding backfill (metadata-only result, no content)."""
