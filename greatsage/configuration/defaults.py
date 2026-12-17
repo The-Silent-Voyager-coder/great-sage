@@ -44,7 +44,7 @@ DEFAULTS: dict[str, object] = {
                 "type": "opencode",
                 "enabled": False,
                 "base_url": "http://127.0.0.1:4096",
-                "api_key_env": "",
+                "api_key_env": "OPENCODE_API_KEY",
                 "username_env": "",
                 "model": "",
                 "timeout_seconds": 300.0,
@@ -71,6 +71,7 @@ DEFAULTS: dict[str, object] = {
         "embedding_base_url": "http://127.0.0.1:11434",
     },
     "tasks": {
+        # Legacy Phase 0 placeholder keys, kept for config compatibility.
         "max_iterations": 10,
         "default_timeout_minutes": 30,
         "persist_interval_seconds": 5,
@@ -161,11 +162,13 @@ DEFAULTS: dict[str, object] = {
         "audit_log": "C:/GREATSAGE/data/sage-audit.log",
     },
     "voice": {
-        # Deterministic mocks by default (offline, no downloads). Real local
-        # engines are opt-in: stt faster-whisper | mock, tts piper,
-        # wake_word fuzzy. Missing packages/models report unavailable.
+        # Deterministic mocks by default so a fresh install is healthy
+        # offline without model assets. Real local engines are opt-in:
+        # stt faster-whisper | mock | offline, tts kokoro | piper | mock |
+        # offline, wake_word model fuzzy | keyword. Missing packages/models
+        # report unavailable explicitly.
         "wake_word": {"enabled": False, "model": "keyword"},
-        "stt": {"engine": "mock", "model": "small", "language": "en"},
+        "stt": {"engine": "mock", "model": "base.en", "language": "en"},
         "tts": {"engine": "mock", "voice": "en_GB-alan-medium"},
     },
 }

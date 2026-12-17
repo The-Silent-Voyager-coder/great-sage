@@ -53,7 +53,11 @@ Write-Step "Creating virtual environment (.venv)"
 if ($DryRun) {
     Write-Host "DRY RUN: would create $VenvDir if missing"
 } elseif (Test-Path $VenvPython) {
-    Write-Host "Reusing existing $VenvDir"
+    & $VenvPython -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 2)" 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        throw "Existing $VenvDir uses Python older than 3.11. Remove .venv and re-run the installer."
+    }
+    Write-Host "Reusing existing $VenvDir (Python 3.11+)"
 } else {
     & $Python -m venv $VenvDir
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path $VenvPython)) {

@@ -32,12 +32,13 @@ Top-level sections:
 | `core.*` | identity, data/cache/logs/runtime/workspaces/models/backups dirs, timezone |
 | `logging.*` | level, format, retention |
 | `events.*` | bus queue size, worker count |
-| `ai.*` | default provider, provider registry (local/opencode), endpoints, timeouts |
+| `ai.*` | default/fallback provider, provider registry (`local`/`opencode`/`nim`), endpoints, timeouts |
 | `memory.*` | SQLite path, enable flag, auto-save policy, default confidence, retention, embeddings (model/base_url/enable) |
-| `tasks.*` | max iterations, default timeout, persist interval |
+| `tasks.*` | legacy Phase 0 placeholder keys (validated for compatibility, unused by the current runtime) |
 | `task.*` | bounded multi-step execution limits + database path |
 | `workspace.*` / `planning.*` | discovery scanner / deterministic planner limits + database paths |
 | `scheduler.*` | enable flag, max schedules ceiling-guarded, database path |
+| `skills.*` | compiled skills enable flag, step/skill ceilings, database path |
 | `telegram.*` | enable flag, token env name, allowlisted chat ids, poll/listen bounds |
 | `mcp.*` | local stdio MCP enable flag + explicit tool allowlist (read-only default) |
 | `agent.*` | bounded agent loop limits (steps, tool calls, wall clock, output bytes, loop threshold) |
@@ -389,36 +390,47 @@ add no new config sections by design: Phase 7 ships as
 `task:` blocks, and Phase 9 ships as `tools/redaction.py` + policy
 tightening under the existing `security:` / `tools:` blocks.
 
-## 11.1 Voice Section (natural hands-free voice)
+## 11.1 Voice Section (local-first voice)
+
+Fresh installs and tests default to deterministic mock engines (no downloads,
+no model files); real engines are explicit config opt-ins. Engine and model
+names are validated at config load, so a typo is refused instead of silently
+falling back.
 
 ```yaml
 voice:
   wake_word:
-    enabled: true
-    model: "fuzzy"            # keyword | fuzzy | mock
+    enabled: false
+    model: "keyword"           # keyword | fuzzy | mock
   stt:
-    engine: "faster-whisper"  # mock | faster-whisper
-    model: "base.en"
+    engine: "mock"             # mock | faster-whisper
+    model: "base.en"           # used when engine is "faster-whisper"
     language: "en"
   tts:
-    engine: "kokoro"          # mock | kokoro | piper | offline
-    voice: "af_heart"
+    engine: "mock"             # mock | kokoro | piper | offline
+    voice: "en_GB-alan-medium" # Kokoro: "af_heart"; Piper: voice model name
 ```
 
-- **Kokoro is the default TTS engine.** Kokoro-82M ONNX produces 24 kHz
-  speech; `af_heart` is a warm American female voice selected after an
-  operator audition. Model assets are runtime files under
-  `{models_dir}/kokoro/`: `kokoro-v1.0.onnx` and `voices-v1.0.bin`. They are
+- **Recommended real voice.** Set `voice.stt.engine: "faster-whisper"`
+  (Whisper model names: `tiny.en`, `base.en`, `small.en`; run
+  `greatsage voice warmup` once to cache the model under
+  `{models_dir}/whisper/`, after which transcription is offline) and
+  `voice.tts.engine: "kokoro"` with `voice.tts.voice: "af_heart"` for a warm
+  American female 24 kHz voice.
+- **Kokoro assets.** Kokoro-82M ONNX produces 24 kHz speech; model assets live
+  under `{models_dir}/kokoro/` (`kokoro-v1.0.onnx`, `voices-v1.0.bin`) and are
   downloaded once by the operator, never at synthesis time.
 - **GPU is optional.** `pip install -e ".[voice-gpu]"` installs
   `onnxruntime-gpu` 1.22 (CUDA 12 / cuDNN 9) and the NVIDIA runtime wheels;
   the backend exposes their DLL directories automatically and selects
   `CUDAExecutionProvider`. Without it Kokoro runs on CPU — roughly 9–12 s per
   sentence on the reference laptop, usable for tests but not conversation.
-- **Warmup.** `greatsage voice warmup` loads the STT model (Whisper base.en is
-  cached under `{models_dir}/whisper/`); the always-on loop warms TTS at
-  start. `greatsage voice speak --text ...` synthesizes one utterance, and
-  `greatsage voice listen --audio-path ...` transcribes one file.
+- **Warmup.** `greatsage voice warmup` loads the STT model; the always-on loop
+  warms TTS at start. `greatsage voice speak --text ...` synthesizes one
+  utterance, and `greatsage voice listen --audio-path ...` transcribes one file.
+- **Wake word.** `keyword` is transcript-based; `fuzzy` is a stdlib tolerant
+  text matcher. Both work with the always-on loop without extra dependencies
+  or model downloads.
 - **Hands-free conversation.** `greatsage chat --always-on` (or
   `python -m greatsage chat --always-on`) enters the wake-gated loop: say
   "Great Sage" and it answers "Yes?", or "Great Sage, <question>" in one
@@ -437,10 +449,10 @@ voice:
   a 1.2 s silence close. Barge-in (stopping a reply when you speak) is opt-in
   with `--barge-in`: it is off by default because laptop speakers feed the
   reply back into the microphone. Use headphones when enabling it.
-- **Piper remains selectable** for older voices under `{models_dir}/piper/`,
-  but it is no longer the default.
+- **Piper remains selectable** for older voices under `{models_dir}/piper/`
+  (`engine: "piper"`), but it is not the default.
 
-## 12. Scheduler / Telegram Sections (roadmap)
+## 12. Scheduler / Skills / Telegram Sections
 
 ```yaml
 scheduler:
@@ -460,10 +472,10 @@ telegram:
   max_listen_seconds: 600    # ceiling 3600
 ```
 
-Rules: `scheduler` follows the standard subsystem pattern (enabled gate +
-ceiling validation). `telegram` additionally fails `health` as unavailable
-until a token is present in the named env var AND at least one chat is
-allowlisted. The token never appears in files, logs, or events.
+Rules: `scheduler` and `skills` follow the standard subsystem pattern
+(enabled gate + ceiling validation). `telegram` additionally fails `health` as
+unavailable until a token is present in the named env var AND at least one
+chat is allowlisted. The token never appears in files, logs, or events.
 
 CLI: `greatsage schedule add|list|remove|tick|health`,
 `greatsage skills create|list|get|remove|run|health`,
@@ -474,7 +486,7 @@ allowlist, `quiet_hours`, no standing approval) and for trace-to-skill
 promotion (read-only drafts, evaluated `TaskReport` evidence, versioned
 rollback; side-effect reversal is out of scope).
 
-## 13. Memory Embeddings (roadmap Phase B)
+## 13. Memory Embeddings
 
 ```yaml
 memory:

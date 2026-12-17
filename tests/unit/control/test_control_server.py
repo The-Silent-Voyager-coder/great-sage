@@ -32,6 +32,7 @@ from greatsage.events.models import (
 from greatsage.exceptions import (
     DelegationValidationError,
     MemoryNotFoundError,
+    MemoryValidationError,
     PlanningValidationError,
     TaskValidationError,
 )
@@ -86,6 +87,10 @@ class _FakeAgent:
                 "error": None,
                 "reason": None,
                 "content_length": 8,
+                "prompt_tokens": 10,
+                "completion_tokens": 5,
+                "total_tokens": 15,
+                "tool_ids": ["filesystem.read"],
                 "started_at": "2026-10-21T00:00:00+00:00",
                 "finished_at": "2026-10-21T00:00:01+00:00",
             }
@@ -395,6 +400,8 @@ class _FakeMemory:
         self.added: list[Memory] = []
         self.updated: list[Memory] = []
         self.deleted: list[str] = []
+        self.reindex_calls: list[int] = []
+        self.reindex_error: Exception | None = None
 
     def stats(self) -> dict[str, Any]:
         return {
@@ -505,6 +512,17 @@ class _FakeMemory:
             raise MemoryNotFoundError(f"memory not found: {memory_id}")
         del self.items[memory_id]
         self.deleted.append(memory_id)
+
+    def reindex_embeddings(self, limit: int = 500) -> dict[str, Any]:
+        self.reindex_calls.append(limit)
+        if self.reindex_error is not None:
+            raise self.reindex_error
+        return {
+            "model": "nomic-embed-text",
+            "embedded": 2,
+            "failed": 0,
+            "skipped": 0,
+        }
 
 
 class _FakeWorkspace:
@@ -1017,6 +1035,51 @@ def test_memory_add_update_delete_requires_confirmation(control_server: Any) -> 
     assert status == 400
 
 
+def test_memory_reindex_requires_confirmation_and_reports_counts(
+    control_server: Any,
+) -> None:
+    server, runtime = control_server
+    status, _ = _request(server, "POST", "/api/memories/reindex", payload={})
+    assert status == 400
+    assert runtime.memory.reindex_calls == []
+
+    status, body = _request(
+        server,
+        "POST",
+        "/api/memories/reindex",
+        payload={"confirm": True, "limit": 10},
+    )
+    assert status == 200
+    assert json.loads(body) == {
+        "model": "nomic-embed-text",
+        "embedded": 2,
+        "failed": 0,
+        "skipped": 0,
+    }
+    assert runtime.memory.reindex_calls == [10]
+
+    status, _ = _request(
+        server,
+        "POST",
+        "/api/memories/reindex",
+        payload={"confirm": True, "limit": 0},
+    )
+    assert status == 400
+
+    runtime.memory.reindex_error = MemoryValidationError(
+        "semantic recall needs memory.embeddings_enabled=true"
+    )
+    status, body = _request(
+        server,
+        "POST",
+        "/api/memories/reindex",
+        payload={"confirm": True},
+    )
+    assert status == 400
+    assert "embeddings_enabled" in json.loads(body)["error"]
+    assert runtime.memory.reindex_calls[-1] == 50
+
+
 def test_overview_sections_degrade_without_crashing() -> None:
     runtime = _FakeRuntime()
     del runtime.memory
@@ -1038,6 +1101,9 @@ def test_agent_run_history_views(control_server: Any) -> None:
     assert runs[0]["task_id"] == "task_control_0"
     assert runs[0]["source"] == "control"
     assert runs[0]["failed_tool_calls"] == 1
+    assert runs[0]["prompt_tokens"] == 10
+    assert runs[0]["completion_tokens"] == 5
+    assert runs[0]["total_tokens"] == 15
     assert "final_text" not in runs[0]
 
     status, body = _request(server, "GET", "/api/runs/task_control_0")
@@ -1045,6 +1111,8 @@ def test_agent_run_history_views(control_server: Any) -> None:
     run = json.loads(body)["run"]
     assert run["state"] == "completed"
     assert run["content_length"] == 8
+    assert run["total_tokens"] == 15
+    assert run["tool_ids"] == ["filesystem.read"]
     assert "prompt" not in run
 
     status, _ = _request(server, "GET", "/api/runs/missing")
@@ -1572,6 +1640,8 @@ def test_system_view_reports_hardware_providers_and_config(
     assert data["providers"][0]["models"] == ["llama3:8b"]
     assert data["config"]["security"]["mode"] == "normal"
     assert data["config"]["memory"]["auto_save_conversations"] is False
+    assert data["config"]["skills"]["enabled"] is True
+    assert data["config"]["skills"]["max_steps"] == 12
     assert "api_key_env" not in json.dumps(data)
 
 def _service_config(tmp_path: Any) -> Any:

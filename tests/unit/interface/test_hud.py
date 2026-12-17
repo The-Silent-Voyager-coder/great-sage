@@ -120,6 +120,23 @@ def test_snapshot_never_carries_memory_content_or_diffs() -> None:
     assert "diff" not in snapshot.sections["delegation"].data["tasks"][0]
 
 
+def test_snapshot_reports_embedding_status_without_content() -> None:
+    from types import SimpleNamespace
+
+    runtime = _StubRuntime()
+    runtime.config = SimpleNamespace(  # type: ignore[attr-defined]
+        memory=SimpleNamespace(
+            embeddings_enabled=True,
+            embedding_model="nomic-embed-text",
+        )
+    )
+    snapshot = HudService().snapshot(runtime, sections=["memory"])  # type: ignore[arg-type]
+    memory = snapshot.sections["memory"].data
+    assert memory["embeddings_enabled"] is True
+    assert memory["embedding_model"] == "nomic-embed-text"
+    assert "content" not in memory
+
+
 def test_snapshot_rejects_unknown_section_and_bad_limit() -> None:
     service = HudService()
     with pytest.raises(HudValidationError):

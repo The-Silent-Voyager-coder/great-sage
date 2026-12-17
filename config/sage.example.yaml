@@ -80,15 +80,16 @@ memory:
   auto_save_conversations: false
   default_confidence: 0.8
   retention_days: 365
-  # Semantic recall (roadmap Phase B): embed saves via a local Ollama
-  # embedding model and rank `memory search --semantic` by similarity.
-  # Vectors never leave the machine. Needs the model pulled once:
-  #   ollama pull nomic-embed-text
+  # Semantic recall: embed saves via a local Ollama embedding model and rank
+  # `memory search --semantic` by similarity. Vectors never leave the machine.
+  # Needs the model pulled once: ollama pull nomic-embed-text
   embeddings_enabled: false
   embedding_model: "nomic-embed-text"
   embedding_base_url: "http://127.0.0.1:11434"
 
 tasks:
+  # Legacy Phase 0 placeholder keys (validated for compatibility, not read
+  # by the current runtime; see agent.* and task.* for active limits).
   max_iterations: 10
   default_timeout_minutes: 30
   persist_interval_seconds: 5
@@ -168,8 +169,8 @@ task:
   database_path: "C:/GREATSAGE/data/sage-tasks.db"
 
 scheduler:
-  # Bounded recurring jobs (roadmap Phase C) — tick via `greatsage schedule tick`
-  # (directly or from Windows Task Scheduler). No daemon.
+  # Bounded recurring jobs — tick via `greatsage schedule tick` (directly or
+  # from Windows Task Scheduler). No daemon.
   enabled: true
   max_schedules: 50
   database_path: "C:/GREATSAGE/data/sage-scheduler.db"

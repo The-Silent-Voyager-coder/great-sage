@@ -85,24 +85,23 @@ verifies results before claiming success.
 | `events/` | Event bus, structured serializable events | 1 |
 | `configuration/` | Validated config loading (file + env), secrets handling | 1 |
 | `observability/` | Structured logs, spans, activity reconstruction | 1 |
-| `interface/` | CLI entry (`greatsage/cli.py`) wiring + read-only HUD status/dashboard facade (no `hud/` module) | 1/10 |
+| `interface/` | CLI entry (`greatsage/cli.py`) wiring, read-only HUD status/dashboard facade, and read-only `doctor` diagnostics (no `hud/` module) | 1/10 |
 | `intelligence/` | `AIProvider` abstraction, local provider, model router, structured output, streaming | 2 |
-| `memory/` | Memory models, SQLite storage, provenance, retrieval | 3 |
+| `memory/` | Memory models, SQLite storage, provenance, retrieval, local embeddings (Ollama `nomic-embed-text`, `memory_embeddings` table, semantic recall) | 3 + roadmap B |
 | `tools/` | Typed tool registry + security pipeline (files, processes, shell, system, network, gui); policy, path security, shell classifier, approvals | 4 + roadmap |
 | `agent/` | Bounded AI↔tool loop: validated state machine, limits, loop detection, approval pause, cancellation, events, health | 5A |
+| `chat/` | Conversational loop (`greatsage/chat.py` + `chat_history.py`): tool-free text/voice turns, streaming speech, local resumable history (`sage-chat.db`, never memory) | 6 + natural voice |
 | `delegation/` | Controlled OpenCode delegation: manager, limits, service, secure permission routing, bounded polling | 5B |
 | `workspace/` | Workspace discovery, scanner, persistence | 6 |
 | `planning/` | Deterministic plan decomposition + task-graph DAG + verification gate (no AI calls) | 6/7 |
 | `task/` | Bounded multi-step execution over the tool pipeline | 6 |
 | `skills/` | Compiled procedures catalog: typed parameters, ordered tool steps, risk cap, SQLite persistence, compile to Plan and execute via TaskService → ToolService | post-10 |
-| `voice/` | Wake word, STT, TTS local-first pipeline (mock default; faster-whisper/Piper/fuzzy opt-in, models under `C:/GREATSAGE/models`) | 6 + roadmap A |
-| `memory/` | … + local embeddings (Ollama `nomic-embed-text`, `memory_embeddings` table, semantic recall) | 3 + roadmap B |
+| `voice/` | Wake word, STT, TTS local-first pipeline (mock default; faster-whisper/Kokoro/Piper/fuzzy opt-in, models under `C:/GREATSAGE/models`) | 6 + roadmap A |
 | `scheduler/` | SQLite-backed recurring jobs (`briefing`/`tool`/`skill`/`agent` kinds, optional tool allowlist, quiet hours, bounded `tick`, no standing approval, no daemon) | roadmap C |
 | `telegram/` | Remote chat bridge (Bot API long-poll, allowlisted chats, bounded listen) | roadmap C |
 | `agents/` | Reserved for composable agents (empty — Phase 7 ships as `planning/graph.py` + `verify.py`) | 7+ (reserved) |
 | `security/` | Reserved (empty by design — Phase 9 ships as `tools/redaction.py` + policy tightening) | 9 (patch) |
 | `vision/` | Bounded multi-monitor capture (real GDI on Windows), local VLM grounding (Ollama, stub fallback), local Windows OCR (stub fallback), BMP change comparison, permissioned tools (`vision.ocr`, `vision.read`) | 8 |
-| `interface/` | Local-first HUD status/dashboard and read-only `doctor` diagnostics (no `hud/` module) | 10 |
 | `control/` | Loopback HTTP control plane: token-gated dashboard, pending approvals, bounded agent runs, explicit approved plan/task runs (presentation only) | 10 + trust |
 | `integration/` | Reserved (empty — OpenCode wire lives in `intelligence/opencode.py` + `delegation/`) | 5 (via 5B) |
 | `mcp/` | Local stdio MCP transport exposing a configured tool allowlist to OpenCode/other clients through `ToolService` (no bypass) | post-10 |

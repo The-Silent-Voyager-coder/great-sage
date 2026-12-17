@@ -9,11 +9,20 @@ description = "Great Sage (Wise One) — a modular, local-first personal AI oper
 readme = "README.md"
 requires-python = ">=3.11"
 license = { file = "LICENSE" }
+authors = [
+    { name = "Great Sage Contributors" },
+]
 keywords = ["assistant", "ai", "local-first", "automation"]
 classifiers = [
+    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
     "Operating System :: Microsoft :: Windows",
 ]
+
+[project.urls]
+Homepage = "https://github.com/The-Silent-Voyager-coder/great-sage"
+Repository = "https://github.com/The-Silent-Voyager-coder/great-sage"
+Issues = "https://github.com/The-Silent-Voyager-coder/great-sage/issues"
 
 # Dependency policy: docs/DEPENDENCY_POLICY.md
 # PyYAML is required for the documented YAML configuration format.

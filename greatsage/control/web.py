@@ -511,6 +511,7 @@ __GREATSAGE_STYLES__
           </div>
           <div class="actions">
             <button id="memory-refresh" type="button">Refresh</button>
+            <button id="memory-reindex" type="button">Reindex embeddings</button>
           </div>
         </div>
         <section class="panel">

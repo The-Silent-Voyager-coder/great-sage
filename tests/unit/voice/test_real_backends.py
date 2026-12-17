@@ -77,9 +77,14 @@ def test_piper_synthesis() -> None:
 
 
 def test_factories_reject_unknown_engines() -> None:
+    import copy
     import tempfile
+    from dataclasses import replace
 
+    from greatsage.configuration.defaults import DEFAULTS
     from greatsage.configuration.loader import load_config
+    from greatsage.configuration.validation import build_config
+    from greatsage.exceptions import ConfigurationError
     from greatsage.voice.backends import build_stt_manager, build_tts_manager, build_wake_detector
     from greatsage.voice.limits import default_limits
 
@@ -96,14 +101,28 @@ core:
 """,
         encoding="utf-8",
     )
-    config = load_config(path).config
+    # Config validation now refuses unknown engine names at load time. Keep
+    # the factory guards covered too by mutating a valid typed config.
+    with pytest.raises(ConfigurationError, match="voice"):
+        load_config(path)
+    valid = build_config(copy.deepcopy(DEFAULTS))
+    invalid = replace(
+        valid,
+        voice=replace(
+            valid.voice,
+            wake_word=replace(valid.voice.wake_word, model="bogus"),
+            stt=replace(valid.voice.stt, engine="bogus"),
+            tts=replace(valid.voice.tts, engine="bogus"),
+        ),
+    )
     limits = default_limits()
     with pytest.raises(VoiceValidationError):
-        build_stt_manager(config, limits)
+        build_stt_manager(invalid, limits)
     with pytest.raises(VoiceValidationError):
-        build_tts_manager(config, limits)
+        build_tts_manager(invalid, limits)
     with pytest.raises(VoiceValidationError):
-        build_wake_detector(config, limits)
+        build_wake_detector(invalid, limits)
+    assert valid.voice.stt.engine == "mock"
 
 
 def test_factories_build_known_engines() -> None:

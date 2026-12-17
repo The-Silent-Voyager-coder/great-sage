@@ -71,6 +71,16 @@ def _optional_text(value: Any, limit: int) -> str | None:
     return text or None
 
 
+def _count(value: Any) -> int:
+    """Non-negative integer count for metadata projections (no fabrication)."""
+    if isinstance(value, bool):
+        return 0
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def _arguments_preview(value: Any) -> str:
     if not isinstance(value, dict) or not value:
         return ""
@@ -347,6 +357,9 @@ def agent_run_summary(run: dict[str, Any]) -> dict[str, Any]:
         "error": _optional_text(run.get("error"), MAX_ERROR),
         "reason": _optional_text(run.get("reason"), MAX_SUMMARY),
         "content_length": run.get("content_length", 0),
+        "prompt_tokens": _count(run.get("prompt_tokens")),
+        "completion_tokens": _count(run.get("completion_tokens")),
+        "total_tokens": _count(run.get("total_tokens")),
         "started_at": run.get("started_at"),
         "finished_at": run.get("finished_at"),
     }
@@ -354,11 +367,18 @@ def agent_run_summary(run: dict[str, Any]) -> dict[str, Any]:
 
 def agent_run_detail(run: dict[str, Any]) -> dict[str, Any]:
     view = agent_run_summary(run)
+    raw_tools = run.get("tool_ids")
+    tool_ids: list[str] = []
+    if isinstance(raw_tools, (list, tuple)):
+        for item in raw_tools[:100]:
+            if isinstance(item, str) and item.strip():
+                tool_ids.append(safe_text(item, 100))
     view.update(
         {
             "tool_output_bytes": run.get("tool_output_bytes", 0),
             "memory_references": run.get("memory_references", 0),
             "prompt_length": run.get("prompt_length", 0),
+            "tool_ids": tool_ids,
         }
     )
     return view

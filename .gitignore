@@ -61,6 +61,11 @@ creations/
 coverage.xml
 *.log
 
+# --- Local trial/benchmark artifacts ---
+.courtroom/
+.benchmarks/
+design/
+
 # --- Editors / OS ---
 .idea/
 .vscode/

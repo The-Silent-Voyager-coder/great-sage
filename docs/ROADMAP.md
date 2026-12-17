@@ -1,6 +1,6 @@
 # Great Sage — Evolution Roadmap
 
-> **Wise One — state your query.** Formerly Great Sage (kept as lore).
+> **Great Sage — wise one; state your query.**
 > Stage 1 of the evolution is **Great Sage**: logic without ego —
 > bounded tools, validated config, honest degradation, permissioned
 > everything. It computes; it does not want.
@@ -91,3 +91,4 @@
 | 2026-12-16 | **Recall gating, honest speech acts, NIM retries**: agent memory context uses coverage-gated `MemoryService.recall`; chat/agent system notes separate observation from inference and state intent before tools (metadata-only intention logs); NIM retries transient statuses/connection errors with bounded backoff (streaming retries only before the first text chunk) | `03da9c1` |
 | 2026-12-16 | **Trace and token accounting**: agent history schema v3 records provider-reported token counts and ordered `tool_ids`; `greatsage traces summary|suggest` reports deterministic outcome/latency/token aggregates ($0.00 zero-cost pricing note) and advisory routing/skill suggestions that never change config or routing. **Document ingestion**: `greatsage memory ingest PATH` chunks allowed-root text/code documents into provenance-tagged semantic memories with hash idempotence, soft-delete `--replace`, and no content in events | This PR |
 | 2026-12-16 | **Perception breadth + setup**: multi-monitor capture (`monitor` = primary/all/N, screen-offset region centers), larger bounded captures (1600x1000, 6 MiB), and local Windows OCR via `vision.ocr` (stored BMP, SAFE) and `vision.read` (capture+OCR, ASK-gated) with secret redaction and no pixels/text in events; `greatsage doctor` read-only diagnostics and a `scripts/install-windows.ps1`/`.cmd` local installer (venv, editable install, config bootstrap, Desktop launchers) | This PR |
+| 2026-12-17 | **Maturity sweep**: voice engine/model names validated at config load; example YAML matches built-in defaults exactly (`tasks.*` marked legacy); control dashboard shows run token usage and ordered tool ids, memory embedding status with confirm-gated reindex, and the `skills` config summary; HUD reports embedding status; `nightly.py` logs to configured `core.data_dir`, counts consecutive calendar days, and rejects invalid input early; installer checks existing `.venv` Python >= 3.11; CI permissions/triggers and package metadata tightened | This PR |

@@ -13,7 +13,7 @@
 
 | Layer | Directory | Covers | Real services? |
 |---|---|---|---|
-| Unit | `tests/unit/<module>/` | logic of each subsystem in isolation (20 module dirs: core, configuration, events, observability, intelligence, memory, tools, agent, delegation, workspace, planning, task, scheduler, voice, vision, telegram, interface, control, chat, storage) | No |
+| Unit | `tests/unit/<module>/` | logic of each subsystem in isolation (22 module dirs: core, configuration, events, observability, intelligence, memory, tools, agent, delegation, workspace, planning, task, scheduler, skills, voice, vision, telegram, interface, control, chat, storage, mcp) | No |
 | Integration | `tests/integration/` | end-to-end CLI paths (`test_cli*.py` per subsystem) over temp SQLite + fake HTTP servers | Local temp files only |
 
 Provider adapters (Ollama, OpenCode v2) are tested inside
@@ -570,5 +570,30 @@ Coverage:
   history, `--out` never overwrites), create from draft, `evaluate`,
   `evaluations`, `versions`, `update`, `rollback`, and medium-step
   evaluation requiring explicit per-run `--approve`.
-- Full suite: 1,978 collected (1,975 passed, 3 skipped) under `.venv`;
-  `ruff` + `mypy` clean at 174 source files; config validates.
+- Full suite at that baseline: 1,978 collected (1,975 passed, 3 skipped) under `.venv`; `ruff` + `mypy` clean at 174 source files; config validates.
+
+## 6t. Maturity wave baseline (configuration validation, control views, nightly gate)
+
+- `tests/unit/configuration/test_validation.py`: voice engine/model names are
+  validated at load (`wake_word.model`, `stt.engine`, `tts.engine`) with
+  field-specific errors; `tests/unit/configuration/test_loader.py` proves the
+  example YAML matches built-in defaults exactly and validates.
+- `tests/unit/control/test_control_views.py`: agent run views expose bounded
+  provider-reported token counts and redacted `tool_ids`, and never leak
+  prompts/final text/secrets.
+- `tests/unit/control/test_control_server.py`: `/api/runs` and detail include
+  token counts/tool ids; `POST /api/memories/reindex` requires
+  `{"confirm": true}`, maps validation errors, and returns metadata-only
+  counts; `/api/system` config summary includes `skills.*`; overview sections
+  degrade without crashing.
+- `tests/unit/control/test_control_web.py` + dashboard: render token summaries
+  and tool ids, memory embedding status, and a confirm-gated reindex action;
+  the generated inline script passes `node --check`.
+- `tests/unit/interface/test_hud.py`: HUD memory overview reports
+  `embeddings_enabled`/`embedding_model` without content.
+- `tests/unit/core/test_nightly.py`: nightly gate counts consecutive calendar
+  days ending today (gaps/failures/malformed lines break the streak), resolves
+  its log path from validated config, rejects invalid `--days`/config before
+  work, and runs the expected config/tests/lint/types checks.
+- Full suite: 1,992 collected (1,989 passed, 3 skipped) under `.venv`;
+  `ruff` + `mypy` clean at 174 source files; both shipped configs validate.

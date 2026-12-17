@@ -3,8 +3,8 @@
 **Wise One — state your query.**
 
 A modular, local-first, zero-cost personal AI operating system for Windows 11.
-Formerly Great Sage (Just A Rather Very Intelligent System) — kept here
-as lore; the architecture continues unchanged under its new name.
+The name keeps the Great Sage (Just A Rather Very Intelligent System) lore;
+the architecture is infrastructure-first and provider-independent.
 
 Great Sage is **not** a chatbot. It is an infrastructure-first platform that
 will eventually converse naturally (voice + text), remember, plan, run tools,
@@ -71,8 +71,8 @@ human control surface around it:
 - Setup: `scripts/install-windows.ps1` / `.cmd` local installer (venv,
   editable install, config bootstrap, Desktop launchers) and read-only
   `greatsage doctor` diagnostics.
-- Full suite: **1,962 tests collected** (1,959 passed, 3 skipped); `ruff` and
-  `mypy` clean (173 source files).
+- Full suite: **1,992 tests collected** (1,989 passed, 3 skipped); `ruff` and
+  `mypy` clean (174 source files).
 
 ## Phase 4 — Tool System
 
@@ -190,25 +190,32 @@ Phase 5B adds controlled OpenCode delegation under full Great Sage authority:
 great-sage/          → repository root
 ├── docs/            → architecture & engineering documents (read first)
 ├── config/          → example configuration
+├── scripts/         → local Windows installer + launchers
 ├── greatsage/       → Python package; one module per subsystem
 │   ├── core/            → lifecycle, registry, health, runtime
 │   ├── configuration/   → typed config loader + validator
 │   ├── events/          → event bus + catalog
-│   ├── observability/   → structured logging
-│   ├── intelligence/    → providers, models, router, benchmark (Phase 2)
-│   ├── memory/          → memory models, SQLite persistence, retrieval (Phase 3)
+│   ├── observability/   → structured logging + audit log
+│   ├── intelligence/    → providers (local/opencode/nim), models, router (Phase 2)
+│   ├── memory/          → memory models, SQLite persistence, retrieval, embeddings (Phase 3)
 │   ├── tools/           → tool registry, security policy, built-in tools (Phase 4)
-│   ├── agent/           → bounded tool loop, limits, approval, events (Phase 5A)
-│   ├── delegation/      → controlled OpenCode delegation, limits, manager, service (Phase 5B)
+│   ├── agent/           → bounded tool loop, limits, approval, traces (Phase 5A)
+│   ├── delegation/      → controlled OpenCode delegation, limits, manager (Phase 5B)
 │   ├── workspace/       → workspace discovery, scanner, persistence (Phase 6)
-│   ├── planning/        → deterministic plan decomposition, no AI calls (Phase 6)
+│   ├── planning/        → deterministic plan decomposition, graph + verify (Phase 6/7)
 │   ├── task/            → bounded multi-step execution over the tool pipeline (Phase 6)
+│   ├── chat.py          → conversational loop + local chat history (sage-chat.db)
 │   ├── voice/           → wake word, STT, TTS local-first pipeline (Phase 6)
-│   ├── vision/          → bounded capture, grounding, permissioned tools (Phase 8)
-│   ├── interface/       → local-first HUD status/dashboard (Phase 10)
+│   ├── vision/          → bounded capture, grounding, OCR, permissioned tools (Phase 8)
+│   ├── skills/          → compiled procedures, evaluation, versioned rollback
+│   ├── scheduler/       → bounded recurring jobs (briefing/tool/skill/agent)
+│   ├── telegram/        → allowlisted remote chat bridge
+│   ├── mcp/             → local stdio MCP transport over ToolService
+│   ├── interface/       → CLI wiring, HUD status/dashboard, doctor diagnostics
 │   ├── control/         → loopback control plane + approval dashboard
-│   └── ...              → autonomy graph/verify, scheduler, telegram
+│   └── ...              → storage, autonomy graph/verify, redaction
 ├── tests/           → test suite (per-module subdirectories)
+├── nightly.py       → 30-day stability gate (logs to core.data_dir)
 ├── .env.example     → secret template (real secrets never committed)
 └── pyproject.toml   → project metadata; runtime deps tracked in docs/DEPENDENCY_POLICY.md §5
 ```

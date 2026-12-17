@@ -88,6 +88,10 @@ def test_agent_run_view_omits_prompts_and_model_text_and_redacts_errors() -> Non
         "prompt_length": 25,
         "tool_output_bytes": 10,
         "memory_references": 1,
+        "prompt_tokens": 120,
+        "completion_tokens": 30,
+        "total_tokens": 150,
+        "tool_ids": ["filesystem.read", "system.info"],
         "final_text": _SECRET,
         "prompt": _SECRET,
         "started_at": "2026-10-22T00:00:00+00:00",
@@ -101,11 +105,36 @@ def test_agent_run_view_omits_prompts_and_model_text_and_redacts_errors() -> Non
     assert summary["source"] == "control"
     assert summary["failed_tool_calls"] == 1
     assert summary["content_length"] == 100
+    assert summary["prompt_tokens"] == 120
+    assert summary["completion_tokens"] == 30
+    assert summary["total_tokens"] == 150
     assert "final_text" not in summary
     assert "prompt" not in summary
     assert detail["prompt_length"] == 25
+    assert detail["tool_ids"] == ["filesystem.read", "system.info"]
     assert _SECRET not in str(summary)
     assert _SECRET not in str(detail)
+
+
+def test_agent_run_view_bounds_counts_and_tool_ids() -> None:
+    run = {
+        "task_id": "task_2",
+        "state": "completed",
+        "prompt_tokens": True,
+        "completion_tokens": -5,
+        "total_tokens": "bad",
+        "tool_ids": ["filesystem.read", "", 7, "sk-" + "A" * 40],
+    }
+
+    summary = agent_run_summary(run)
+    detail = agent_run_detail(run)
+
+    assert summary["prompt_tokens"] == 0
+    assert summary["completion_tokens"] == 0
+    assert summary["total_tokens"] == 0
+    assert len(detail["tool_ids"]) == 2
+    assert detail["tool_ids"][0] == "filesystem.read"
+    assert "AAAA" not in detail["tool_ids"][1]
 
 
 def test_task_report_omits_step_output() -> None:

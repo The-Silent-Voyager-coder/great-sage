@@ -30,6 +30,22 @@ def test_defaults_load_without_file(monkeypatch: pytest.MonkeyPatch, tmp_path: P
     assert loaded.config.mcp.enabled is True
     assert "system.info" in loaded.config.mcp.allowed_tools
     assert loaded.config.ai.local.num_gpu == -1
+    assert loaded.config.ai.provider_names == ("local", "opencode", "nim")
+
+
+def test_example_config_matches_defaults_and_validates(tmp_path: Path) -> None:
+    import yaml
+
+    from greatsage.configuration.defaults import DEFAULTS
+
+    example_path = Path(__file__).resolve().parents[3] / "config" / "sage.example.yaml"
+    with example_path.open("r", encoding="utf-8") as handle:
+        example = yaml.safe_load(handle)
+    assert example == DEFAULTS
+    loaded = load_config(example_path)
+    assert loaded.config.voice.stt.engine == "mock"
+    assert loaded.config.voice.tts.engine == "mock"
+    assert loaded.config.skills.enabled is True
 
 
 def test_valid_file_overrides_defaults(valid_config_yaml: Path) -> None:

@@ -207,6 +207,9 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/memories":
             self._handle_memory_add()
             return
+        if path == "/api/memories/reindex":
+            self._handle_memory_reindex()
+            return
         if path == "/api/voice/transcribe":
             self._handle_voice_transcribe()
             return
@@ -463,6 +466,20 @@ class _Handler(BaseHTTPRequestHandler):
             return
         try:
             result = self._state.delete_memory(memory_id)
+        except Exception as exc:
+            self._send_state_error(exc)
+            return
+        self._send_json(200, result)
+
+    def _handle_memory_reindex(self) -> None:
+        payload = self._read_json()
+        if payload is None:
+            return
+        if payload.get("confirm") is not True:
+            self._send_json(400, {"error": "explicit confirmation required"})
+            return
+        try:
+            result = self._state.reindex_memory(limit=payload.get("limit"))
         except Exception as exc:
             self._send_state_error(exc)
             return

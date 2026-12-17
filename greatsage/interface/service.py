@@ -191,6 +191,8 @@ class HudService:
     @staticmethod
     def _read_memory(runtime: Runtime, limit: int) -> dict[str, Any]:
         stats = runtime.memory.stats()
+        config = getattr(runtime, "config", None)
+        memory_config = getattr(config, "memory", None)
         summary: dict[str, Any] = {
             "total": stats.get("total", 0),
             "by_type": dict(stats.get("by_type", {})),
@@ -198,6 +200,12 @@ class HudService:
             "deleted": stats.get("deleted", 0),
             "fts_enabled": stats.get("fts_enabled", False),
             "schema_version": stats.get("schema_version", 0),
+            "embeddings_enabled": bool(
+                getattr(memory_config, "embeddings_enabled", False)
+            ),
+            "embedding_model": str(
+                getattr(memory_config, "embedding_model", "") or ""
+            ),
         }
         return summary
 

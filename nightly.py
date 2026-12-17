@@ -1,11 +1,13 @@
-"""Nightly stability proof — runs the full verification suite and logs results.
+"""Nightly stability proof - runs the full verification suite and logs results.
 
 Usage:
     python nightly.py              # run once, print result
     python nightly.py --check      # exit 0 only if all consecutive greens >= N
     python nightly.py --days 30    # set the consecutive-green gate (default 30)
+    python nightly.py --config PATH
 
-Results append to C:\\GREATSAGE\\data\\stability-log.jsonl (one JSON line per run).
+Results append to {core.data_dir}/stability-log.jsonl (one JSON line per run),
+where core.data_dir comes from the validated configuration.
 """
 
 from __future__ import annotations
@@ -15,24 +17,38 @@ import json
 import subprocess
 import sys
 import time
-from datetime import UTC, datetime
+from collections.abc import Sequence
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
-LOG_PATH = Path("C:/GREATSAGE/data/stability-log.jsonl")
+STABILITY_LOG_NAME = "stability-log.jsonl"
+
+
+def resolve_log_path(config_path: str | Path | None = None) -> Path:
+    """Derive the stability log from validated configuration (no hard-coded root)."""
+    from greatsage.configuration.loader import load_config
+
+    loaded = load_config(config_path)
+    return Path(loaded.config.core.data_dir) / STABILITY_LOG_NAME
 
 
 def run_check(name: str, cmd: list[str], timeout: int = 300) -> dict:
     """Run one check. Returns {name, passed, duration_ms, detail}."""
     started = time.monotonic()
     try:
-        r = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=timeout,
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
         )
         duration = (time.monotonic() - started) * 1000
-        passed = r.returncode == 0
-        detail = r.stdout[-500:] if not passed else ""
-        if r.stderr and not passed:
-            detail += "\n" + r.stderr[-500:]
+        passed = result.returncode == 0
+        detail = result.stdout[-500:] if not passed else ""
+        if result.stderr and not passed:
+            detail += "\n" + result.stderr[-500:]
         return {
             "name": name,
             "passed": passed,
@@ -41,27 +57,40 @@ def run_check(name: str, cmd: list[str], timeout: int = 300) -> dict:
         }
     except subprocess.TimeoutExpired:
         duration = (time.monotonic() - started) * 1000
-        return {"name": name, "passed": False, "duration_ms": round(duration), "detail": "timeout"}
+        return {
+            "name": name,
+            "passed": False,
+            "duration_ms": round(duration),
+            "detail": "timeout",
+        }
     except Exception as exc:
         duration = (time.monotonic() - started) * 1000
-        return {"name": name, "passed": False, "duration_ms": round(duration), "detail": str(exc)}
+        return {
+            "name": name,
+            "passed": False,
+            "duration_ms": round(duration),
+            "detail": str(exc),
+        }
 
 
-_KNOWN_MYPY_ISSUES = [
-    # numpy 2.5 stubs use Python 3.12 `type` statement syntax (PEP 695)
-    # which mypy cannot parse on Python 3.11.  Not our code — safe to ignore.
-    "Type statement is only supported in Python 3.12 and greater",
-]
+def _config_check(config_path: str | Path | None) -> dict:
+    cmd = [sys.executable, "-m", "greatsage", "config", "validate"]
+    if config_path is not None:
+        cmd.extend(["--config", str(config_path)])
+    else:
+        local = Path("config/sage.yaml")
+        example = Path("config/sage.example.yaml")
+        if local.is_file():
+            cmd.extend(["--config", str(local)])
+        elif example.is_file():
+            cmd.extend(["--config", str(example)])
+    return run_check("config", cmd, timeout=60)
 
 
-def _is_known_mypy_issue(detail: str) -> bool:
-    """Return True if the mypy failure is a known third-party incompatibility."""
-    return any(pat in detail for pat in _KNOWN_MYPY_ISSUES)
-
-
-def run_suite() -> dict:
+def run_suite(config_path: str | Path | None = None) -> dict:
     """Run all checks and return a result record."""
     checks = [
+        _config_check(config_path),
         run_check(
             "tests",
             [sys.executable, "-m", "pytest", "tests", "--tb=short", "-q"],
@@ -78,16 +107,8 @@ def run_suite() -> dict:
             timeout=120,
         ),
     ]
-
-    # Demote known third-party mypy issues from FAIL to WARN
-    for c in checks:
-        if c["name"] == "types" and not c["passed"] and _is_known_mypy_issue(c.get("detail", "")):
-            c["passed"] = True
-            c["detail"] = "(known third-party issue, treated as pass)"
-
     all_passed = all(c["passed"] for c in checks)
     total_ms = sum(c["duration_ms"] for c in checks)
-
     return {
         "timestamp": datetime.now(UTC).isoformat(),
         "passed": all_passed,
@@ -96,83 +117,101 @@ def run_suite() -> dict:
     }
 
 
-def count_consecutive_greens(log_path: Path) -> int:
-    """Count consecutive green days from the end of the log."""
+def count_consecutive_greens(
+    log_path: Path, *, today: date | None = None
+) -> int:
+    """Count consecutive green calendar days ending at today (inclusive)."""
     if not log_path.exists():
         return 0
 
-    # Group by date, count consecutive green dates
     dates: dict[str, bool] = {}
-    for line in log_path.read_text().splitlines():
+    try:
+        lines = log_path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return 0
+    for line in lines:
         if not line.strip():
             continue
         try:
             rec = json.loads(line)
-            date = rec["timestamp"][:10]  # YYYY-MM-DD
-            # A date is green if ALL runs that day passed
-            if date not in dates:
-                dates[date] = rec["passed"]
-            else:
-                dates[date] = dates[date] and rec["passed"]
-        except (json.JSONDecodeError, KeyError):
+            stamp = str(rec["timestamp"])
+            date_text = stamp[:10]
+            datetime.strptime(date_text, "%Y-%m-%d")
+            passed = bool(rec.get("passed"))
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError):
             continue
-
-    # Count consecutive green days from today backwards
-    sorted_dates = sorted(dates.keys(), reverse=True)
-    count = 0
-    for d in sorted_dates:
-        if dates[d]:
-            count += 1
+        if date_text not in dates:
+            dates[date_text] = passed
         else:
-            break
+            dates[date_text] = dates[date_text] and passed
+
+    day = today or datetime.now(UTC).date()
+    count = 0
+    while dates.get(day.isoformat()) is True:
+        count += 1
+        day -= timedelta(days=1)
     return count
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Nightly stability proof")
     parser.add_argument(
         "--check", action="store_true",
         help="exit 0 only if consecutive greens >= N",
     )
-    parser.add_argument("--days", type=int, default=30, help="consecutive-green gate (default 30)")
-    args = parser.parse_args()
+    parser.add_argument(
+        "--days", type=int, default=30,
+        help="consecutive-green gate (default 30)",
+    )
+    parser.add_argument(
+        "--config", default=None,
+        help="configuration file path (default: repo config or built-in defaults)",
+    )
+    args = parser.parse_args(argv)
+    if args.days < 1:
+        print("nightly: --days must be >= 1", file=sys.stderr)
+        return 2
 
-    # Ensure log directory exists
-    LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    from greatsage.exceptions import ConfigurationError
 
-    # Run suite
-    result = run_suite()
+    try:
+        log_path = resolve_log_path(args.config)
+    except ConfigurationError as exc:
+        print(f"nightly: {exc}", file=sys.stderr)
+        return 2
 
-    # Append to log
-    with open(LOG_PATH, "a") as f:
-        f.write(json.dumps(result) + "\n")
+    log_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # Print summary
+    result = run_suite(args.config)
+
+    with log_path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(result) + "\n")
+
     status = "PASS" if result["passed"] else "FAIL"
-    print(f"\n{'='*50}")
+    print(f"\n{'=' * 50}")
     print(f"Nightly Stability Proof: {status}")
     print(f"  timestamp: {result['timestamp']}")
     print(f"  total:     {result['total_ms']}ms")
-    for c in result["checks"]:
-        s = "ok" if c["passed"] else "FAIL"
-        print(f"  {c['name']:10s} {s:4s}  ({c['duration_ms']}ms)")
-        if c["detail"] and not c["passed"]:
-            for line in c["detail"].splitlines()[:5]:
+    for check in result["checks"]:
+        mark = "ok" if check["passed"] else "FAIL"
+        print(f"  {check['name']:10s} {mark:4s}  ({check['duration_ms']}ms)")
+        if check["detail"] and not check["passed"]:
+            for line in check["detail"].splitlines()[:5]:
                 print(f"             {line}")
 
-    # Count consecutive greens
-    greens = count_consecutive_greens(LOG_PATH)
+    greens = count_consecutive_greens(log_path)
     print(f"\n  consecutive green days: {greens}/{args.days}")
 
     if args.check:
         if greens >= args.days:
             print(f"  GATE PASSED: {greens} consecutive green days")
             return 0
-        else:
-            print(f"  GATE NOT YET: need {args.days - greens} more consecutive green days")
-            return 1
+        print(f"  GATE NOT YET: need {args.days - greens} more consecutive green days")
+        return 1
 
-    return 0 if result["passed"] else 1
+    if not result["passed"]:
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

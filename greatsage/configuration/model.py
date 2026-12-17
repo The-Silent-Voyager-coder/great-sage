@@ -114,7 +114,7 @@ class AIConfig:
 
     @property
     def provider_names(self) -> tuple[str, ...]:
-        return ("local", "opencode")
+        return ("local", "opencode", "nim")
 
 
 @dataclass(frozen=True)

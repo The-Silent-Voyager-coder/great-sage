@@ -76,15 +76,20 @@ def test_dashboard_observatory_view_system() -> None:
 
 
 def test_dashboard_agent_view_has_timeline_and_run_filters() -> None:
-    for target in ("timeline", "run-search", "run-state-filter", "runs-note", "retry"):
+    for target in (
+        "timeline", "run-search", "run-state-filter", "runs-note", "retry",
+        "memory-reindex",
+    ):
         assert f'id="{target}"' in INDEX_HTML
     assert "function renderTimeline(run)" in INDEX_HTML
-    assert "timelineSeq" in INDEX_HTML
+    assert "function runTokenSummary(run)" in INDEX_HTML
     assert "function filteredRuns()" in INDEX_HTML
     assert "No runs match the current filter." in INDEX_HTML
     assert '"Run " + taskId' in INDEX_HTML
     assert "renderTimeline(run);" in INDEX_HTML
     assert "requestSubmit()" in INDEX_HTML
+    assert "/api/memories/reindex" in INDEX_HTML
+    assert "function runTokenSummary(run)" in INDEX_HTML
 
 
 def test_dashboard_skips_identical_state_renders() -> None:

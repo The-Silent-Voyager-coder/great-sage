@@ -39,6 +39,33 @@ def test_fallback_provider_must_differ_from_default() -> None:
     assert "differ" in problems[0].expected
 
 
+def test_voice_engine_names_are_validated_at_load() -> None:
+    assert validate(
+        {
+            "voice": {
+                "wake_word": {"enabled": True, "model": "Fuzzy"},
+                "stt": {"engine": "faster-whisper", "model": "base.en", "language": "en"},
+                "tts": {"engine": "Kokoro", "voice": "af_heart"},
+            }
+        }
+    ) == []
+
+    problems = validate(
+        {
+            "voice": {
+                "wake_word": {"enabled": True, "model": "magic"},
+                "stt": {"engine": "whisper-typo", "model": "base.en", "language": "en"},
+                "tts": {"engine": "voice-typo", "voice": "af_heart"},
+            }
+        }
+    )
+    by_field = {p.field: p for p in problems}
+    assert set(by_field) == {"wake_word.model", "stt.engine", "tts.engine"}
+    assert "fuzzy" in by_field["wake_word.model"].expected
+    assert "faster-whisper" in by_field["stt.engine"].expected
+    assert "kokoro" in by_field["tts.engine"].expected
+
+
 def test_invalid_log_level() -> None:
     problems = validate({"logging": {"level": "VERBOSE"}})
     assert len(problems) == 1

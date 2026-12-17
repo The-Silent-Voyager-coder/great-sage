@@ -101,6 +101,8 @@ _MAX_RUNS = 20
 _MAX_WORKSPACES = 25
 _MAX_MEMORIES = 50
 _MAX_MEMORY_CONTENT = 8000
+_MAX_MEMORY_REINDEX = 200
+_DEFAULT_MEMORY_REINDEX = 50
 _UNSET = object()
 _MAX_TIMELINE = 200
 _MAX_ACTIVITY = 100
@@ -586,6 +588,26 @@ class ControlState:
             raise _memory_error(exc) from exc
         return {"deleted": identifier, "deleted_count": 1}
 
+    def reindex_memory(self, *, limit: Any = None) -> dict[str, Any]:
+        """Explicit embedding backfill (metadata-only result, no content)."""
+        parsed_limit = _int_arg(
+            limit,
+            "limit",
+            1,
+            _MAX_MEMORY_REINDEX,
+            _DEFAULT_MEMORY_REINDEX,
+        )
+        try:
+            result = self._runtime.memory.reindex_embeddings(limit=parsed_limit)
+        except Exception as exc:
+            raise _memory_error(exc) from exc
+        return {
+            "model": _safe_text(result.get("model", "") or "")[:120],
+            "embedded": _nonneg_int(result.get("embedded")),
+            "failed": _nonneg_int(result.get("failed")),
+            "skipped": _nonneg_int(result.get("skipped")),
+        }
+
     # --- activity / logs / tools / system -------------------------------
 
     def activity(
@@ -1026,6 +1048,7 @@ class ControlState:
         agent = getattr(config, "agent", None)
         voice = getattr(config, "voice", None)
         scheduler = getattr(config, "scheduler", None)
+        skills = getattr(config, "skills", None)
         telegram = getattr(config, "telegram", None)
         mcp = getattr(config, "mcp", None)
         providers: list[dict[str, Any]] = []
@@ -1124,6 +1147,11 @@ class ControlState:
             },
             "scheduler": {
                 "enabled": bool(getattr(scheduler, "enabled", False)),
+            },
+            "skills": {
+                "enabled": bool(getattr(skills, "enabled", False)),
+                "max_steps": getattr(skills, "max_steps", None),
+                "max_skills": getattr(skills, "max_skills", None),
             },
             "telegram": {
                 "enabled": bool(getattr(telegram, "enabled", False)),
@@ -1585,6 +1613,15 @@ def _safe_text(value: Any) -> str:
     if len(text) > _MAX_ERROR_TEXT:
         return text[:_MAX_ERROR_TEXT] + "... [truncated]"
     return text
+
+
+def _nonneg_int(value: Any) -> int:
+    if isinstance(value, bool):
+        return 0
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
 
 
 def _audit_path(runtime: Runtime) -> Path | None:

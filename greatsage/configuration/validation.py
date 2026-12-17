@@ -246,6 +246,14 @@ TOOLS_DEFAULTS_FIELDS: dict[str, Field] = {
         frozenset(r.value for r in RiskLevel),
     ),
 }
+VOICE_WAKE_MODELS: frozenset[str] = frozenset(
+    {"keyword", "fuzzy", "mock", "openwakeword"}
+)
+VOICE_STT_ENGINES: frozenset[str] = frozenset({"mock", "faster-whisper", "offline"})
+VOICE_TTS_ENGINES: frozenset[str] = frozenset(
+    {"mock", "kokoro", "kokoro-onnx", "piper", "offline"}
+)
+
 VOICE_WAKE_WORD_FIELDS: dict[str, Field] = {
     "enabled": Field("bool", _describe("bool")),
     "model": Field("nonempty_str", _describe("nonempty_str")),
@@ -460,6 +468,22 @@ def validate(raw: dict[str, Any]) -> list[ConfigProblem]:
             for fname, field in sub_schema.items():
                 if fname in entry:
                     _check_scalar("voice", f"{sub_name}.{fname}", field, entry[fname], errors)
+            engine_field, allowed = {
+                "wake_word": ("model", VOICE_WAKE_MODELS),
+                "stt": ("engine", VOICE_STT_ENGINES),
+                "tts": ("engine", VOICE_TTS_ENGINES),
+            }[sub_name]
+            value = entry.get(engine_field)
+            if isinstance(value, str) and value.strip():
+                if value.strip().lower() not in allowed:
+                    errors.append(
+                        ConfigProblem(
+                            "voice",
+                            f"{sub_name}.{engine_field}",
+                            value,
+                            f"one of {sorted(allowed)}",
+                        )
+                    )
 
     _validate_agent_ceilings(raw, errors)
     _validate_delegation_ceilings(raw, errors)

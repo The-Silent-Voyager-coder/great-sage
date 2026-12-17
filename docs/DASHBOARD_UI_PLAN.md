@@ -2,8 +2,8 @@
 
 > Working plan for the browser control plane (`greatsage serve`).
 > Branch: `feat/glass-observatory` · Phases 1–7 merged (PR #37–#47) ·
-> Phase 8 in progress.
-> Last updated: 2026-12-11.
+> Phase 8 implemented on the branch (pending final merge to `main`).
+> Last updated: 2026-12-17.
 
 Legend: `[x]` done · `[~]` in progress · `[ ]` not started · `[!]` needs a decision.
 
@@ -215,7 +215,7 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` not started · `[!]` needs a de
 - [x] Full suite green (1,484 passed, 3 skipped); ruff, mypy, and pip check
       clean.
 
-## Phase 8 — Observatory redesign (in progress)
+## Phase 8 — Observatory redesign (implemented, pending merge)
 
 Visual direction: “Sage’s Observatory” — near-black green/teal atmosphere,
 sage and old-gold accents, serif display type, layered glass, and an
@@ -254,6 +254,20 @@ assets, build step, or new execution path.
 - [x] Visual QA at 1280px dark/light, 768px dark, and 390px dark; no
       horizontal overflow.
 - [x] Inline dashboard script passes `node --check`.
+
+## Control-plane maturity additions (2026-12-17)
+
+- [x] Agent run list/detail show bounded provider-reported token usage
+      (`prompt_tokens`/`completion_tokens`/`total_tokens`) and ordered
+      `tool_ids` (tool ids only; no arguments, prompts, or output text).
+- [x] Memory view shows local embedding status (`embeddings_enabled` /
+      `embedding_model`); `POST /api/memories/reindex` requires
+      `{"confirm": true}`, returns metadata-only counts, and maps validation
+      errors to clean messages.
+- [x] System config summary shows the `skills` subsection (enabled flag,
+      step/skill ceilings).
+- [x] Tests cover the new views, reindex confirmation/errors, and dashboard
+      inline script syntax (`node --check`).
 
 ## Separate workstreams (not in Phase 1)
 

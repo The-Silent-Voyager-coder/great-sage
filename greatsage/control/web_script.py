@@ -247,6 +247,20 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
         data.fts_enabled ? "FTS5" : "LIKE fallback",
         "Schema v" + (data.schema_version || "?")
       ));
+      root.appendChild(statCard(
+        "Embeddings",
+        data.embeddings_enabled ? (data.embedding_model || "enabled") : "off",
+        data.embeddings_enabled
+          ? "Local Ollama embedding vectors."
+          : "Enable memory.embeddings_enabled to use semantic recall."
+      ));
+      const reindex = $("memory-reindex");
+      if (reindex) {
+        reindex.disabled = !data.embeddings_enabled;
+        reindex.title = data.embeddings_enabled
+          ? "Backfill missing local embedding vectors"
+          : "Embeddings are disabled in configuration";
+      }
       setNote(
         "memory-note",
         "Content is never shown in lists; select a memory to reveal it explicitly."
@@ -601,6 +615,15 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
       }
     }
 
+    function runTokenSummary(run) {
+      const prompt = Number(run.prompt_tokens || 0);
+      const completion = Number(run.completion_tokens || 0);
+      const total = Number(run.total_tokens || 0);
+      if (!prompt && !completion && !total) return "";
+      return "tokens " + prompt + " in / " + completion +
+        " out / " + total + " total";
+    }
+
     function renderRuns(items, health, total) {
       const note = $("runs-note");
       if (note) {
@@ -626,13 +649,15 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
           text("span", run.state || "-", "badge " + badgeClass(run.state))
         );
         item.appendChild(head);
+        const tokenSummary = runTokenSummary(run);
         item.appendChild(
           text(
             "div",
             (run.source || "agent") + " | steps " + (run.steps || 0) +
               " | tools " + (run.tool_calls || 0) + " | failed " +
               (run.failed_tool_calls || 0) + " | " +
-              Math.round(run.duration_ms || 0) + " ms",
+              Math.round(run.duration_ms || 0) + " ms" +
+              (tokenSummary ? " | " + tokenSummary : ""),
             "muted"
           )
         );
@@ -689,6 +714,15 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
       if (run.provider) {
         root.appendChild(
           text("div", "provider " + run.provider + " | model " + (run.model || "-"), "muted")
+        );
+      }
+      const tokenSummary = runTokenSummary(run);
+      if (tokenSummary) {
+        root.appendChild(text("div", tokenSummary, "muted"));
+      }
+      if ((run.tool_ids || []).length) {
+        root.appendChild(
+          text("div", "tools: " + run.tool_ids.join(", "), "muted mono small")
         );
       }
       if (run.content_length) {
@@ -1129,6 +1163,7 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
       const agent = config.agent || {};
       const voice = config.voice || {};
       const scheduler = config.scheduler || {};
+      const skills = config.skills || {};
       const telegram = config.telegram || {};
       const mcp = config.mcp || {};
       root.appendChild(kvRow(
@@ -1209,6 +1244,14 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
       root.appendChild(kvRow(
         "Scheduler",
         scheduler.enabled ? "enabled (manual ticks, no daemon)" : "disabled"
+      ));
+      root.appendChild(kvRow(
+        "Skills",
+        [
+          skills.enabled ? "enabled" : "disabled",
+          skills.max_steps ? skills.max_steps + " steps" : "",
+          skills.max_skills ? skills.max_skills + " skills" : "",
+        ].filter(Boolean).join(" · ")
       ));
       root.appendChild(kvRow(
         "Telegram",
@@ -1928,6 +1971,13 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
         row.appendChild(text("span", value));
         root.appendChild(row);
       }
+      const tokenSummary = runTokenSummary(result);
+      if (tokenSummary) {
+        const row = text("div", null, "component");
+        row.appendChild(text("span", "usage", "muted"));
+        row.appendChild(text("span", tokenSummary));
+        root.appendChild(row);
+      }
       for (const step of result.step_results || []) {
         const card = text("div", null, "step " + (step.success ? "ok" : "bad"));
         card.appendChild(
@@ -2175,6 +2225,35 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
     $("memory-refresh").addEventListener("click", () => {
       loadMemories();
       refresh();
+    });
+    $("memory-reindex").addEventListener("click", async () => {
+      const note = $("memory-note");
+      const button = $("memory-reindex");
+      if (!confirm(
+        "Backfill missing embedding vectors for live memories using the " +
+        "configured local Ollama embedding model?"
+      )) {
+        return;
+      }
+      button.disabled = true;
+      if (note) note.textContent = "Reindexing embeddings locally...";
+      try {
+        const data = await api("/api/memories/reindex", {
+          method: "POST",
+          body: JSON.stringify({confirm: true, limit: 50}),
+        });
+        await refresh();
+        await loadMemories();
+        if (note) {
+          note.textContent = "Reindexed " + (data.embedded || 0) +
+            " memories (" + (data.failed || 0) + " failed) with " +
+            (data.model || "embedding model") + ".";
+        }
+      } catch (err) {
+        if (note) note.textContent = err.message;
+        showError(err.message);
+        button.disabled = false;
+      }
     });
 
     $("memory-search-form").addEventListener("submit", (event) => {

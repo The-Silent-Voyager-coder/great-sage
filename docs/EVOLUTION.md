@@ -16,13 +16,17 @@ Trigger — ALL of these hold on a clean run:
 
 1. **Eyes**: local VLM grounding — screenshot → coordinates verified live
    (the CoC loop plays a full session start-to-finish on vision alone).
-2. **Always-on voice**: mic loop with wake-word + barge-in on this machine.
-3. **Wired brain**: a real LLM drives the bounded agent loop end-to-end
-   (today the loop runs on mocks/local stubs for talk).
-4. **Recall gating**: memory retrieval decides for itself what to surface
-   (donor pattern: coverage-gated enrichment, fail-open).
+2. **Always-on voice**: mic loop with wake-word + barge-in on this machine
+   (loop and launchers built; operator microphone test still open in
+   `docs/ROADMAP.md`).
+3. **Wired brain**: a real LLM drives the bounded agent loop end-to-end —
+   demonstrated locally (Ollama tool-calling through the full security
+   pipeline) and through the optional NIM provider; evidence stays in
+   `docs/ROADMAP.md`.
+4. **Recall gating**: coverage-gated memory retrieval decides what to surface
+   (shipped in `MemoryService.recall` for chat/agent context).
 5. **30-day stability**: nightly suite green for 30 consecutive days,
-   zero silent fallbacks added.
+   zero silent fallbacks added (`nightly.py` logs calendar-day runs).
 
 On promotion: persona shifts from report-style to counsel — Raphael
 *advises*, including telling the operator "no".
