@@ -467,9 +467,12 @@ allowlisted. The token never appears in files, logs, or events.
 
 CLI: `greatsage schedule add|list|remove|tick|health`,
 `greatsage skills create|list|get|remove|run|health`,
+`greatsage skills propose|evaluate|evaluations|versions|update|rollback`,
 `greatsage telegram health|listen`. See `docs/SKILLS.md` for skill and
 standing-watch schedule payloads (`skill` / `agent` kinds, `allowed_tools`
-allowlist, `quiet_hours`, no standing approval).
+allowlist, `quiet_hours`, no standing approval) and for trace-to-skill
+promotion (read-only drafts, evaluated `TaskReport` evidence, versioned
+rollback; side-effect reversal is out of scope).
 
 ## 13. Memory Embeddings (roadmap Phase B)
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -11,10 +12,13 @@ from greatsage.configuration.loader import load_config
 from greatsage.core.health import HealthRegistry, HealthStatus
 from greatsage.events.models import (
     SKILL_CREATED,
+    SKILL_EVALUATED,
     SKILL_REMOVED,
+    SKILL_ROLLED_BACK,
     SKILL_RUN_COMPLETED,
     SKILL_RUN_FAILED,
     SKILL_RUN_STARTED,
+    SKILL_UPDATED,
 )
 from greatsage.exceptions import SkillUnavailableError, SkillValidationError
 from greatsage.skills.service import SkillsService
@@ -339,3 +343,208 @@ def test_start_without_dependencies_is_unavailable(tmp_path: Path) -> None:
     assert service.health()["status"] == "unavailable"
     assert service.health()["available"] is False
     service.shutdown()
+
+
+def test_propose_drafts_and_evaluate_records_evidence_without_leaks(tmp_path: Path) -> None:
+    tools, task, skills, events = _services(tmp_path)
+    try:
+        suggestions = [
+            {
+                "kind": "skill",
+                "action": "save_skill",
+                "tool_ids": ["filesystem.list", "system.info"],
+                "runs": 3,
+            }
+        ]
+        result = skills.propose(suggestions)
+        assert result["skipped"] == []
+        assert len(result["proposals"]) == 1
+        draft = result["proposals"][0]
+        assert [s["tool_id"] for s in draft["steps"]] == [
+            "filesystem.list",
+            "system.info",
+        ]
+        assert {p["name"] for p in draft["parameters"]} == {"s1_path"}
+        assert skills.list() == []
+        assert events == []
+
+        created = skills.add_skill(draft)
+        root = str(tmp_path / "workspace")
+        evaluation = skills.evaluate(created["id"], {"s1_path": root})
+        assert evaluation["passed"] is True
+        assert evaluation["state"] == "completed"
+        assert evaluation["skill_version"] == 1
+        assert evaluation["completed_steps"] == 2
+        assert evaluation["failed_steps"] == 0
+        assert [s["tool_id"] for s in evaluation["steps"]] == [
+            "filesystem.list",
+            "system.info",
+        ]
+        assert all("output" not in step for step in evaluation["steps"])
+        assert evaluation["deterministic_criteria"] == [
+            {"sequence": 1, "criterion": "step_completed", "passed": True},
+            {"sequence": 2, "criterion": "step_completed", "passed": True},
+        ]
+        types = [e.type for e in events]
+        assert types == [
+            SKILL_CREATED,
+            SKILL_RUN_STARTED,
+            SKILL_RUN_COMPLETED,
+            SKILL_EVALUATED,
+        ]
+        payload = events[-1].payload
+        assert payload["passed"] is True
+        assert root not in str(payload)
+        stored = skills.evaluations(created["id"])
+        assert len(stored) == 1
+        assert stored[0]["evaluation_id"] == evaluation["evaluation_id"]
+        assert root not in json.dumps(stored)
+    finally:
+        skills.shutdown()
+        task.shutdown()
+        tools.shutdown()
+
+
+def test_evaluate_scores_deterministic_criteria_and_displays_free_text_only(
+    tmp_path: Path,
+) -> None:
+    tools, task, skills, _ = _services(tmp_path)
+    try:
+        data = {
+            "name": "Criteria check",
+            "description": "List and write with free-text acceptance criteria.",
+            "parameters": [{"name": "root", "type": "string", "required": True}],
+            "steps": [
+                {
+                    "sequence": 1,
+                    "description": "List the workspace",
+                    "tool_id": "filesystem.list",
+                    "arguments": {"path": "{{root}}"},
+                    "acceptance_criteria": "The listing should look sensible.",
+                },
+                {
+                    "sequence": 2,
+                    "description": "Write the note",
+                    "tool_id": "filesystem.write",
+                    "arguments": {
+                        "path": "{{root}}/note.txt",
+                        "content": "saved",
+                    },
+                    "acceptance_criteria": "The note contains the word saved.",
+                },
+            ],
+            "max_risk": "medium",
+        }
+        created = skills.add_skill(data)
+        root = str(tmp_path / "workspace")
+        denied = skills.evaluate(created["id"], {"root": root})
+        assert denied["passed"] is False
+        assert denied["state"] == "failed"
+        assert denied["completed_steps"] == 1
+        assert denied["failed_steps"] == 1
+        assert [c["passed"] for c in denied["deterministic_criteria"]] == [True, False]
+        assert denied["display_only_criteria"] == [
+            {
+                "sequence": 1,
+                "tool_id": "filesystem.list",
+                "text": "The listing should look sensible.",
+            },
+            {
+                "sequence": 2,
+                "tool_id": "filesystem.write",
+                "text": "The note contains the word saved.",
+            },
+        ]
+        assert not (tmp_path / "workspace" / "note.txt").exists()
+
+        approved = skills.evaluate(created["id"], {"root": root}, approved=True)
+        assert approved["passed"] is True
+        assert approved["state"] == "completed"
+        assert (tmp_path / "workspace" / "note.txt").read_text(encoding="utf-8") == "saved"
+        stored = skills.evaluations(created["id"])
+        assert len(stored) == 2
+        assert stored[0]["evaluation_id"] == approved["evaluation_id"]
+    finally:
+        skills.shutdown()
+        task.shutdown()
+        tools.shutdown()
+
+
+def test_evaluation_redacts_secret_shaped_step_errors(tmp_path: Path) -> None:
+    tools, task, skills, _ = _services(tmp_path)
+    try:
+        secret = "sk-" + "A" * 24
+        data = {
+            "name": "Read missing secret file",
+            "description": "Read a missing fixture file.",
+            "parameters": [{"name": "root", "type": "string", "required": True}],
+            "steps": [
+                {
+                    "sequence": 1,
+                    "description": "Read the file",
+                    "tool_id": "filesystem.read",
+                    "arguments": {"path": "{{root}}/" + secret + ".txt"},
+                }
+            ],
+            "max_risk": "low",
+        }
+        created = skills.add_skill(data)
+        evaluation = skills.evaluate(
+            created["id"], {"root": str(tmp_path / "workspace")}
+        )
+        assert evaluation["passed"] is False
+        assert evaluation["failed_steps"] == 1
+        encoded = json.dumps(evaluation)
+        assert secret not in encoded
+        assert any(
+            "[REDACTED" in (step["error"] or "") for step in evaluation["steps"]
+        )
+        assert "output" not in evaluation["steps"][0]
+    finally:
+        skills.shutdown()
+        task.shutdown()
+        tools.shutdown()
+
+
+def test_update_and_rollback_restore_prior_definition_as_new_version(
+    tmp_path: Path,
+) -> None:
+    tools, task, skills, events = _services(tmp_path)
+    try:
+        original = _list_skill()
+        created = skills.add_skill(original)
+        assert [v["version"] for v in skills.versions(created["id"])] == [1]
+        assert skills.versions(created["id"])[0]["note"] == "created"
+
+        updated_def = _list_skill({"description": "Updated description."})
+        updated = skills.update_skill(
+            created["id"], updated_def, note="updated description"
+        )
+        assert updated["version"] == 2
+        assert updated["id"] == created["id"]
+        assert updated["created_at"] == created["created_at"]
+        assert updated["description"] == "Updated description."
+        assert [v["version"] for v in skills.versions(created["id"])] == [1, 2]
+
+        rolled = skills.rollback(created["id"], to=1)
+        assert rolled["version"] == 3
+        assert rolled["restored_from"] == 1
+        assert rolled["description"] == original["description"]
+        assert [v["version"] for v in skills.versions(created["id"])] == [1, 2, 3]
+        assert skills.versions(created["id"])[-1]["note"] == "rollback to version 1"
+        types = [e.type for e in events]
+        assert SKILL_UPDATED in types
+        assert SKILL_ROLLED_BACK in types
+        payload = next(e.payload for e in events if e.type == SKILL_ROLLED_BACK)
+        assert payload["restored_from"] == 1 and payload["version"] == 3
+
+        with pytest.raises(SkillValidationError, match="no version 99"):
+            skills.rollback(created["id"], to=99)
+        with pytest.raises(SkillValidationError, match="positive integer"):
+            skills.rollback(created["id"], to=0)
+        with pytest.raises(SkillValidationError, match="not found"):
+            skills.update_skill("skill_missing", original)
+    finally:
+        skills.shutdown()
+        task.shutdown()
+        tools.shutdown()

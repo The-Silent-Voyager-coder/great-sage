@@ -54,6 +54,13 @@ Commands:
     greatsage skills run <skill_id> [--param KEY=VALUE ...] [--approve]
             [--params JSON] [--config PATH] [--json]  run bounded steps through
             the tool pipeline (approval never assumed)
+    greatsage skills propose [--out DIR] [--config PATH] [--json]
+            draft skills from repeated agent-run tool sequences (read-only)
+    greatsage skills evaluate <skill_id> [--param KEY=VALUE ...] [--params JSON]
+            [--approve]  run one evaluation and record TaskReport evidence
+    greatsage skills evaluations|versions <skill_id>  stored evidence / versions
+    greatsage skills update <skill_id> --file PATH [--note TEXT]  new version
+    greatsage skills rollback <skill_id> --to N    restore a prior version as new
     greatsage telegram health|listen [--config PATH]  remote chat bridge (allowlist)
     greatsage vision health [--config PATH]           vision subsystem health
     greatsage vision capture [--width N] [--height N] [--monitor primary|all|N] [--out PATH]
@@ -894,6 +901,49 @@ def _build_parser() -> argparse.ArgumentParser:
     skills_health = skills_sub.add_parser("health", help="skills subsystem health")
     skills_health.add_argument("--config", metavar="PATH", default=None, help="configuration file to use")  # noqa: E501
     skills_health.add_argument("--json", action="store_true", help="machine-readable output")  # noqa: E501
+    skills_propose = skills_sub.add_parser(
+        "propose", help="draft skills from repeated agent-run tool sequences (read-only)"
+    )
+    skills_propose.add_argument("--out", metavar="DIR", default=None, help="write one YAML draft per proposal into DIR (never overwrites)")  # noqa: E501
+    skills_propose.add_argument("--config", metavar="PATH", default=None, help="configuration file to use")  # noqa: E501
+    skills_propose.add_argument("--json", action="store_true", help="machine-readable output")  # noqa: E501
+    skills_evaluate = skills_sub.add_parser(
+        "evaluate", help="run one compiled evaluation and record TaskReport evidence"
+    )
+    skills_evaluate.add_argument("skill_id", metavar="SKILL_ID", help="skill id or exact name")  # noqa: E501
+    skills_evaluate.add_argument("--param", metavar="KEY=VALUE", action="append", default=None, help="parameter value (repeatable; coerced by declared type)")  # noqa: E501
+    skills_evaluate.add_argument("--params", metavar="JSON", default=None, help="parameters as a JSON object (typed)")  # noqa: E501
+    skills_evaluate.add_argument("--approve", action="store_true", help="explicit approval for this evaluation run only (critical tools remain denied)")  # noqa: E501
+    skills_evaluate.add_argument("--config", metavar="PATH", default=None, help="configuration file to use")  # noqa: E501
+    skills_evaluate.add_argument("--json", action="store_true", help="machine-readable output")  # noqa: E501
+    skills_evaluations = skills_sub.add_parser(
+        "evaluations", help="list stored evaluation evidence for a skill"
+    )
+    skills_evaluations.add_argument("skill_id", metavar="SKILL_ID", help="skill id or exact name")  # noqa: E501
+    skills_evaluations.add_argument("--limit", type=int, default=20, metavar="N", help="maximum entries (default 20)")  # noqa: E501
+    skills_evaluations.add_argument("--config", metavar="PATH", default=None, help="configuration file to use")  # noqa: E501
+    skills_evaluations.add_argument("--json", action="store_true", help="machine-readable output")  # noqa: E501
+    skills_versions = skills_sub.add_parser(
+        "versions", help="list saved definition versions for a skill"
+    )
+    skills_versions.add_argument("skill_id", metavar="SKILL_ID", help="skill id or exact name")  # noqa: E501
+    skills_versions.add_argument("--config", metavar="PATH", default=None, help="configuration file to use")  # noqa: E501
+    skills_versions.add_argument("--json", action="store_true", help="machine-readable output")  # noqa: E501
+    skills_update = skills_sub.add_parser(
+        "update", help="replace a skill definition (creates a new stored version)"
+    )
+    skills_update.add_argument("skill_id", metavar="SKILL_ID", help="skill id or exact name")  # noqa: E501
+    skills_update.add_argument("--file", metavar="PATH", required=True, help="updated skill definition file")  # noqa: E501
+    skills_update.add_argument("--note", metavar="TEXT", default="", help="short version note (redacted, bounded)")  # noqa: E501
+    skills_update.add_argument("--config", metavar="PATH", default=None, help="configuration file to use")  # noqa: E501
+    skills_update.add_argument("--json", action="store_true", help="machine-readable output")  # noqa: E501
+    skills_rollback = skills_sub.add_parser(
+        "rollback", help="restore a prior skill definition version as a new version"
+    )
+    skills_rollback.add_argument("skill_id", metavar="SKILL_ID", help="skill id or exact name")  # noqa: E501
+    skills_rollback.add_argument("--to", type=int, required=True, metavar="N", help="version number to restore")  # noqa: E501
+    skills_rollback.add_argument("--config", metavar="PATH", default=None, help="configuration file to use")  # noqa: E501
+    skills_rollback.add_argument("--json", action="store_true", help="machine-readable output")  # noqa: E501
 
     telegram_parser = subparsers.add_parser("telegram", help="remote chat bridge commands")
     telegram_sub = telegram_parser.add_subparsers(dest="telegram_command", metavar="SUBCOMMAND")
@@ -2985,18 +3035,29 @@ def _cmd_skills_remove(args: argparse.Namespace) -> int:
     return EXIT_FAILURE
 
 
-def _cmd_skills_run(args: argparse.Namespace) -> int:
+def _parse_skill_params(
+    args: argparse.Namespace, definition: dict[str, Any]
+) -> dict[str, Any]:
+    """Parse --params JSON and repeatable --param KEY=VALUE for a skill."""
     params: dict[str, Any] = {}
     if args.params is not None:
         try:
             parsed = json.loads(args.params)
         except json.JSONDecodeError as exc:
-            print(f"greatsage skills run: --params is not valid JSON: {exc}", file=sys.stderr)
-            return EXIT_INVALID
+            raise SkillValidationError(f"--params is not valid JSON: {exc}") from exc
         if not isinstance(parsed, dict):
-            print("greatsage skills run: --params must be a JSON object", file=sys.stderr)
-            return EXIT_INVALID
+            raise SkillValidationError("--params must be a JSON object")
         params.update(parsed)
+    for item in args.param or []:
+        if "=" not in item:
+            raise SkillValidationError("--param must be KEY=VALUE")
+        key, raw = item.split("=", 1)
+        key = key.strip()
+        params[key] = _coerce_skill_param(definition, key, raw)
+    return params
+
+
+def _cmd_skills_run(args: argparse.Namespace) -> int:
     try:
         runtime = _runtime_from_args(args)
     except ConfigurationError as exc:
@@ -3011,20 +3072,7 @@ def _cmd_skills_run(args: argparse.Namespace) -> int:
                     file=sys.stderr,
                 )
                 return EXIT_FAILURE
-            for item in args.param or []:
-                if "=" not in item:
-                    print(
-                        "greatsage skills run: --param must be KEY=VALUE",
-                        file=sys.stderr,
-                    )
-                    return EXIT_INVALID
-                key, raw = item.split("=", 1)
-                key = key.strip()
-                try:
-                    params[key] = _coerce_skill_param(definition, key, raw)
-                except SkillValidationError as exc:
-                    print(f"greatsage skills run: {exc}", file=sys.stderr)
-                    return EXIT_INVALID
+            params = _parse_skill_params(args, definition)
             report = runtime.skills.run(
                 str(definition.get("id")), params, approved=args.approve
             )
@@ -3052,6 +3100,317 @@ def _cmd_skills_run(args: argparse.Namespace) -> int:
     if data.get("summary"):
         print(f"  summary  {data['summary']}")
     return EXIT_OK if success else EXIT_FAILURE
+
+
+def _cmd_skills_propose(args: argparse.Namespace) -> int:
+    try:
+        runtime = _runtime_from_args(args)
+    except ConfigurationError as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_INVALID
+    try:
+        try:
+            suggestions = runtime.agent.trace_suggestions()
+            if not suggestions.get("available"):
+                detail = suggestions.get("detail") or "agent trace history unavailable"
+                print(f"greatsage skills propose: {detail}", file=sys.stderr)
+                return EXIT_FAILURE
+            result = runtime.skills.propose(suggestions.get("suggestions") or [])
+        except SkillValidationError as exc:
+            print(f"greatsage skills propose: {exc}", file=sys.stderr)
+            return EXIT_INVALID
+        except SkillUnavailableError as exc:
+            print(f"greatsage skills propose: {exc}", file=sys.stderr)
+            return EXIT_FAILURE
+        except SageError as exc:
+            print(f"greatsage skills propose: {exc}", file=sys.stderr)
+            return EXIT_FAILURE
+    finally:
+        asyncio.run(runtime.stop())
+    written: list[str] = []
+    existing: list[str] = []
+    if args.out:
+        import yaml
+
+        out_dir = Path(args.out)
+        try:
+            out_dir.mkdir(parents=True, exist_ok=True)
+            for proposal in result["proposals"]:
+                target = out_dir / f"{proposal['id']}.yaml"
+                if target.exists():
+                    existing.append(str(target))
+                    continue
+                with target.open("x", encoding="utf-8") as handle:
+                    handle.write(yaml.safe_dump(proposal, sort_keys=False))
+                written.append(str(target))
+        except OSError as exc:
+            print(f"greatsage skills propose: cannot write drafts: {exc}", file=sys.stderr)
+            return EXIT_FAILURE
+    payload = dict(result)
+    if args.out:
+        payload["written"] = written
+        payload["existing"] = existing
+    if args.json:
+        print(json.dumps(payload, indent=2))
+        return EXIT_OK
+    print("Great Sage Skill Proposals (drafts only; nothing saved automatically)")
+    proposals = result.get("proposals") or []
+    if not proposals:
+        print("  no draftable repeated tool sequences found")
+    for proposal in proposals:
+        params = ", ".join(
+            str(p.get("name", "-")) for p in proposal.get("parameters", [])
+        ) or "none"
+        metadata = proposal.get("metadata", {})
+        sequence = " -> ".join(str(t) for t in metadata.get("tool_ids", []))
+        print(
+            f"  {proposal.get('id', '-')}  runs={metadata.get('supporting_runs', '-')}  "
+            f"risk={proposal.get('max_risk', '-')}  {sequence}"
+        )
+        print(f"    name: {proposal.get('name', '')}")
+        print(f"    params: {params}")
+    for item in result.get("skipped") or []:
+        joined = " -> ".join(str(t) for t in item.get("tool_ids", []))
+        print(f"  skipped {joined}: {item.get('reason', '')}")
+    for path in written:
+        print(f"  wrote {path}")
+    for path in existing:
+        print(f"  kept existing {path}")
+    return EXIT_OK
+
+
+def _cmd_skills_evaluate(args: argparse.Namespace) -> int:
+    try:
+        runtime = _runtime_from_args(args)
+    except ConfigurationError as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_INVALID
+    try:
+        try:
+            definition = _resolve_skill_ref(runtime.skills, args.skill_id)
+            if definition is None:
+                print(
+                    f"greatsage skills evaluate: unknown skill: {args.skill_id}",
+                    file=sys.stderr,
+                )
+                return EXIT_FAILURE
+            params = _parse_skill_params(args, definition)
+            evaluation = runtime.skills.evaluate(
+                str(definition.get("id")), params, approved=args.approve
+            )
+        except SkillValidationError as exc:
+            print(f"greatsage skills evaluate: {exc}", file=sys.stderr)
+            return EXIT_INVALID
+        except SkillUnavailableError as exc:
+            print(f"greatsage skills evaluate: {exc}", file=sys.stderr)
+            return EXIT_FAILURE
+        except SageError as exc:
+            print(f"greatsage skills evaluate: {exc}", file=sys.stderr)
+            return EXIT_FAILURE
+    finally:
+        asyncio.run(runtime.stop())
+    passed = bool(evaluation.get("passed"))
+    if args.json:
+        print(json.dumps(evaluation, indent=2))
+        return EXIT_OK if passed else EXIT_FAILURE
+    print("Great Sage Skill Evaluation")
+    print(f"  evaluation_id {evaluation.get('evaluation_id', '-')}")
+    print(
+        f"  skill         {evaluation.get('skill_id', '-')} "
+        f"(version {evaluation.get('skill_version', '-')})"
+    )
+    print(f"  task_id       {evaluation.get('task_id', '-')}")
+    print(f"  state         {evaluation.get('state', '-')}")
+    print(f"  passed        {passed}")
+    print(
+        f"  steps         {evaluation.get('completed_steps', 0)}/"
+        f"{evaluation.get('total_steps', 0)} "
+        f"(failed {evaluation.get('failed_steps', 0)})"
+    )
+    for item in evaluation.get("display_only_criteria", []):
+        print(
+            f"  criteria (display only) step {item.get('sequence', '-')} "
+            f"[{item.get('tool_id', '-')}]: {item.get('text', '')}"
+        )
+    return EXIT_OK if passed else EXIT_FAILURE
+
+
+def _cmd_skills_evaluations(args: argparse.Namespace) -> int:
+    try:
+        runtime = _runtime_from_args(args)
+    except ConfigurationError as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_INVALID
+    try:
+        try:
+            definition = _resolve_skill_ref(runtime.skills, args.skill_id)
+            if definition is None:
+                print(
+                    f"greatsage skills evaluations: unknown skill: {args.skill_id}",
+                    file=sys.stderr,
+                )
+                return EXIT_FAILURE
+            items = runtime.skills.evaluations(
+                str(definition.get("id")), limit=args.limit
+            )
+        except SkillValidationError as exc:
+            print(f"greatsage skills evaluations: {exc}", file=sys.stderr)
+            return EXIT_INVALID
+        except SkillUnavailableError as exc:
+            print(f"greatsage skills evaluations: {exc}", file=sys.stderr)
+            return EXIT_FAILURE
+        except SageError as exc:
+            print(f"greatsage skills evaluations: {exc}", file=sys.stderr)
+            return EXIT_FAILURE
+    finally:
+        asyncio.run(runtime.stop())
+    if args.json:
+        print(json.dumps(items, indent=2))
+        return EXIT_OK
+    print("Great Sage Skill Evaluations")
+    if not items:
+        print("  (none)")
+    for item in items:
+        print(
+            f"  {item.get('evaluation_id', '-')}  v{item.get('skill_version', '-')}  "
+            f"state={item.get('state', '-')}  passed={item.get('passed', False)}  "
+            f"steps={item.get('completed_steps', 0)}/{item.get('total_steps', 0)}  "
+            f"{item.get('created_at', '')}"
+        )
+    return EXIT_OK
+
+
+def _cmd_skills_versions(args: argparse.Namespace) -> int:
+    try:
+        runtime = _runtime_from_args(args)
+    except ConfigurationError as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_INVALID
+    try:
+        try:
+            definition = _resolve_skill_ref(runtime.skills, args.skill_id)
+            if definition is None:
+                print(
+                    f"greatsage skills versions: unknown skill: {args.skill_id}",
+                    file=sys.stderr,
+                )
+                return EXIT_FAILURE
+            items = runtime.skills.versions(str(definition.get("id")))
+        except SkillValidationError as exc:
+            print(f"greatsage skills versions: {exc}", file=sys.stderr)
+            return EXIT_INVALID
+        except SkillUnavailableError as exc:
+            print(f"greatsage skills versions: {exc}", file=sys.stderr)
+            return EXIT_FAILURE
+        except SageError as exc:
+            print(f"greatsage skills versions: {exc}", file=sys.stderr)
+            return EXIT_FAILURE
+    finally:
+        asyncio.run(runtime.stop())
+    if args.json:
+        print(json.dumps(items, indent=2))
+        return EXIT_OK
+    print("Great Sage Skill Versions")
+    if not items:
+        print("  (none)")
+    for item in items:
+        note = f"  {item.get('note', '')}" if item.get("note") else ""
+        print(
+            f"  v{item.get('version', '-')}  {item.get('created_at', '')}{note}"
+        )
+    return EXIT_OK
+
+
+def _cmd_skills_update(args: argparse.Namespace) -> int:
+    import yaml
+
+    path = Path(args.file)
+    try:
+        raw_text = path.read_text(encoding="utf-8")
+        definition = yaml.safe_load(raw_text)
+    except OSError as exc:
+        print(f"greatsage skills update: cannot read {path}: {exc}", file=sys.stderr)
+        return EXIT_INVALID
+    except yaml.YAMLError as exc:
+        print(f"greatsage skills update: invalid YAML: {exc}", file=sys.stderr)
+        return EXIT_INVALID
+    if not isinstance(definition, dict):
+        print("greatsage skills update: definition must be a mapping", file=sys.stderr)
+        return EXIT_INVALID
+    try:
+        runtime = _runtime_from_args(args)
+    except ConfigurationError as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_INVALID
+    try:
+        try:
+            resolved = _resolve_skill_ref(runtime.skills, args.skill_id)
+            if resolved is None:
+                print(
+                    f"greatsage skills update: unknown skill: {args.skill_id}",
+                    file=sys.stderr,
+                )
+                return EXIT_FAILURE
+            data = runtime.skills.update_skill(
+                str(resolved.get("id")), definition, note=args.note or ""
+            )
+        except SkillValidationError as exc:
+            print(f"greatsage skills update: {exc}", file=sys.stderr)
+            return EXIT_INVALID
+        except SkillUnavailableError as exc:
+            print(f"greatsage skills update: {exc}", file=sys.stderr)
+            return EXIT_FAILURE
+        except SageError as exc:
+            print(f"greatsage skills update: {exc}", file=sys.stderr)
+            return EXIT_FAILURE
+    finally:
+        asyncio.run(runtime.stop())
+    if args.json:
+        print(json.dumps(data, indent=2))
+        return EXIT_OK
+    print(
+        f"Updated skill {data.get('id', args.skill_id)} ({data.get('name', '')}) "
+        f"to version {data.get('version', '-')} with "
+        f"{len(data.get('steps', []))} step(s), max risk {data.get('max_risk', '-')}."
+    )
+    return EXIT_OK
+
+
+def _cmd_skills_rollback(args: argparse.Namespace) -> int:
+    try:
+        runtime = _runtime_from_args(args)
+    except ConfigurationError as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_INVALID
+    try:
+        try:
+            resolved = _resolve_skill_ref(runtime.skills, args.skill_id)
+            if resolved is None:
+                print(
+                    f"greatsage skills rollback: unknown skill: {args.skill_id}",
+                    file=sys.stderr,
+                )
+                return EXIT_FAILURE
+            data = runtime.skills.rollback(str(resolved.get("id")), to=args.to)
+        except SkillValidationError as exc:
+            print(f"greatsage skills rollback: {exc}", file=sys.stderr)
+            return EXIT_INVALID
+        except SkillUnavailableError as exc:
+            print(f"greatsage skills rollback: {exc}", file=sys.stderr)
+            return EXIT_FAILURE
+        except SageError as exc:
+            print(f"greatsage skills rollback: {exc}", file=sys.stderr)
+            return EXIT_FAILURE
+    finally:
+        asyncio.run(runtime.stop())
+    if args.json:
+        print(json.dumps(data, indent=2))
+        return EXIT_OK
+    print(
+        f"Rolled back skill {data.get('id', args.skill_id)} to version "
+        f"{data.get('restored_from', args.to)} as new version {data.get('version', '-')}."
+    )
+    return EXIT_OK
 
 
 def _cmd_skills_health(args: argparse.Namespace) -> int:
@@ -4655,8 +5014,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_skills_run(args)
         if args.skills_command == "health":
             return _cmd_skills_health(args)
+        if args.skills_command == "propose":
+            return _cmd_skills_propose(args)
+        if args.skills_command == "evaluate":
+            return _cmd_skills_evaluate(args)
+        if args.skills_command == "evaluations":
+            return _cmd_skills_evaluations(args)
+        if args.skills_command == "versions":
+            return _cmd_skills_versions(args)
+        if args.skills_command == "update":
+            return _cmd_skills_update(args)
+        if args.skills_command == "rollback":
+            return _cmd_skills_rollback(args)
         parser.error(
-            "skills requires a subcommand: create, list, get, remove, run, health"
+            "skills requires a subcommand: create, list, get, remove, run, health, "
+            "propose, evaluate, evaluations, versions, update, rollback"
         )
     if args.command == "telegram":
         if args.telegram_command == "health":

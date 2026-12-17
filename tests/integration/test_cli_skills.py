@@ -4,11 +4,14 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 import yaml
 
+from greatsage.agent.history import AgentRunStore
+from greatsage.agent.models import AgentResult, AgentState, AgentStep, ToolCall
 from greatsage.cli import EXIT_FAILURE, EXIT_INVALID, EXIT_OK, main
 
 
@@ -88,6 +91,46 @@ def _skill_file(tmp_path: Path, *, write_step: bool = False) -> Path:
     path = tmp_path / ("write_skill.yaml" if write_step else "list_skill.yaml")
     path.write_text(yaml.safe_dump(data), encoding="utf-8")
     return path
+
+
+def _seed_runs(tmp_path: Path, tool_ids: list[str], count: int = 2) -> None:
+    """Write completed metadata-only agent runs with an ordered tool sequence."""
+    store = AgentRunStore(tmp_path / "data" / "sage-agent-runs.db")
+    store.initialize()
+    try:
+        for index in range(count):
+            started = datetime(2026, 12, 16, 0, index, tzinfo=UTC)
+            step = AgentStep(
+                sequence=1,
+                state=AgentState.COMPLETED,
+                started_at=started,
+                tool_calls=tuple(
+                    ToolCall(
+                        id=f"call_{index}_{position}",
+                        tool_id=tool_id,
+                        sequence=position,
+                    )
+                    for position, tool_id in enumerate(tool_ids, start=1)
+                ),
+            )
+            result = AgentResult(
+                task_id=f"task_promote_{index}",
+                session_id=None,
+                state=AgentState.COMPLETED,
+                steps=(step,),
+                tool_calls=len(tool_ids),
+                provider="local",
+                model="test-model",
+            )
+            store.record(
+                result,
+                source="cli",
+                prompt_length=10,
+                started_at=started,
+                finished_at=started,
+            )
+    finally:
+        store.close()
 
 
 def test_skills_cli_create_list_get_run_remove(
@@ -231,6 +274,183 @@ def test_skills_cli_invalid_definitions_and_disabled(
     assert code == EXIT_FAILURE
     out = capsys.readouterr().out
     assert "disabled" in out
+
+
+def test_skills_cli_propose_without_history_is_empty_and_read_only(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cfg = _write_config(tmp_path)
+    code = main(["skills", "propose", "--config", str(cfg), "--json"])
+    assert code == EXIT_OK
+    data = json.loads(capsys.readouterr().out)
+    assert data["proposals"] == []
+    assert data["skipped"] == []
+
+    code = main(["skills", "list", "--config", str(cfg), "--json"])
+    assert code == EXIT_OK
+    assert json.loads(capsys.readouterr().out) == []
+
+
+def test_skills_cli_propose_evaluate_versions_and_rollback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cfg = _write_config(tmp_path)
+    ws = (tmp_path / "workspace").as_posix()
+    _seed_runs(tmp_path, ["filesystem.list", "system.info"], count=2)
+    drafts = tmp_path / "drafts"
+
+    code = main(
+        ["skills", "propose", "--out", str(drafts), "--config", str(cfg), "--json"]
+    )
+    assert code == EXIT_OK
+    proposed = json.loads(capsys.readouterr().out)
+    assert len(proposed["proposals"]) == 1
+    assert proposed["skipped"] == []
+    draft = proposed["proposals"][0]
+    assert draft["metadata"]["supporting_runs"] == 2
+    assert [step["tool_id"] for step in draft["steps"]] == [
+        "filesystem.list",
+        "system.info",
+    ]
+    assert {p["name"] for p in draft["parameters"]} == {"s1_path"}
+    draft_path = Path(proposed["written"][0])
+    assert draft_path.exists()
+
+    # A second run never overwrites an existing draft file.
+    code = main(
+        ["skills", "propose", "--out", str(drafts), "--config", str(cfg), "--json"]
+    )
+    assert code == EXIT_OK
+    again = json.loads(capsys.readouterr().out)
+    assert again["written"] == []
+    assert again["existing"] == [str(draft_path)]
+
+    code = main(
+        ["skills", "create", "--file", str(draft_path), "--config", str(cfg), "--json"]
+    )
+    assert code == EXIT_OK
+    created = json.loads(capsys.readouterr().out)
+    skill_id = created["id"]
+    assert skill_id == draft["id"]
+
+    code = main(
+        [
+            "skills",
+            "evaluate",
+            skill_id,
+            "--param",
+            f"s1_path={ws}",
+            "--config",
+            str(cfg),
+            "--json",
+        ]
+    )
+    assert code == EXIT_OK
+    evaluation = json.loads(capsys.readouterr().out)
+    assert evaluation["passed"] is True
+    assert evaluation["state"] == "completed"
+    assert evaluation["skill_version"] == 1
+    assert evaluation["completed_steps"] == 2
+    assert all("output" not in step for step in evaluation["steps"])
+    assert ws not in json.dumps(evaluation)
+
+    code = main(
+        ["skills", "evaluations", skill_id, "--config", str(cfg), "--json"]
+    )
+    assert code == EXIT_OK
+    stored = json.loads(capsys.readouterr().out)
+    assert len(stored) == 1
+    assert stored[0]["evaluation_id"] == evaluation["evaluation_id"]
+
+    code = main(["skills", "versions", skill_id, "--config", str(cfg), "--json"])
+    assert code == EXIT_OK
+    assert [item["version"] for item in json.loads(capsys.readouterr().out)] == [1]
+
+    updated = yaml.safe_load(draft_path.read_text(encoding="utf-8"))
+    updated["description"] = "Updated by the CLI test."
+    updated_path = tmp_path / "updated.yaml"
+    updated_path.write_text(yaml.safe_dump(updated), encoding="utf-8")
+    code = main(
+        [
+            "skills",
+            "update",
+            skill_id,
+            "--file",
+            str(updated_path),
+            "--note",
+            "second definition",
+            "--config",
+            str(cfg),
+            "--json",
+        ]
+    )
+    assert code == EXIT_OK
+    changed = json.loads(capsys.readouterr().out)
+    assert changed["version"] == 2
+    assert changed["description"] == "Updated by the CLI test."
+
+    code = main(["skills", "versions", skill_id, "--config", str(cfg), "--json"])
+    assert code == EXIT_OK
+    versions = json.loads(capsys.readouterr().out)
+    assert [item["version"] for item in versions] == [1, 2]
+    assert versions[1]["note"] == "second definition"
+
+    code = main(
+        ["skills", "rollback", skill_id, "--to", "1", "--config", str(cfg), "--json"]
+    )
+    assert code == EXIT_OK
+    rolled = json.loads(capsys.readouterr().out)
+    assert rolled["version"] == 3
+    assert rolled["restored_from"] == 1
+    assert rolled["description"] == draft["description"]
+
+    code = main(["skills", "get", skill_id, "--config", str(cfg), "--json"])
+    assert code == EXIT_OK
+    assert json.loads(capsys.readouterr().out)["description"] == draft["description"]
+
+    code = main(
+        ["skills", "rollback", skill_id, "--to", "99", "--config", str(cfg)]
+    )
+    assert code == EXIT_INVALID
+    assert "no version 99" in capsys.readouterr().err
+
+
+def test_skills_cli_evaluate_requires_approval_for_medium_step(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cfg = _write_config(tmp_path)
+    skill_file = _skill_file(tmp_path, write_step=True)
+    ws = (tmp_path / "workspace").as_posix()
+    code = main(["skills", "create", "--file", str(skill_file), "--config", str(cfg), "--json"])
+    assert code == EXIT_OK
+    skill_id = json.loads(capsys.readouterr().out)["id"]
+
+    params = ["--param", f"root={ws}", "--param", "text=hello"]
+    code = main(
+        ["skills", "evaluate", skill_id, *params, "--config", str(cfg), "--json"]
+    )
+    assert code == EXIT_FAILURE
+    denied = json.loads(capsys.readouterr().out)
+    assert denied["passed"] is False
+    assert denied["state"] == "failed"
+    assert not (tmp_path / "workspace" / "note.txt").exists()
+
+    code = main(
+        [
+            "skills",
+            "evaluate",
+            skill_id,
+            *params,
+            "--approve",
+            "--config",
+            str(cfg),
+            "--json",
+        ]
+    )
+    assert code == EXIT_OK
+    approved = json.loads(capsys.readouterr().out)
+    assert approved["passed"] is True
+    assert (tmp_path / "workspace" / "note.txt").read_text(encoding="utf-8") == "hello"
 
 
 def test_skills_cli_bad_params(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

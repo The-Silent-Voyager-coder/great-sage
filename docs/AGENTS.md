@@ -283,7 +283,10 @@ success rate (or comparably reliable providers differ by ≥30% in average
 duration), reliability reviews for providers under 50% completion, and
 `save_skill` hints when ≥2 completed runs share the same 2–12 tool sequence.
 Suggestions never call a model, edit configuration, or change routing — an
-operator decides whether to act.
+operator decides whether to act. `greatsage skills propose` turns those
+`save_skill` hints into deterministic draft skills (read-only; parameters
+still supplied by the operator) for explicit evaluation and versioned
+rollback via the skills CLI.
 
 `--interactive` prompts on stdin for every `ASK`-level tool call. Without it,
 the bounded agent approval window expires and denies — approval is never

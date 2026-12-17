@@ -624,12 +624,16 @@ policy tightening, audit safety.
 ### Skills and standing-watch schedules (post-Phase 10)
 
 `greatsage/skills/` adds a local catalog of compiled procedures (`models.py`,
-`compiler.py`, `sqlite_repository.py`, `service.py`). `SkillsService` depends
-on `ToolService` (for the registry and policy) and `TaskService`; compiling
-renders parameters into a READY `Plan`, and execution calls
-`TaskService.run(plan, task_id=..., approved=...)`, so every step crosses
-`ToolService.execute`. `--approve` installs the normal task-scoped provider,
-never a global auto-approval. See `docs/SKILLS.md`.
+`compiler.py`, `promotion.py`, `sqlite_repository.py`, `service.py`).
+`SkillsService` depends on `ToolService` (for the registry and policy) and
+`TaskService`; compiling renders parameters into a READY `Plan`, and
+execution calls `TaskService.run(plan, task_id=..., approved=...)`, so every
+step crosses `ToolService.execute`. `--approve` installs the normal
+task-scoped provider, never a global auto-approval. A2 promotion adds
+read-only trace-to-draft proposals, an evaluation record derived from
+`TaskReport` (no arguments or outputs), and immutable version snapshots with
+`skills rollback ID --to N` restoring a prior definition as a new version
+(schema v2; side-effect reversal is out of scope). See `docs/SKILLS.md`.
 
 Scheduler kinds `skill` and `agent` run standing-watch jobs via
 `make_skill_handler` / `make_agent_handler`. `ToolRequest.allowed_tools`

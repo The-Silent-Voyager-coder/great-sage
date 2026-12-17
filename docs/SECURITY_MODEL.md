@@ -433,6 +433,16 @@ The MCP server is another client of the tool pipeline, not another authority:
   in the task record (same as plan/task execution) and remain path-checked
   and secret-argument-checked by policy. Rendered arguments still pass the
   normal validator and hooks.
+- **Promotion never adds authority.** `skills propose` is read-only over
+  metadata-only run history (ordered tool ids/counts) and saves nothing;
+  draft parameters are values the operator supplies at evaluation, never
+  recovered arguments. `skills evaluate` runs through
+  `TaskService` → `ToolService.execute` with the normal `ASK` gate;
+  `--approve` is scoped to that one evaluation task, `critical` remains
+  denied, and stored evidence carries step success/duration/redacted
+  error/state only (no parameter values, arguments, or outputs). Free-text
+  acceptance criteria are display-only. `skills rollback` restores the skill
+  definition, not side effects already performed by earlier runs.
 - **No standing approval on schedules.** Scheduler payloads containing
   `approved`/`approval` are rejected. Agent watch jobs run with
   `DeterministicApprovalProvider(DENIED)`; skill and tool jobs run with no

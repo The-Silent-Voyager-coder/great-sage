@@ -1031,6 +1031,12 @@ class SkillsService:
     def remove(self, skill_id: str) -> dict[str, Any]: ...
     def compile(self, skill_id: str, parameters: dict[str, Any] | None = None) -> Plan: ...
     def run(self, skill_id: str, parameters: dict[str, Any] | None = None, *, approved: bool = False) -> TaskReport: ...
+    def propose(self, suggestions: Sequence[Mapping[str, Any]]) -> dict[str, Any]: ...
+    def evaluate(self, skill_id: str, parameters: dict[str, Any] | None = None, *, approved: bool = False) -> dict[str, Any]: ...
+    def evaluations(self, skill_id: str, limit: int = 20) -> list[dict[str, Any]]: ...
+    def update_skill(self, skill_id: str, definition: dict[str, Any] | Skill, *, note: str = "") -> dict[str, Any]: ...
+    def rollback(self, skill_id: str, *, to: int) -> dict[str, Any]: ...
+    def versions(self, skill_id: str) -> list[dict[str, Any]]: ...
     def allowed_tool_ids(self, skill_id: str) -> tuple[str, ...]: ...
     def health(self) -> dict[str, Any]: ...
 ```
@@ -1045,6 +1051,15 @@ Rules:
   `TaskService.run` → `ToolService.execute`. No direct tool invocation.
 - `approved=True` installs the task-scoped approval provider for that run
   only; critical tools stay denied.
+- Trace-to-skill promotion (A2): `propose` renders deterministic drafts from
+  advisory `save_skill` hints without saving or executing; `evaluate` runs
+  one compilation through `TaskService` → `ToolService.execute` and stores
+  `TaskReport`-derived evidence (step success/duration/redacted error/state
+  only; no arguments/outputs; free-text acceptance criteria are display-only,
+  never auto-passed); `update_skill`/`rollback` maintain immutable
+  `skill_versions` rows and restore a prior definition as a new version
+  (side-effect reversal is out of scope). Schema v2 migrates v1 databases in
+  place and backfills version 1 snapshots.
 
 Scheduler schedule kinds now include `skill` and `agent` in addition to
 `briefing` and `tool`:
@@ -1065,6 +1080,13 @@ greatsage skills create --file PATH [--config PATH] [--json]
 greatsage skills list|get|remove|health [--config PATH] [--json]
 greatsage skills run SKILL_ID [--param KEY=VALUE ...] [--params JSON]
         [--approve] [--config PATH] [--json]
+greatsage skills propose [--out DIR] [--config PATH] [--json]
+greatsage skills evaluate SKILL_ID [--param KEY=VALUE ...] [--params JSON]
+        [--approve] [--config PATH] [--json]
+greatsage skills evaluations SKILL_ID [--limit N] [--config PATH] [--json]
+greatsage skills versions SKILL_ID [--config PATH] [--json]
+greatsage skills update SKILL_ID --file PATH [--note TEXT] [--config PATH] [--json]
+greatsage skills rollback SKILL_ID --to N [--config PATH] [--json]
 greatsage schedule add --kind skill --skill SKILL_ID [--params JSON]
         [--allowed-tools a,b] [--quiet-hours HH:MM-HH:MM]
 greatsage schedule add --kind agent --prompt TEXT [--max-steps N]

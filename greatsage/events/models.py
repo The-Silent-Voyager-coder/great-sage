@@ -116,6 +116,9 @@ TELEGRAM_REPLIED = "TelegramReplied"
 # Compiled procedure catalog (skills)
 SKILL_CREATED = "SkillCreated"
 SKILL_REMOVED = "SkillRemoved"
+SKILL_UPDATED = "SkillUpdated"
+SKILL_ROLLED_BACK = "SkillRolledBack"
+SKILL_EVALUATED = "SkillEvaluated"
 SKILL_RUN_STARTED = "SkillRunStarted"
 SKILL_RUN_COMPLETED = "SkillRunCompleted"
 SKILL_RUN_FAILED = "SkillRunFailed"
@@ -206,6 +209,9 @@ DOCUMENTED_EVENT_TYPES: frozenset[str] = frozenset(
         TELEGRAM_REPLIED,
         SKILL_CREATED,
         SKILL_REMOVED,
+        SKILL_UPDATED,
+        SKILL_ROLLED_BACK,
+        SKILL_EVALUATED,
         SKILL_RUN_STARTED,
         SKILL_RUN_COMPLETED,
         SKILL_RUN_FAILED,

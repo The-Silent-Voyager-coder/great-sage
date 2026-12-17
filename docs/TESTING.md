@@ -548,3 +548,27 @@ Coverage:
   clean at 173 source files. Live smoke: `vision.ocr` through
   `greatsage tools execute` recognized a generated 640x180 BMP in ~0.8 s
   (`backend=windows`, `en-US`); `list_monitors()` returned the local display.
+
+## 6s. Trace-to-skill promotion baseline (A2)
+
+- `tests/unit/skills/test_skills_promotion.py`: deterministic typed drafts
+  from advisory `save_skill` hints, integer/string parameter mapping,
+  deduplication, and honest skips (fewer than 2 runs, unknown tool,
+  array-argument tools that typed parameters cannot represent, configured
+  `max_steps`); proposing saves nothing and runs no tool.
+- `tests/unit/skills/test_skills_repository.py`: immutable version rows,
+  update and name-conflict handling, restoring a prior snapshot, cascade on
+  remove, evaluation storage/order/limits, and v1→v2 migration with a
+  backfilled version-1 snapshot.
+- `tests/unit/skills/test_skills_service.py`: read-only propose; evaluate
+  evidence produced through `TaskService` → `ToolService.execute`;
+  deterministic criteria scored from step success while free-text acceptance
+  criteria stay display-only; secret-shaped step errors redacted; outputs and
+  parameter values absent from stored evidence/events; update/rollback event
+  and version history.
+- `tests/integration/test_cli_skills.py`: `propose` (empty and seeded
+  history, `--out` never overwrites), create from draft, `evaluate`,
+  `evaluations`, `versions`, `update`, `rollback`, and medium-step
+  evaluation requiring explicit per-run `--approve`.
+- Full suite: 1,978 collected (1,975 passed, 3 skipped) under `.venv`;
+  `ruff` + `mypy` clean at 174 source files; config validates.

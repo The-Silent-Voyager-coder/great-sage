@@ -9,7 +9,11 @@ import pytest
 
 from greatsage.exceptions import SkillValidationError
 from greatsage.skills.models import ParameterType, Skill, SkillParameter, SkillStep
-from greatsage.skills.sqlite_repository import SCHEMA_VERSION, SqliteSkillRepository
+from greatsage.skills.sqlite_repository import (
+    MIGRATIONS,
+    SCHEMA_VERSION,
+    SqliteSkillRepository,
+)
 from greatsage.tools.models import ToolRisk
 
 
@@ -121,5 +125,144 @@ def test_stored_json_is_utf8_safe(tmp_path: Path) -> None:
         assert row is not None and "ścieżki" in row[0]
         got = repo.get(skill.id)
         assert got is not None and got.description == skill.description
+    finally:
+        repo.close()
+
+
+def test_versions_recorded_and_old_definition_restorable(tmp_path: Path) -> None:
+    repo = SqliteSkillRepository(tmp_path / "skills.db")
+    repo.initialize()
+    try:
+        skill = _skill()
+        repo.add(skill)
+        versions = repo.list_versions(skill.id)
+        assert [(v.version, v.note) for v in versions] == [(1, "created")]
+
+        changed = _skill(
+            id=skill.id,
+            description="Changed description.",
+            created_at=skill.created_at,
+        )
+        assert repo.update(changed, note="second definition") == 2
+        stored = repo.get(skill.id)
+        assert stored is not None and stored.description == "Changed description."
+        assert [v.version for v in repo.list_versions(skill.id)] == [1, 2]
+
+        original = repo.get_version(skill.id, 1)
+        assert original is not None
+        assert original.description == "List a directory safely."
+        assert original.steps[0].arguments == {"path": "{{root}}"}
+        assert repo.get_version(skill.id, 99) is None
+
+        with pytest.raises(SkillValidationError, match="not found"):
+            repo.update(_skill(id="skill_missing", description="x"))
+    finally:
+        repo.close()
+
+
+def test_update_name_conflict_and_cascade_on_remove(tmp_path: Path) -> None:
+    repo = SqliteSkillRepository(tmp_path / "skills.db")
+    repo.initialize()
+    try:
+        first = _skill("First")
+        second = _skill("Second")
+        repo.add(first)
+        repo.add(second)
+        with pytest.raises(SkillValidationError, match="already exists"):
+            repo.update(_skill(id=first.id, name="Second"))
+
+        report = {
+            "evaluation_id": "eval_1",
+            "skill_id": first.id,
+            "skill_version": 1,
+            "created_at": "2026-12-16T00:00:00+00:00",
+        }
+        repo.save_evaluation(report)
+        assert repo.remove(first.id) is True
+        assert repo.list_versions(first.id) == []
+        assert repo.list_evaluations(first.id) == []
+        assert repo.get_version(first.id, 1) is None
+    finally:
+        repo.close()
+
+
+def test_evaluations_saved_and_listed_newest_first(tmp_path: Path) -> None:
+    repo = SqliteSkillRepository(tmp_path / "skills.db")
+    repo.initialize()
+    try:
+        skill = _skill()
+        repo.add(skill)
+        for index in range(3):
+            repo.save_evaluation(
+                {
+                    "evaluation_id": f"eval_{index}",
+                    "skill_id": skill.id,
+                    "skill_version": 1,
+                    "created_at": f"2026-12-16T00:00:0{index}+00:00",
+                    "passed": index == 2,
+                }
+            )
+        listed = repo.list_evaluations(skill.id)
+        assert [item["evaluation_id"] for item in listed] == [
+            "eval_2",
+            "eval_1",
+            "eval_0",
+        ]
+        assert [item["evaluation_id"] for item in repo.list_evaluations(skill.id, limit=2)] == [
+            "eval_2",
+            "eval_1",
+        ]
+        with pytest.raises(SkillValidationError, match="missing required ids"):
+            repo.save_evaluation({"skill_id": skill.id})
+    finally:
+        repo.close()
+
+
+def test_v1_database_migrates_and_backfills_version_snapshot(tmp_path: Path) -> None:
+    path = tmp_path / "skills.db"
+    skill = _skill()
+    conn = sqlite3.connect(str(path))
+    for statement in MIGRATIONS[0]:
+        conn.execute(statement)
+    conn.execute(
+        "INSERT INTO schema_meta(key, value) VALUES ('schema_version', '1')"
+    )
+    conn.execute(
+        """
+        INSERT INTO skills
+        (id, name, description, parameters, steps, max_risk,
+         created_at, updated_at, metadata)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            skill.id,
+            skill.name,
+            skill.description,
+            '[{"name": "root", "type": "string", "required": true, '
+            '"default": null, "description": "", "choices": []}]',
+            '[{"sequence": 1, "description": "list root", '
+            '"tool_id": "filesystem.list", "arguments": {"path": "{{root}}"}, '
+            '"acceptance_criteria": "", "rollback_hint": null}]',
+            "low",
+            skill.created_at.isoformat(),
+            skill.updated_at.isoformat(),
+            "{}",
+        ),
+    )
+    conn.commit()
+    conn.close()
+
+    repo = SqliteSkillRepository(path)
+    repo.initialize()
+    try:
+        health = repo.health()
+        assert health.schema_version == SCHEMA_VERSION == 2
+        assert health.migrations_current and health.schema_valid
+        versions = repo.list_versions(skill.id)
+        assert [(v.version, v.note) for v in versions] == [(1, "migrated")]
+        backfilled = repo.get_version(skill.id, 1)
+        assert backfilled is not None and backfilled.description == skill.description
+        repo.add(_skill("After migration"))
+        assert repo.count() == 2
     finally:
         repo.close()

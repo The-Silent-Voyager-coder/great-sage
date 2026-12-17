@@ -641,8 +641,23 @@ def test_intentions_logged_before_tool_execution(caplog) -> None:
         keep_last=False,
     )
     tools = FakeTools()
-    with caplog.at_level(logging.INFO, logger="greatsage.agent.orchestrator"):
-        result, _, _ = _run(intelligence, tools)
+    # Runtime startup configures the package logger with propagate=False; attach
+    # the capture handler directly so this check is independent of that state.
+    greatsage_logger = logging.getLogger("greatsage")
+    agent_logger = logging.getLogger("greatsage.agent.orchestrator")
+    saved_propagate = (greatsage_logger.propagate, agent_logger.propagate)
+    greatsage_logger.propagate = False
+    agent_logger.propagate = False
+    added = caplog.handler not in agent_logger.handlers
+    if added:
+        agent_logger.addHandler(caplog.handler)
+    try:
+        with caplog.at_level(logging.INFO, logger="greatsage.agent.orchestrator"):
+            result, _, _ = _run(intelligence, tools)
+    finally:
+        if added:
+            agent_logger.removeHandler(caplog.handler)
+        greatsage_logger.propagate, agent_logger.propagate = saved_propagate
     assert result.state is AgentState.COMPLETED
     planned = [
         record
