@@ -1,13 +1,16 @@
 """Configuration loading: defaults → YAML file → environment variables.
 
 Precedence (low → high): built-in defaults, YAML configuration file,
-environment variables (GREATSAGE_*), explicit CLI overrides (passed as arguments).
+environment variables (including the repo-root ``.env`` file when present, with
+real process variables taking precedence), explicit CLI overrides (passed as
+arguments).
 """
 
 from __future__ import annotations
 
 import copy
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,7 +25,56 @@ from greatsage.exceptions import ConfigurationError
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_PATH = REPO_ROOT / "config" / "sage.yaml"
+DOTENV_PATH = REPO_ROOT / ".env"
 CONFIG_PATH_ENV = "GREATSAGE_CONFIG_PATH"
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+
+
+def parse_dotenv(text: str) -> dict[str, str]:
+    """Parse simple ``KEY=VALUE`` lines from a .env file (no variable expansion)."""
+    values: dict[str, str] = {}
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :].lstrip()
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        if not _ENV_NAME.match(key):
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+            quote = value[0]
+            value = value[1:-1]
+            if quote == '"':
+                value = (
+                    value.replace("\\n", "\n")
+                    .replace("\\r", "\r")
+                    .replace("\\t", "\t")
+                    .replace('\\"', '"')
+                    .replace("\\\\", "\\")
+                )
+        elif " #" in value:
+            value = value.split(" #", 1)[0].rstrip()
+        values[key] = value
+    return values
+
+
+def _load_dotenv(path: Path | None = None) -> None:
+    """Load repo-root .env values into os.environ without overriding real env vars."""
+    target = DOTENV_PATH if path is None else path
+    if not target.is_file():
+        return
+    try:
+        text = target.read_text(encoding="utf-8-sig")
+    except OSError:
+        return
+    for key, value in parse_dotenv(text).items():
+        if key not in os.environ:
+            os.environ[key] = value
 
 
 @dataclass(frozen=True)
@@ -90,7 +142,11 @@ def load_config(
     Raises ConfigurationError with a precise, secret-free description on any
     invalid input (missing file, malformed YAML, schema violations).
     """
-    environment: Mapping[str, str] = os.environ if environ is None else environ
+    if environ is None:
+        _load_dotenv()
+        environment: Mapping[str, str] = os.environ
+    else:
+        environment = environ
     path = _resolve_path(config_path, environment)
 
     raw: dict[str, Any] = copy.deepcopy(DEFAULTS)

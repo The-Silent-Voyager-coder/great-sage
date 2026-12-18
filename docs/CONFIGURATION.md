@@ -82,7 +82,10 @@ Phase 1 ships the complete loader, validator, and CLI:
   (`defaults.py`, mirroring `config/sage.example.yaml`) → YAML file (selected
   by `--config PATH` or `GREATSAGE_CONFIG_PATH`, else `config/sage.yaml` if
   present) → `GREATSAGE_*` environment variables → validates → freezes into typed
-  records.
+  records. When loading with the ambient environment, a repo-root `.env` file
+  supplies missing process variables (real environment values win; explicit
+  `environ` mappings remain hermetic and never read `.env`), so provider
+  secrets such as `OPENCODE_API_KEY` work without restarting a terminal.
 - **Validation** (`greatsage/configuration/validation.py`): schema-driven; every
   problem is reported as `section.field = value, Expected: …`; unknown
   sections/fields, wrong types, bad enums, non-absolute paths, invalid

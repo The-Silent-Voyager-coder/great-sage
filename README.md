@@ -79,7 +79,7 @@ human control surface around it:
 - Setup: `scripts/install-windows.ps1` / `.cmd` local installer (venv,
   editable install, config bootstrap, Desktop launchers) and read-only
   `greatsage doctor` diagnostics.
-- Full suite: **2,103 tests collected** (2,100 passed, 3 skipped); `ruff` and
+- Full suite: **2,106 tests collected** (2,103 passed, 3 skipped); `ruff` and
   `mypy` clean (183 source files).
 
 ## Phase 4 — Tool System

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 
 import pytest
 
-from greatsage.configuration.loader import load_config
+from greatsage.configuration import loader
+from greatsage.configuration.loader import load_config, parse_dotenv
 from greatsage.configuration.model import SecurityMode
 from greatsage.exceptions import ConfigurationError
 
@@ -151,3 +153,56 @@ def test_load_config_does_not_emit_logs(
     with caplog.at_level(logging.DEBUG):
         load_config(valid_config_yaml)
     assert not caplog.records
+
+
+def test_parse_dotenv_handles_comments_quotes_and_exports() -> None:
+    parsed = parse_dotenv(
+        "# comment\n"
+        "PLAIN=value\n"
+        "export EXPORTED=yes\n"
+        'QUOTED="hello world"\n'
+        "SINGLE='literal $value'\n"
+        "COMMENTED=value # trailing comment\n"
+        "export INVALID-NAME=ignored\n"
+        "not a pair\n"
+    )
+    assert parsed == {
+        "PLAIN": "value",
+        "EXPORTED": "yes",
+        "QUOTED": "hello world",
+        "SINGLE": "literal $value",
+        "COMMENTED": "value",
+    }
+
+
+def test_load_dotenv_supplies_missing_env_and_keeps_existing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dotenv = tmp_path / ".env"
+    dotenv.write_text("DOTENV_NEW_KEY=fresh\nDOTENV_EXISTING_KEY=from-file\n", encoding="utf-8")
+    monkeypatch.setenv("DOTENV_EXISTING_KEY", "from-process")
+    monkeypatch.delenv("DOTENV_NEW_KEY", raising=False)
+    try:
+        loader._load_dotenv(dotenv)
+        assert os.environ["DOTENV_NEW_KEY"] == "fresh"
+        assert os.environ["DOTENV_EXISTING_KEY"] == "from-process"
+    finally:
+        os.environ.pop("DOTENV_NEW_KEY", None)
+
+
+def test_load_config_reads_dotenv_when_no_explicit_environ(
+    valid_config_yaml: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dotenv = tmp_path / ".env"
+    dotenv.write_text("GREATSAGE_LOGGING__LEVEL=WARNING\n", encoding="utf-8")
+    monkeypatch.setattr(loader, "DOTENV_PATH", dotenv)
+    monkeypatch.delenv("GREATSAGE_LOGGING__LEVEL", raising=False)
+    try:
+        loaded = load_config(valid_config_yaml)
+        assert loaded.config.logging.level == "WARNING"
+    finally:
+        os.environ.pop("GREATSAGE_LOGGING__LEVEL", None)
+
+    # Explicit environment mappings stay hermetic (unit tests never read .env).
+    loaded = load_config(valid_config_yaml, environ={})
+    assert loaded.config.logging.level == "DEBUG"

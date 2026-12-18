@@ -620,7 +620,7 @@ Coverage:
   composer and history targets, local-only text rendering (no `innerHTML`),
   explicit confirmation text, and client API paths; `node --check` passes on
   the generated inline script.
-- Full suite: 2,103 collected (2,100 passed, 3 skipped) under `.venv`;
+- Full suite: 2,106 collected (2,103 passed, 3 skipped) under `.venv`;
   `ruff` + `mypy` clean at 183 source files; both shipped configs validate.
 
 ## 6v. Interactive code terminal baseline (`greatsage code`)
@@ -653,3 +653,7 @@ Coverage:
   OpenCode `create_session(model=...)` wire forwarding.
 - All code-terminal tests are offline: scripted providers, temp SQLite, no
   real OpenCode server, no network, and no screen/microphone access.
+- `tests/unit/configuration/test_loader.py`: repo-root `.env` parsing
+  (comments, quotes, `export`, invalid keys) and loading into the ambient
+  environment without overriding existing process variables; explicit
+  `environ` mappings stay hermetic.
