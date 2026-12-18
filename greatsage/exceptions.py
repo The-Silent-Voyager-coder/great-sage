@@ -289,6 +289,18 @@ class ChatHistoryError(ChatError):
     """Chat history storage failed (database, schema, or unknown session)."""
 
 
+class CodeError(SageError):
+    """The interactive code terminal subsystem failed."""
+
+
+class CodeValidationError(CodeError):
+    """A code terminal input (workspace, model, prompt, command) was invalid."""
+
+
+class CodeSessionError(CodeError):
+    """Code terminal session storage failed (database, schema, or missing id)."""
+
+
 # --- Previous-generation aliases (past life: Jarvis) ---
 # Kept for backward compatibility; new code must use SageError.
 JarvisError = SageError

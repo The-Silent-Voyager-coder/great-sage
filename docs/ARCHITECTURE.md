@@ -103,6 +103,7 @@ verifies results before claiming success.
 | `security/` | Reserved (empty by design — Phase 9 ships as `tools/redaction.py` + policy tightening) | 9 (patch) |
 | `vision/` | Bounded multi-monitor capture (real GDI on Windows), local VLM grounding (Ollama, stub fallback), local Windows OCR (stub fallback), BMP change comparison, permissioned tools (`vision.ocr`, `vision.read`) | 8 |
 | `control/` | Loopback HTTP control plane: token-gated dashboard, tool-free local-history chat, pending approvals, bounded agent runs, explicit approved plan/task runs (presentation only) | 10 + trust |
+| `code/` | Interactive coding terminal: local saved sessions, Observatory theme, inline approvals; every prompt is a controlled delegation to OpenCode (presentation only) | post-10 |
 | `integration/` | Reserved (empty — OpenCode wire lives in `intelligence/opencode.py` + `delegation/`) | 5 (via 5B) |
 | `mcp/` | Local stdio MCP transport exposing a configured tool allowlist to OpenCode/other clients through `ToolService` (no bypass) | post-10 |
 | `storage/` | Local filesystem layout, archive policy (Google Drive = external archive only) | 1 |
@@ -114,6 +115,7 @@ verifies results before claiming success.
 `core` → `intelligence`, `memory`, `tools` (subsystems)
 `core` → `vision`, `voice`, `scheduler`, `telegram`, `workspace`, `planning`, `task`, `skills` (subsystems)
 `control` → `agent`, `planning`, `task`, `interface`, `chat_history`, `intelligence` (presentation/control only; chat is tool-free via `IntelligenceService.generate`; never calls a tool directly)
+`code` → `delegation`, `agent.approval_broker`, `intelligence.provider`, `tools.redaction` (presentation only: builds `DelegationRequest` values, renders progress, and answers approvals; never calls a tool or the executor directly)
 `mcp` → `tools` (transport only; never executes a tool directly)
 `intelligence/opencode.py` (the OpenCode wire) depends on provider interfaces, never the reverse.
 
@@ -673,6 +675,43 @@ OpenCode → tools/call  → ToolService.execute
   `chat --always-on --act` is a separate explicit opt-in that routes through
   the agent and a spoken approval gate, not through MCP.
 - The server writes JSON-RPC only to stdout; logs go to stderr/file logging.
+
+## 5.7 Interactive Code Terminal (post-Phase 10)
+
+`greatsage/code/` is a local presentation layer over the Phase 5B delegation
+pipeline. It adds no execution path and no authority of its own:
+
+```text
+prompt → DelegationRequest → DelegationService.delegate → DelegationManager
+       → Great Sage SecurityPolicy → inline ApprovalBroker decision
+       → OpenCode executor → bounded progress/result
+```
+
+- Every prompt is delegated: the terminal never calls `ToolService`, MCP, or
+  an executor tool directly. A delegated permission still becomes a normal
+  `ToolRequest` evaluated by `SecurityPolicy`; `ASK` pauses for an explicit
+  inline yes/no, `DENY`/`critical` remain denied, and no approval is
+  remembered between requests.
+- Each delegated permission request carries its own approval request id
+  (`<task>:permission:<executor permission id>`) so multiple executor
+  permissions in one task are decided independently instead of colliding
+  with the approval provider's one-shot decision guard.
+- The default workspace is the current directory (or `--workspace PATH`), and
+  it still passes the delegation path policy. A workspace outside approved
+  roots asks for approval; a saved workspace is revalidated on resume.
+- Model selection is a selector (`provider/model#variant`), validated in the
+  terminal and in `DelegationRequest`, then forwarded to the provider's
+  `create_session(model=...)`. It changes which model the executor session
+  uses; it does not change permissions.
+- Session history is local-only: `core.data_dir/sage-code.db` (schema v1,
+  `code_sessions`/`code_messages`, roles user/assistant/notice, redacted
+  one-line titles). Rows are created with the first transcript entry; an
+  empty launch is not saved. A newer schema is refused without touching the
+  file, and a corrupt/unavailable database degrades the terminal to an
+  in-memory store for that run. It is never read by memory or the agent loop.
+- The theme is stdlib-only ANSI (sage/gold), disabled for non-TTY output,
+  `NO_COLOR`, `TERM=dumb`, or `--no-color`; untrusted executor text and diffs
+  are control-character-stripped, secret-redacted, and bounded before render.
 
 ## 6. Event System
 

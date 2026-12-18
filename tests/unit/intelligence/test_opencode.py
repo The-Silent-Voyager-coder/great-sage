@@ -464,6 +464,20 @@ def test_create_session(opencode: OpenCodeProvider, fake_server) -> None:
     assert session_id == "sess-delegated"
 
 
+def test_create_session_forwards_model_selector(
+    opencode: OpenCodeProvider, fake_server
+) -> None:
+    fake_server.route("POST", "/api/session", 200, {"data": {"id": "sess-model"}})
+    session_id = opencode.create_session(model="opencode/muse#high")
+    assert session_id == "sess-model"
+    create_request = next(
+        r for r in fake_server.requests if r["path"].endswith("/api/session")
+    )
+    assert '"providerID": "opencode"' in create_request["body"]
+    assert '"id": "muse"' in create_request["body"]
+    assert '"variant": "high"' in create_request["body"]
+
+
 def test_send_delegation_prompt_ok(opencode: OpenCodeProvider, fake_server) -> None:
     fake_server.route("POST", "/api/session/sess-1/prompt", 200, {"data": {}})
     opencode.init()

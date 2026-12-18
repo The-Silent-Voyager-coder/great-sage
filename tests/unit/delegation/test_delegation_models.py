@@ -158,6 +158,24 @@ class TestDelegationRequest:
         with pytest.raises(DelegationValidationError, match="capabilities"):
             request.validate()
 
+    def test_model_selector_accepted(self) -> None:
+        request = DelegationRequest(
+            prompt="x",
+            working_directory=Path("C:/tmp/ws"),
+            model="opencode/muse-spark-1.3-contributor-free#high",
+        )
+        request.validate()
+
+    @pytest.mark.parametrize("model", ["", "  ", "two words", "x" * 201, "bad\nmodel"])
+    def test_invalid_model_selector_rejected(self, model: str) -> None:
+        request = DelegationRequest(
+            prompt="x",
+            working_directory=Path("C:/tmp/ws"),
+            model=model,
+        )
+        with pytest.raises(DelegationValidationError, match="model selector"):
+            request.validate()
+
 
 class TestDelegationRunStatus:
     def test_to_dict_shape(self) -> None:

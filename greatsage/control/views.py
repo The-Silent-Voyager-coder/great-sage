@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from greatsage.tools.redaction import redact_secrets
+from greatsage.tools.redaction import safe_text
 
 MAX_GOAL = 400
 MAX_DESCRIPTION = 400
@@ -56,14 +56,6 @@ def memory_detail(
             except (TypeError, ValueError):
                 view["content"] = "[unrenderable content]"
     return view
-
-
-def safe_text(value: Any, limit: int) -> str:
-    """Redact and truncate a free-text value for display."""
-    text = redact_secrets("" if value is None else str(value)) or ""
-    if len(text) > limit:
-        return text[:limit] + "... [truncated]"
-    return text
 
 
 def _optional_text(value: Any, limit: int) -> str | None:

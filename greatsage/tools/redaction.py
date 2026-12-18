@@ -14,6 +14,7 @@ this module handles secret-shaped *values*.
 from __future__ import annotations
 
 import re
+from typing import Any
 
 _PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("api_key", re.compile(r"sk-[A-Za-z0-9\-_]{16,}")),
@@ -50,3 +51,15 @@ def looks_like_secret_value(text: str) -> bool:
     if not isinstance(text, str) or not text:
         return False
     return any(pattern.search(text) is not None for _, pattern in _PATTERNS)
+
+
+def safe_text(value: Any, limit: int) -> str:
+    """Redact secret formats and truncate free text for display.
+
+    Shared by the control plane and the interactive code terminal so every
+    rendered error, summary, or diff uses the same redaction and bound.
+    """
+    text = redact_secrets("" if value is None else str(value)) or ""
+    if len(text) > limit:
+        return text[:limit] + "... [truncated]"
+    return text

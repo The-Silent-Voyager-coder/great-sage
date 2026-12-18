@@ -128,7 +128,7 @@ class DelegationProvider(Protocol):
 
     def provider_id(self) -> str: ...
 
-    def create_session(self) -> str: ...
+    def create_session(self, *, model: str | None = None) -> str: ...
 
     def send_delegation_prompt(
         self,
@@ -241,6 +241,7 @@ class DelegationManager:
             depth=request.depth,
             limits=limits,
             requested_capabilities=request.requested_capabilities,
+            model=request.model,
         )
         return self._run(task, provider, limits)
 
@@ -473,7 +474,7 @@ class DelegationManager:
                         kind="session_count",
                     )
             try:
-                session_id = provider.create_session()
+                session_id = provider.create_session(model=task.model)
             except Exception as exc:  # provider failures -> FAILED result
                 result = self._fail_result(
                     status, started, provider, task, session_id,
@@ -697,7 +698,12 @@ class DelegationManager:
             category=category,
         )
         tool_request = ToolRequest(
-            request_id=task.request_id,
+            # Each permission is its own approval decision: reusing the task
+            # request id would collide with the approval provider's one-shot
+            # decision guard and deny every permission after the first one.
+            request_id=(
+                f"{task.request_id}:permission:{permission.permission_id}"
+            )[:200],
             tool_id=tool.id,
             arguments=arguments,
             session_id=task.session_id,

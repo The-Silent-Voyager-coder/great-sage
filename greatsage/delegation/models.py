@@ -229,6 +229,7 @@ class DelegationRequest:
     requested_capabilities: tuple[str, ...] = ()
     limits: DelegationLimits | None = None
     provider: str | None = None
+    model: str | None = None
     depth: int = 0
 
     def validate(self) -> None:
@@ -244,6 +245,16 @@ class DelegationRequest:
             raise DelegationValidationError(f"delegation depth must be >= 0, got {self.depth}")
         if not all(isinstance(item, str) and bool(item) for item in self.requested_capabilities):
             raise DelegationValidationError("requested capabilities must be non-empty strings")
+        if self.model is not None:
+            if (
+                not isinstance(self.model, str)
+                or not self.model.strip()
+                or len(self.model) > 200
+                or any(ch.isspace() or ord(ch) < 32 for ch in self.model)
+            ):
+                raise DelegationValidationError(
+                    "model selector must be a non-empty token up to 200 characters"
+                )
 
 
 @dataclass(frozen=True)
@@ -259,6 +270,7 @@ class DelegationTask:
     depth: int
     limits: DelegationLimits
     requested_capabilities: tuple[str, ...] = ()
+    model: str | None = None
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     state: DelegationState = DelegationState.CREATED
 

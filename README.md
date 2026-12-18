@@ -39,6 +39,13 @@ human control surface around it:
   grouped approval cards, run-history search/state filters, pending approvals,
   bounded agent runs, explicit approved READY plan/task runs, and persisted
   recent-run metadata through the same pipeline.
+- Interactive coding terminal: `greatsage code` is a local Observatory-themed
+  terminal that delegates each prompt to OpenCode through the controlled
+  delegation layer, shows inline permission cards, supports `/status`,
+  `/model`, `/provider`, `/workspace`, `/sessions`, `/resume`, and `/diff`,
+  and keeps bounded session history in local `sage-code.db`. It is a
+  presentation front end: every approval still crosses the standard security
+  pipeline, with no standing approval and `critical` denied.
 - Local MCP bridge: `greatsage mcp serve --stdio` exposes only
   `mcp.allowed_tools` (read-only by default) through the normal
   `ToolService` policy/approval/audit pipeline; normal `greatsage chat`
@@ -72,8 +79,8 @@ human control surface around it:
 - Setup: `scripts/install-windows.ps1` / `.cmd` local installer (venv,
   editable install, config bootstrap, Desktop launchers) and read-only
   `greatsage doctor` diagnostics.
-- Full suite: **2,014 tests collected** (2,011 passed, 3 skipped); `ruff` and
-  `mypy` clean (176 source files).
+- Full suite: **2,103 tests collected** (2,100 passed, 3 skipped); `ruff` and
+  `mypy` clean (183 source files).
 
 ## Phase 4 — Tool System
 
@@ -167,6 +174,40 @@ Phase 5B adds controlled OpenCode delegation under full Great Sage authority:
 - **Tests**: 1,173 collected passing (October 2026; incl. delegation + OpenCode
   provider suites), `ruff`/`mypy` clean.
 
+## Interactive Code Terminal (`greatsage code`)
+
+The code terminal is a local coding front door over the Phase 5B delegation
+layer, designed for daily use in a real project folder:
+
+- **Delegated work, not a new authority**: each prompt becomes a
+  `DelegationRequest` → `DelegationManager` → `SecurityPolicy` → OpenCode
+  executor. The terminal never executes a tool or reaches the executor
+  directly.
+- **Inline approvals**: `ASK`-level executor permissions render a
+  `PERMISSION GATE` card (tool, risk, reason, redacted argument preview);
+  only an explicit `y`/`yes` approves that one request. EOF, timeout, Ctrl+C,
+  and every other answer deny; no grant is remembered; `critical` stays
+  denied.
+- **Observatory shell**: sage/gold ANSI panels, a compact banner with
+  workspace/provider/model/session, progress lines from delegation events,
+  and slash commands (`/help`, `/status`, `/new`, `/sessions`, `/resume`,
+  `/provider`, `/model`, `/workspace`, `/diff`, `/quit`).
+- **Local saved sessions**: bounded transcripts and metadata in
+  `core.data_dir/sage-code.db` (schema v1, secret-redacted titles, RAM-only
+  fallback on corruption). It is not memory and is never read by the agent
+  loop.
+- **Model/provider selection**: `--model provider/model#variant` and
+  `/model` select the executor session model; `--provider`/`/provider` choose
+  a registered delegation provider. Neither changes permissions.
+- **CLI**: `greatsage code [--workspace PATH] [--provider NAME]
+  [--model SELECTOR] [--resume SESSION_ID] [--no-color] [--config PATH]`.
+  Requires `delegation.enabled: true`, a registered delegation provider, and
+  a running `opencode serve`; the terminal explains what is missing instead
+  of silently failing.
+- **Tests**: unit suites for validation, theme, session store, interaction
+  approvals/cancellation, terminal slash commands, and CLI integration; all
+  offline (scripted providers, temp SQLite, no real executor).
+
 ## Development Phases
 
 | Phase | Goal | Status |
@@ -214,6 +255,7 @@ great-sage/          → repository root
 │   ├── mcp/             → local stdio MCP transport over ToolService
 │   ├── interface/       → CLI wiring, HUD status/dashboard, doctor diagnostics
 │   ├── control/         → loopback control plane + approval dashboard
+│   ├── code/            → interactive coding terminal (delegation + inline approvals)
 │   └── ...              → storage, autonomy graph/verify, redaction
 ├── tests/           → test suite (per-module subdirectories)
 ├── nightly.py       → 30-day stability gate (logs to core.data_dir)

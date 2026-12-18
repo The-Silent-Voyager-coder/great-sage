@@ -664,12 +664,14 @@ class FakeDelegationProvider(FakeProvider):
         self._state = state
         self._provider_id = provider_id
         self.created: list[str] = []
+        self.created_models: list[str | None] = []
         self.disposed: list[str] = []
         self.prompted: list[tuple[str, str, str | None]] = []
 
-    def create_session(self) -> str:
+    def create_session(self, *, model: str | None = None) -> str:
         session_id = "sess-agent-delegated"
         self.created.append(session_id)
+        self.created_models.append(model)
         return session_id
 
     def send_delegation_prompt(

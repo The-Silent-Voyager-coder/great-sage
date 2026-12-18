@@ -620,5 +620,36 @@ Coverage:
   composer and history targets, local-only text rendering (no `innerHTML`),
   explicit confirmation text, and client API paths; `node --check` passes on
   the generated inline script.
-- Full suite: 2,014 collected (2,011 passed, 3 skipped) under `.venv`;
-  `ruff` + `mypy` clean at 176 source files; both shipped configs validate.
+- Full suite: 2,103 collected (2,100 passed, 3 skipped) under `.venv`;
+  `ruff` + `mypy` clean at 183 source files; both shipped configs validate.
+
+## 6v. Interactive code terminal baseline (`greatsage code`)
+
+- `tests/unit/code/test_validation.py`: model/provider/session/prompt
+  validation, workspace resolution (relative, missing, file), and bounds.
+- `tests/unit/code/test_theme.py`: plain vs colored rendering, control
+  character stripping, wrapping/truncation, `NO_COLOR`/`TERM=dumb`/non-TTY
+  color gating, and safe no-op virtual-terminal setup.
+- `tests/unit/code/test_sessions.py`: schema v1 round-trip, title redaction
+  and bounds, bounded load ordering, newer-schema refusal without touching
+  the file, corrupt database kept as-is, RAM-only store, validation, delete,
+  and clear.
+- `tests/unit/code/test_interaction.py`: delegation completion and approval
+  restoration, model forwarding, progress rendering, explicit yes/other
+  answers/EOF, Ctrl+C cancellation with approval rejection and executor
+  abort, provider/validation failure propagation, stream-failure isolation,
+  and two sequential permissions decided independently (the approval request
+  id regression).
+- `tests/unit/code/test_terminal.py`: banner/status, prompt delegation and
+  transcript persistence, explicit provider/model, disabled/unavailable/
+  non-delegation guidance, all slash commands, saved-session resume and stale
+  metadata warnings, CLI resume overrides, diff redaction, untrusted output
+  sanitization, failed-result and exception cards, mid-run store failure
+  fallback, corrupt DB fallback, EOF/Ctrl+C exits, and colored rendering.
+- `tests/integration/test_cli_code.py`: help wiring, invalid arguments exit
+  `2` before runtime startup, unknown provider/resume exit codes, interactive
+  banner/status/EOF paths, and saved-session resume printing the transcript.
+- Delegation extension coverage: `DelegationRequest.model` validation and
+  OpenCode `create_session(model=...)` wire forwarding.
+- All code-terminal tests are offline: scripted providers, temp SQLite, no
+  real OpenCode server, no network, and no screen/microphone access.

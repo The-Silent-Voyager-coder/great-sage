@@ -84,6 +84,7 @@ class FakeDelegationProvider(AIProvider, DelegationProvider):
         self.fail_create = fail_create
         self.fail_prompt = fail_prompt
         self.created: list[str] = []
+        self.created_models: list[str | None] = []
         self.prompted: list[tuple[str, str, str | None]] = []
         self.responded: list[tuple[str, str, bool]] = []
         self.aborted: list[str] = []
@@ -111,11 +112,12 @@ class FakeDelegationProvider(AIProvider, DelegationProvider):
 
     # --- DelegationProvider surface ---
 
-    def create_session(self) -> str:
+    def create_session(self, *, model: str | None = None) -> str:
         if self.fail_create:
             raise ProviderError("session creation failed")
         session_id = self._session_ids[len(self.created)]
         self.created.append(session_id)
+        self.created_models.append(model)
         return session_id
 
     def send_delegation_prompt(

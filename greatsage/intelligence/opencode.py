@@ -202,9 +202,13 @@ class OpenCodeProvider(AIProvider):
 
     # --- delegation surface (Phase 5B) --------------------------------
 
-    def create_session(self) -> str:
-        """Create a fresh OpenCode session and return its id."""
-        return self._create_session()
+    def create_session(self, *, model: str | None = None) -> str:
+        """Create a fresh OpenCode session and return its id.
+
+        `model` is an optional ``provider/model#variant`` selector for this
+        delegated session; None uses the configured default model.
+        """
+        return self._create_session(model=model)
 
     def send_delegation_prompt(
         self,

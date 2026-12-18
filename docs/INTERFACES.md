@@ -1115,3 +1115,49 @@ greatsage schedule add --kind agent --prompt TEXT [--max-steps N]
         [--provider NAME] [--model NAME] [--allowed-tools a,b]
         [--quiet-hours HH:MM-HH:MM]
 ```
+
+## 17. Interactive Code Terminal (`greatsage code`)
+
+A local coding front door over the Phase 5B delegation layer. It adds
+presentation, local saved sessions, and inline approval prompts only; it
+never executes a tool or reaches the executor directly.
+
+```text
+greatsage code [--workspace PATH] [--provider NAME] [--model SELECTOR]
+        [--resume SESSION_ID] [--no-color] [--config PATH]
+```
+
+- `--workspace` defaults to the current directory; the resolved directory
+  still passes `DelegationManager` path policy. A workspace outside approved
+  roots asks for approval, and an unapproved workspace refuses to delegate.
+- `--provider` must be a registered provider advertising `DELEGATION`;
+  `--model` is a `provider/model#variant` selector forwarded to the
+  provider's `create_session(model=...)` (default: provider-configured model).
+- `--resume` loads a saved local session (`code_<token>` id), its transcript,
+  workspace, provider, and model. Explicit CLI values override saved values;
+  stale saved values produce visible warnings and fall back safely.
+- The terminal is interactive: plain prompts become `DelegationRequest`
+  values, `ASK`-level executor permissions render a `PERMISSION GATE` card
+  with a redacted argument preview and accept only an explicit `y`/`yes`
+  for that one request. EOF, timeout, Ctrl+C, and every other answer deny.
+  `critical` tools remain denied and there is no standing approval.
+- Progress lines come from `DELEGATION_PROGRESS` events (ids/reasons only;
+  no prompts, model text, or secrets). Ctrl+C requests delegation
+  cancellation, rejects outstanding approvals, and returns to the prompt.
+- Slash commands: `/help`, `/status`, `/new`, `/sessions`, `/resume [ID]`,
+  `/provider [NAME]`, `/model [SELECTOR|default]`, `/workspace [PATH]`,
+  `/diff`, `/quit` (alias `/exit`).
+- Sessions live in `core.data_dir/sage-code.db` (schema v1, local-only):
+  `code_sessions` metadata plus bounded `code_messages` transcripts (roles
+  `user`/`assistant`/`notice`, redacted one-line titles). Rows are created
+  with the first message, so launching and leaving does not save an empty
+  session. A newer schema is refused without touching the file; a corrupt or
+  unavailable database degrades to an in-memory store for that run. The store
+  is never read by memory or the agent loop.
+- Rendering is stdlib-only: sage/gold ANSI chrome when stdout is a TTY (or
+  `--no-color`/`NO_COLOR`/`TERM=dumb` disables it), bounded panels, and
+  control-character stripping plus secret redaction for untrusted executor
+  text and diffs.
+- Exit codes: `0` terminal exited normally (including EOF/Ctrl+C at the
+  prompt), `1` runtime/startup or saved-session failure, `2` invalid
+  arguments/provider/configuration.

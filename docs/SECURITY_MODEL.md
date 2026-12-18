@@ -476,3 +476,37 @@ The MCP server is another client of the tool pipeline, not another authority:
   schemas are refused without touching the file and corrupt databases are
   kept as-is. `max_steps` (ceiling 25) and `max_skills` (ceiling 500) are
   enforced from validated configuration.
+
+## 16. Interactive Code Terminal (`greatsage code`)
+
+The code terminal is a presentation front end, not a new authority:
+
+- **No direct execution path.** Each plain prompt becomes a
+  `DelegationRequest` and runs through `DelegationService` →
+  `DelegationManager` → `SecurityPolicy` → executor. The terminal never calls
+  `ToolService`, MCP, or an executor tool itself.
+- **Approvals stay one-shot.** `ASK`-level executor permissions render a
+  `PERMISSION GATE` card (tool, risk, reason, redacted argument preview) and
+  accept only an explicit `y`/`yes` for that pending request. Every other
+  answer, EOF, timeout, and Ctrl+C deny. There is no "always allow", no
+  remembered grant, and `critical` tools never reach approval.
+- **Multiple permissions are independent.** Each delegated permission gets a
+  distinct approval request id, so a second permission in the same task is a
+  fresh decision rather than a stale/decided id; a denial is still fed back
+  to the executor as denied.
+- **Workspace is scoped.** The default workspace is the current directory
+  (or `--workspace`); `DelegationManager` revalidates it against allowed/
+  denied roots and protected paths. A workspace outside approved roots asks
+  for approval, and a saved workspace is revalidated on resume.
+- **Model/provider switches grant nothing.** `--provider`/`--model` and the
+  slash commands only select which registered delegation provider/session
+  model is used; permissions, path policy, and limits are unchanged.
+- **Transcripts are local-only.** `core.data_dir/sage-code.db` stores
+  bounded user/assistant/notice messages and metadata with secret-redacted
+  one-line titles. It is never read by memory or the agent loop, is written
+  only by the interactive terminal, and a corrupt/newer-schema file is kept
+  as-is (RAM-only fallback). Prompts and model output are never published in
+  events or logs.
+- **Untrusted output is sanitized.** Executor summaries, progress, errors,
+  and diffs pass through control-character stripping, secret redaction, and
+  display bounds before rendering; ANSI color is limited to fixed chrome.

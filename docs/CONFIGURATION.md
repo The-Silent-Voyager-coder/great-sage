@@ -574,3 +574,25 @@ packages and model assets, and selected vision capture/OCR backends. With
 `--probe` it also performs one bounded loopback `GET /api/tags` against the
 configured local Ollama endpoint. It creates no files and exits `1` when any
 check fails.
+
+## 17. Interactive Code Terminal (no config section)
+
+`greatsage code` has no `code.*` YAML keys. It reuses:
+
+- `delegation.*` for enabled/default provider and bounded run limits,
+- `ai.providers.*` for registered providers, endpoints, model defaults, and
+  the optional `DELEGATION` capability,
+- `tools.allowed_roots`/`denied_roots` and `tools.working_directory` through
+  the normal delegation path policy,
+- `core.data_dir` for the local `sage-code.db` session history.
+
+CLI flags are per-run only: `--workspace PATH` (default current directory),
+`--provider NAME`, `--model provider/model#variant`, `--resume SESSION_ID`,
+and `--no-color`. The terminal is interactive by design (plain prompts and
+slash commands); it is not a non-interactive batch command.
+
+`delegation.enabled` must be true and a registered provider must advertise
+delegation (normally the `opencode` provider with `opencode serve` running);
+otherwise the banner explains what to enable and prompts are refused before
+any delegation is attempted. Environment overrides follow the standard
+`GREATSAGE_DELEGATION__*` / `GREATSAGE_AI__PROVIDERS__*` conventions.

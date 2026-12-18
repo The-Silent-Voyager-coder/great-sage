@@ -86,6 +86,10 @@ Commands:
     greatsage serve [--background|status|stop] [--config PATH]
             loopback dashboard (foreground by default; status/stop manage a
             detached background process)
+    greatsage code [--workspace PATH] [--provider NAME] [--model SELECTOR]
+            [--resume SESSION_ID] [--no-color] [--config PATH]
+            interactive coding terminal: delegates prompts to OpenCode under
+            Great Sage policy with inline approvals and local saved sessions
     greatsage audit tail [--lines N] [--config PATH] [--json]
             read-only view of the newest append-only audit entries
     greatsage audit search QUERY [--limit N] [--config PATH] [--json]
@@ -282,6 +286,43 @@ def _build_parser() -> argparse.ArgumentParser:
         "--background",
         action="store_true",
         help="start a detached background server and return",
+    )
+
+    code_parser = subparsers.add_parser(
+        "code",
+        help="interactive coding terminal (delegated to OpenCode, inline approvals)",
+    )
+    code_parser.add_argument(
+        "--workspace",
+        metavar="PATH",
+        default=None,
+        help="working directory for delegated coding tasks (default: current directory)",
+    )
+    code_parser.add_argument(
+        "--provider",
+        metavar="NAME",
+        default=None,
+        help="delegation provider id (default: delegation.default_provider)",
+    )
+    code_parser.add_argument(
+        "--model",
+        metavar="SELECTOR",
+        default=None,
+        help="model selector for delegated sessions (provider/model#variant)",
+    )
+    code_parser.add_argument(
+        "--resume",
+        metavar="SESSION_ID",
+        default=None,
+        help="resume a saved local code session",
+    )
+    code_parser.add_argument(
+        "--no-color",
+        action="store_true",
+        help="disable Observatory terminal colors",
+    )
+    code_parser.add_argument(
+        "--config", metavar="PATH", default=None, help="configuration file to use"
     )
 
     audit_parser = subparsers.add_parser(
@@ -3995,6 +4036,13 @@ def _cmd_serve_background(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_code(args: argparse.Namespace) -> int:
+    """Run the interactive code terminal (delegation + inline approvals)."""
+    from greatsage.code.cli import run_code_command
+
+    return run_code_command(args)
+
+
 def _cmd_serve(args: argparse.Namespace) -> int:
     from greatsage.control.errors import ControlValidationError
     from greatsage.control.server import ControlServer
@@ -4872,6 +4920,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_briefing(args)
     if args.command == "chat":
         return _cmd_chat(args)
+    if args.command == "code":
+        return _cmd_code(args)
     if args.command == "serve":
         return _cmd_serve(args)
     if args.command == "audit":

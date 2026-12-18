@@ -209,3 +209,27 @@ The supported bridge is a local MCP server:
   interchangeable: OpenCode reads/edits the workspace; Great Sage exposes
   its read-only inventory/system surface and, later, deliberate memory
   tools.
+
+## 10. Interactive Code Terminal (`greatsage code`)
+
+The interactive terminal is a front end for the Phase 5B delegation workflow,
+not a second OpenCode integration:
+
+- Each prompt becomes a `DelegationRequest` and follows the normal manager
+  path: provider/capability gate, workspace path policy, prompt send, bounded
+  poll sweeps (messages + pending permissions), permission routing, diff
+  retrieval, and session disposal.
+- `--model provider/model#variant` (or `/model`) is carried on the request
+  and forwarded by the adapter to `POST /api/session` as the v2 model ref
+  (`providerID`, `id`, optional `variant`). `None` uses the configured
+  `ai.providers.opencode.model` / server default.
+- Pending OpenCode permissions appear as inline terminal cards. The answer is
+  a normal Great Sage `ApprovalOutcome`: `y`/`yes` → `respond_permission(...,
+  approved=True)`, everything else → denied. The terminal never replies
+  `always`, and OpenCode's granular permissions remain the enforcement layer.
+- Progress text is the redacted `DELEGATION_PROGRESS` payload; prompts,
+  assistant text, diffs, and secrets are never published in events. Ctrl+C
+  requests manager cancellation and aborts the executor session.
+- Session history stays local (`sage-code.db`); it is never sent to OpenCode
+  as context. Only the current prompt is delegated, and follow-up prompts in
+  the same terminal session are independent delegation requests.
