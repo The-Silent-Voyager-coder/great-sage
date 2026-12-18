@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import builtins
+import io
+import sys
 from pathlib import Path
 
 import pytest
 
 from greatsage.cli import EXIT_FAILURE, EXIT_INVALID, EXIT_OK, main
 from greatsage.code.sessions import DATABASE_NAME, CodeSessionStore
+from greatsage.code.tui import strip_ansi
 
 SESSION = "code_cli_seed1"
 
@@ -43,6 +46,7 @@ def test_code_subcommand_help(capsys: pytest.CaptureFixture[str]) -> None:
     assert "--model" in out
     assert "--resume" in out
     assert "--no-color" in out
+    assert "--plain" in out
 
 
 @pytest.mark.parametrize(
@@ -196,3 +200,37 @@ def test_code_eof_exits_cleanly(
     captured = capsys.readouterr()
     assert code == EXIT_OK
     assert "Leaving the Observatory." in captured.out
+
+
+def test_code_uses_fullscreen_tui_in_interactive_terminal(
+    valid_config_yaml: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class FakeTTY(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    fake_stdin = FakeTTY()
+    fake_stdout = FakeTTY()
+    monkeypatch.setattr(sys, "stdin", fake_stdin)
+    monkeypatch.setattr(sys, "stdout", fake_stdout)
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.delenv("TERM", raising=False)
+    _feed(monkeypatch, ["/quit"])
+    code = main(
+        [
+            "code",
+            "--workspace",
+            str(valid_config_yaml.parent),
+            "--config",
+            str(valid_config_yaml),
+        ]
+    )
+    assert code == EXIT_OK
+    output = fake_stdout.getvalue()
+    assert "\x1b[?1049h" in output  # alternate screen entered
+    assert "\x1b[?1049l" in output  # normal terminal restored
+    rendered = strip_ansi(output)
+    assert "GREAT SAGE" in rendered
+    assert "CODE OBSERVATORY" in rendered
+    assert "Leaving the Observatory." in output
+    assert rendered.rstrip().endswith("(saved).")

@@ -620,8 +620,8 @@ Coverage:
   composer and history targets, local-only text rendering (no `innerHTML`),
   explicit confirmation text, and client API paths; `node --check` passes on
   the generated inline script.
-- Full suite: 2,106 collected (2,103 passed, 3 skipped) under `.venv`;
-  `ruff` + `mypy` clean at 183 source files; both shipped configs validate.
+- Full suite: 2,117 collected (2,114 passed, 3 skipped) under `.venv`;
+  `ruff` + `mypy` clean at 184 source files; both shipped configs validate.
 
 ## 6v. Interactive code terminal baseline (`greatsage code`)
 
@@ -649,8 +649,15 @@ Coverage:
 - `tests/integration/test_cli_code.py`: help wiring, invalid arguments exit
   `2` before runtime startup, unknown provider/resume exit codes, interactive
   banner/status/EOF paths, and saved-session resume printing the transcript.
-- Delegation extension coverage: `DelegationRequest.model` validation and
-  OpenCode `create_session(model=...)` wire forwarding.
+- Delegation extension coverage: `DelegationRequest.model` validation,
+  workspace forwarding to OpenCode `create_session(working_directory=...)` as
+  `location.directory`, and chronological normalization of newest-first
+  OpenCode timelines with final-assistant fallback summaries.
+- `tests/unit/code/test_tui.py`: ANSI-aware wrapping, alternate-screen
+  enter/leave and farewell restore, fixed header/context/input/footer
+  rendering, prompt echo and approval hints, latest-lines viewport clipping,
+  context updates, color gating, and TTY/`--plain`/`TERM=dumb` full-screen
+  selection.
 - All code-terminal tests are offline: scripted providers, temp SQLite, no
   real OpenCode server, no network, and no screen/microphone access.
 - `tests/unit/configuration/test_loader.py`: repo-root `.env` parsing

@@ -779,7 +779,7 @@ class CodeTerminal:
                 )
             lines.append(
                 "selector    provider/model#variant (example: "
-                "opencode/muse-spark-1.3-contributor-free#medium)"
+                "opencode/model-name#medium)"
             )
             lines.append("reset       /model default")
             self._write(self._theme.panel("MODEL", lines, tone="sage"))
@@ -847,6 +847,18 @@ class CodeTerminal:
                 tone="sage",
             )
         )
+
+    # --- presentation status --------------------------------------------
+
+    def status_snapshot(self) -> dict[str, str]:
+        """Safe current context for the full-screen header (no secrets)."""
+        return {
+            "workspace": str(self._workspace),
+            "provider": self._provider,
+            "provider_state": self._provider_state_label(self._provider),
+            "model": self._model or "(provider default)",
+            "session": self._session_id,
+        }
 
     # --- delegation/provider helpers ------------------------------------
 

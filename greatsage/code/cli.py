@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 from typing import Any
 
@@ -26,6 +27,18 @@ from greatsage.exceptions import (
 _EXIT_OK = 0
 _EXIT_FAILURE = 1
 _EXIT_INVALID = 2
+
+
+def _use_fullscreen(args: Any) -> bool:
+    """Full-screen TUI only for an interactive, ANSI-capable terminal."""
+    if bool(getattr(args, "plain", False)):
+        return False
+    if os.environ.get("TERM", "").lower() == "dumb":
+        return False
+    try:
+        return bool(sys.stdin.isatty() and sys.stdout.isatty())
+    except Exception:
+        return False
 
 
 def _validate_args(args: Any) -> None:
@@ -65,6 +78,23 @@ def run_code_command(args: Any) -> int:
         enable_virtual_terminal(sys.stdout)
 
     try:
+        if _use_fullscreen(args):
+            from greatsage.code.tui import ObservatoryScreen
+
+            with ObservatoryScreen(color=color) as screen:
+                terminal = CodeTerminal(
+                    runtime,
+                    workspace=getattr(args, "workspace", None),
+                    provider=getattr(args, "provider", None),
+                    model=getattr(args, "model", None),
+                    resume=getattr(args, "resume", None),
+                    color=color,
+                    input_func=screen.ask,
+                    output_func=screen.write,
+                    store=None,
+                )
+                screen.set_context_provider(terminal.status_snapshot)
+                return terminal.run()
         terminal = CodeTerminal(
             runtime,
             workspace=getattr(args, "workspace", None),

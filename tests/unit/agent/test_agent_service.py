@@ -668,7 +668,9 @@ class FakeDelegationProvider(FakeProvider):
         self.disposed: list[str] = []
         self.prompted: list[tuple[str, str, str | None]] = []
 
-    def create_session(self, *, model: str | None = None) -> str:
+    def create_session(
+        self, *, model: str | None = None, working_directory: str | None = None
+    ) -> str:
         session_id = "sess-agent-delegated"
         self.created.append(session_id)
         self.created_models.append(model)

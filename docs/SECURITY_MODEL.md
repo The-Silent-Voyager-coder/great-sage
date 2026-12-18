@@ -509,4 +509,7 @@ The code terminal is a presentation front end, not a new authority:
   events or logs.
 - **Untrusted output is sanitized.** Executor summaries, progress, errors,
   and diffs pass through control-character stripping, secret redaction, and
-  display bounds before rendering; ANSI color is limited to fixed chrome.
+  display bounds before rendering; ANSI color is limited to fixed chrome. The
+  full-screen TUI is presentation only: it captures terminal writes for its
+  viewport and renders the input prompt, adding no parser, tool path,
+  approval authority, or persisted state.

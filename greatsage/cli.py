@@ -87,7 +87,7 @@ Commands:
             loopback dashboard (foreground by default; status/stop manage a
             detached background process)
     greatsage code [--workspace PATH] [--provider NAME] [--model SELECTOR]
-            [--resume SESSION_ID] [--no-color] [--config PATH]
+            [--resume SESSION_ID] [--no-color] [--plain] [--config PATH]
             interactive coding terminal: delegates prompts to OpenCode under
             Great Sage policy with inline approvals and local saved sessions
     greatsage audit tail [--lines N] [--config PATH] [--json]
@@ -320,6 +320,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--no-color",
         action="store_true",
         help="disable Observatory terminal colors",
+    )
+    code_parser.add_argument(
+        "--plain",
+        action="store_true",
+        help="use plain scrollback output instead of the full-screen TUI",
     )
     code_parser.add_argument(
         "--config", metavar="PATH", default=None, help="configuration file to use"

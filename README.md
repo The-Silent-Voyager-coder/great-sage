@@ -79,8 +79,8 @@ human control surface around it:
 - Setup: `scripts/install-windows.ps1` / `.cmd` local installer (venv,
   editable install, config bootstrap, Desktop launchers) and read-only
   `greatsage doctor` diagnostics.
-- Full suite: **2,106 tests collected** (2,103 passed, 3 skipped); `ruff` and
-  `mypy` clean (183 source files).
+- Full suite: **2,117 tests collected** (2,114 passed, 3 skipped); `ruff` and
+  `mypy` clean (184 source files).
 
 ## Phase 4 — Tool System
 
@@ -191,7 +191,14 @@ layer, designed for daily use in a real project folder:
 - **Observatory shell**: sage/gold ANSI panels, a compact banner with
   workspace/provider/model/session, progress lines from delegation events,
   and slash commands (`/help`, `/status`, `/new`, `/sessions`, `/resume`,
-  `/provider`, `/model`, `/workspace`, `/diff`, `/quit`).
+  `/provider`, `/model`, `/workspace`, `/diff`, `/quit`). In an interactive
+  terminal it opens a full-screen alternate-screen TUI (fixed app bar and
+  context, scrolling transcript viewport, input row, key-hint footer) and
+  restores the normal terminal on exit; `--plain` or non-TTY output uses the
+  line-oriented mode.
+- **Workspace fidelity**: the approved workspace is forwarded to OpenCode as
+  the session's `location.directory`, so the executor works in the project
+  folder you launched from, not the server's launch directory.
 - **Local saved sessions**: bounded transcripts and metadata in
   `core.data_dir/sage-code.db` (schema v1, secret-redacted titles, RAM-only
   fallback on corruption). It is not memory and is never read by the agent
@@ -200,13 +207,15 @@ layer, designed for daily use in a real project folder:
   `/model` select the executor session model; `--provider`/`/provider` choose
   a registered delegation provider. Neither changes permissions.
 - **CLI**: `greatsage code [--workspace PATH] [--provider NAME]
-  [--model SELECTOR] [--resume SESSION_ID] [--no-color] [--config PATH]`.
+  [--model SELECTOR] [--resume SESSION_ID] [--no-color] [--plain]
+  [--config PATH]`.
   Requires `delegation.enabled: true`, a registered delegation provider, and
   a running `opencode serve`; the terminal explains what is missing instead
   of silently failing.
-- **Tests**: unit suites for validation, theme, session store, interaction
-  approvals/cancellation, terminal slash commands, and CLI integration; all
-  offline (scripted providers, temp SQLite, no real executor).
+- **Tests**: unit suites for validation, theme, full-screen TUI rendering,
+  session store, interaction approvals/cancellation, terminal slash commands,
+  and CLI integration; all offline (scripted providers, temp SQLite, no real
+  executor).
 
 ## Development Phases
 

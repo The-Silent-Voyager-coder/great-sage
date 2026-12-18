@@ -1124,12 +1124,20 @@ never executes a tool or reaches the executor directly.
 
 ```text
 greatsage code [--workspace PATH] [--provider NAME] [--model SELECTOR]
-        [--resume SESSION_ID] [--no-color] [--config PATH]
+        [--resume SESSION_ID] [--no-color] [--plain] [--config PATH]
 ```
 
+- Interactive terminals get the full-screen alternate-screen Observatory TUI
+  (`greatsage/code/tui.py`): fixed brand/context header, scrolling transcript
+  viewport, input row, approval hint, and key-hint bar; the normal terminal
+  buffer is restored on exit. Non-TTY streams, `TERM=dumb`, and `--plain` use
+  the plain line-oriented output. Both modes share the same terminal logic
+  and security pipeline.
 - `--workspace` defaults to the current directory; the resolved directory
   still passes `DelegationManager` path policy. A workspace outside approved
   roots asks for approval, and an unapproved workspace refuses to delegate.
+  The approved workspace is forwarded to OpenCode as the v2 session
+  `location.directory`.
 - `--provider` must be a registered provider advertising `DELEGATION`;
   `--model` is a `provider/model#variant` selector forwarded to the
   provider's `create_session(model=...)` (default: provider-configured model).

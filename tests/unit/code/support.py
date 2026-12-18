@@ -106,6 +106,7 @@ class ScriptedProvider(AIProvider):
         self.scripts = list(scripts or [])
         self.created: list[str] = []
         self.created_models: list[str | None] = []
+        self.created_working_dirs: list[str | None] = []
         self.prompted: list[tuple[str, str, str | None]] = []
         self.responded: list[tuple[str, str, bool]] = []
         self.aborted: list[str] = []
@@ -130,11 +131,14 @@ class ScriptedProvider(AIProvider):
 
     # --- DelegationProvider surface ---
 
-    def create_session(self, *, model: str | None = None) -> str:
+    def create_session(
+        self, *, model: str | None = None, working_directory: str | None = None
+    ) -> str:
         self._session_counter += 1
         session_id = f"sess-{self.provider_id()}-{self._session_counter}"
         self.created.append(session_id)
         self.created_models.append(model)
+        self.created_working_dirs.append(working_directory)
         if self.scripts:
             self._session_events[session_id] = self.scripts.pop(0)
         else:

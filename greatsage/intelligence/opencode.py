@@ -202,13 +202,19 @@ class OpenCodeProvider(AIProvider):
 
     # --- delegation surface (Phase 5B) --------------------------------
 
-    def create_session(self, *, model: str | None = None) -> str:
+    def create_session(
+        self, *, model: str | None = None, working_directory: str | None = None
+    ) -> str:
         """Create a fresh OpenCode session and return its id.
 
         `model` is an optional ``provider/model#variant`` selector for this
-        delegated session; None uses the configured default model.
+        delegated session; ``working_directory`` scopes the executor session
+        location to the approved workspace (``location.directory`` on the v2
+        session API).
         """
-        return self._create_session(model=model)
+        return self._create_session(
+            model=model, working_directory=working_directory
+        )
 
     def send_delegation_prompt(
         self,
@@ -252,7 +258,7 @@ class OpenCodeProvider(AIProvider):
         except transport.HTTPErrorStatus as exc:
             raise ProviderError(f"opencode event poll error: {exc}") from exc
         seen = self._seen_message_ids.setdefault(session_id, set())
-        yielded = False
+        fresh: list[dict[str, Any]] = []
         for message in messages:
             if not isinstance(message, dict):
                 continue
@@ -260,10 +266,54 @@ class OpenCodeProvider(AIProvider):
             if not isinstance(message_id, str) or message_id in seen:
                 continue
             seen.add(message_id)
+            fresh.append(message)
+
+        progress: list[DelegationEvent] = []
+        terminal: DelegationEvent | None = None
+        failure: DelegationEvent | None = None
+        for message in _chronological(fresh):
             event = self._message_event(session_id, message)
-            if event is not None:
-                yielded = True
-                yield event
+            if event is None:
+                continue
+            if event.kind is DelegationEventKind.FAILED:
+                failure = event
+            elif event.kind is DelegationEventKind.COMPLETED:
+                terminal = event
+            else:
+                progress.append(event)
+        if failure is not None:
+            terminal = failure
+            progress = [
+                event for event in progress if event.kind is not DelegationEventKind.PROGRESS
+            ]
+        elif terminal is not None:
+            summary = (terminal.message or "").strip()
+            if not summary:
+                fallback = _latest_assistant_text(messages)
+                if fallback:
+                    summary = fallback
+                    terminal = DelegationEvent(
+                        kind=DelegationEventKind.COMPLETED,
+                        session_id=session_id,
+                        message=summary,
+                        metadata=terminal.metadata,
+                    )
+            # The final assistant message is the completion summary; don't
+            # also print it as an intermediate progress line in the same sweep.
+            if summary and progress:
+                last = progress[-1]
+                if (
+                    last.kind is DelegationEventKind.PROGRESS
+                    and (last.message or "").strip() == summary
+                ):
+                    progress.pop()
+        yielded = False
+        for event in progress:
+            yielded = True
+            yield event
+        if terminal is not None:
+            yielded = True
+            yield terminal
         known = self._known_permission_ids.setdefault(session_id, set())
         for item in pending:
             if not isinstance(item, dict):
@@ -490,12 +540,18 @@ class OpenCodeProvider(AIProvider):
             )
 
     def _create_session(
-        self, model: str | None = None, *, tool_free: bool = False
+        self,
+        model: str | None = None,
+        *,
+        tool_free: bool = False,
+        working_directory: str | None = None,
     ) -> str:
         body: dict[str, Any] = {}
         ref = self._split_model(model or self._default_model or None)
         if ref is not None:
             body["model"] = ref
+        if working_directory and str(working_directory).strip():
+            body["location"] = {"directory": str(working_directory).strip()}
         if tool_free:
             # Deny every tool action at the OpenCode session boundary. This
             # covers OpenCode's native tools and MCP tools alike; it is not a
@@ -587,16 +643,13 @@ class OpenCodeProvider(AIProvider):
                 messages = []
             idle_seen = False
             idle_outcome: str | None = None
-            assistant: dict[str, Any] | None = None
             for message in messages:
                 if not isinstance(message, dict):
                     continue
-                kind = message.get("type")
-                if kind == "idle":
+                if message.get("type") == "idle":
                     idle_seen = True
                     idle_outcome = _string(message.get("outcome"))
-                elif kind == "assistant":
-                    assistant = message
+            assistant = _latest_assistant(messages)
             if assistant is not None:
                 if idle_seen and idle_outcome not in (None, "succeeded"):
                     # Fail fast: the session ended without success and will
@@ -721,6 +774,66 @@ class OpenCodeProvider(AIProvider):
     def _on_shutdown(self) -> None:
         self._spec_fetched = False
         self._spec_attempts = 0
+
+
+def _created_at(message: dict[str, Any]) -> float | None:
+    time = message.get("time")
+    if isinstance(time, dict):
+        created = time.get("created")
+        if isinstance(created, (int, float)) and not isinstance(created, bool):
+            return float(created)
+    return None
+
+
+def _chronological(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Order a poll sweep oldest→newest when timestamps exist.
+
+    OpenCode returns the message timeline newest-first; fake/legacy payloads
+    without timestamps are left in their supplied order.
+    """
+    if len(messages) < 2:
+        return list(messages)
+    created = [_created_at(message) for message in messages]
+    if any(value is None for value in created):
+        return list(messages)
+    pairs: list[tuple[float, int, dict[str, Any]]] = []
+    for index, message in enumerate(messages):
+        stamp = created[index]
+        if stamp is not None:
+            pairs.append((stamp, index, message))
+    pairs.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in pairs]
+
+
+def _latest_assistant(messages: list[Any]) -> dict[str, Any] | None:
+    latest: dict[str, Any] | None = None
+    latest_key: tuple[float, int] = (float("-inf"), -1)
+    for index, message in enumerate(messages):
+        if not isinstance(message, dict) or message.get("type") != "assistant":
+            continue
+        created = _created_at(message)
+        key = (created, index) if created is not None else (float("-inf"), index)
+        if latest is None or key >= latest_key:
+            latest = message
+            latest_key = key
+    return latest
+
+
+def _latest_assistant_text(messages: list[Any]) -> str | None:
+    latest: str | None = None
+    latest_key: tuple[float, int] = (float("-inf"), -1)
+    for index, message in enumerate(messages):
+        if not isinstance(message, dict) or message.get("type") != "assistant":
+            continue
+        text = _assistant_text(message)
+        if not text.strip():
+            continue
+        created = _created_at(message)
+        key = (created, index) if created is not None else (float("-inf"), index)
+        if latest is None or key >= latest_key:
+            latest = text
+            latest_key = key
+    return latest
 
 
 def _prompt_id_from(data: Any) -> str | None:

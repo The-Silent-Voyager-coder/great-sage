@@ -128,7 +128,9 @@ class DelegationProvider(Protocol):
 
     def provider_id(self) -> str: ...
 
-    def create_session(self, *, model: str | None = None) -> str: ...
+    def create_session(
+        self, *, model: str | None = None, working_directory: str | None = None
+    ) -> str: ...
 
     def send_delegation_prompt(
         self,
@@ -474,7 +476,10 @@ class DelegationManager:
                         kind="session_count",
                     )
             try:
-                session_id = provider.create_session(model=task.model)
+                session_id = provider.create_session(
+                    model=task.model,
+                    working_directory=str(task.working_directory),
+                )
             except Exception as exc:  # provider failures -> FAILED result
                 result = self._fail_result(
                     status, started, provider, task, session_id,

@@ -591,8 +591,10 @@ check fails.
 
 CLI flags are per-run only: `--workspace PATH` (default current directory),
 `--provider NAME`, `--model provider/model#variant`, `--resume SESSION_ID`,
-and `--no-color`. The terminal is interactive by design (plain prompts and
-slash commands); it is not a non-interactive batch command.
+`--no-color`, and `--plain`. Interactive terminals use the full-screen
+alternate-screen Observatory TUI by default; non-TTY output, `TERM=dumb`, and
+`--plain` use the line-oriented mode. The terminal is interactive by design
+(plain prompts and slash commands); it is not a non-interactive batch command.
 
 `delegation.enabled` must be true and a registered provider must advertise
 delegation (normally the `opencode` provider with `opencode serve` running);

@@ -223,6 +223,15 @@ not a second OpenCode integration:
   and forwarded by the adapter to `POST /api/session` as the v2 model ref
   (`providerID`, `id`, optional `variant`). `None` uses the configured
   `ai.providers.opencode.model` / server default.
+- The approved delegation workspace is forwarded to session creation as the
+  v2 `location: {directory: <absolute path>}` field, so OpenCode operates in
+  the user's project folder instead of the server's launch directory. This
+  only scopes the executor; Great Sage path policy and permission routing
+  remain authoritative for every action.
+- Timelines are normalized to chronological order before event translation
+  (OpenCode returns newest-first). A succeeded `idle` without a `summary`
+  carries the final assistant text as its completion summary, and the final
+  assistant message is not duplicated as an intermediate progress line.
 - Pending OpenCode permissions appear as inline terminal cards. The answer is
   a normal Great Sage `ApprovalOutcome`: `y`/`yes` → `respond_permission(...,
   approved=True)`, everything else → denied. The terminal never replies
@@ -233,3 +242,8 @@ not a second OpenCode integration:
 - Session history stays local (`sage-code.db`); it is never sent to OpenCode
   as context. Only the current prompt is delegated, and follow-up prompts in
   the same terminal session are independent delegation requests.
+- Interactive terminals use the full-screen alternate-screen Observatory TUI
+  (fixed header/status context, scrolling transcript viewport, input row,
+  key hints); non-TTY output, `TERM=dumb`, and `--plain` use the line-oriented
+  Observatory rendering. The TUI is presentation only and restores the
+  normal terminal buffer on exit.

@@ -80,6 +80,9 @@ def test_prompt_delegates_and_saves_transcript(tmp_path: Path) -> None:
         assert "critical denied" in out
         assert "approval" in out
         assert primary.created_models == [None]
+        assert primary.created_working_dirs == [
+            str((tmp_path / "workspace").resolve())
+        ]
         assert primary.prompted[0][1] == "fix the failing tests"
         assert "sage" in feeder.prompts[0]
 

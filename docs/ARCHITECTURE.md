@@ -103,7 +103,7 @@ verifies results before claiming success.
 | `security/` | Reserved (empty by design — Phase 9 ships as `tools/redaction.py` + policy tightening) | 9 (patch) |
 | `vision/` | Bounded multi-monitor capture (real GDI on Windows), local VLM grounding (Ollama, stub fallback), local Windows OCR (stub fallback), BMP change comparison, permissioned tools (`vision.ocr`, `vision.read`) | 8 |
 | `control/` | Loopback HTTP control plane: token-gated dashboard, tool-free local-history chat, pending approvals, bounded agent runs, explicit approved plan/task runs (presentation only) | 10 + trust |
-| `code/` | Interactive coding terminal: local saved sessions, Observatory theme, inline approvals; every prompt is a controlled delegation to OpenCode (presentation only) | post-10 |
+| `code/` | Interactive coding terminal: full-screen Observatory TUI, local saved sessions, inline approvals; every prompt is a controlled delegation to OpenCode (presentation only) | post-10 |
 | `integration/` | Reserved (empty — OpenCode wire lives in `intelligence/opencode.py` + `delegation/`) | 5 (via 5B) |
 | `mcp/` | Local stdio MCP transport exposing a configured tool allowlist to OpenCode/other clients through `ToolService` (no bypass) | post-10 |
 | `storage/` | Local filesystem layout, archive policy (Google Drive = external archive only) | 1 |
@@ -698,11 +698,21 @@ prompt → DelegationRequest → DelegationService.delegate → DelegationManage
   with the approval provider's one-shot decision guard.
 - The default workspace is the current directory (or `--workspace PATH`), and
   it still passes the delegation path policy. A workspace outside approved
-  roots asks for approval; a saved workspace is revalidated on resume.
+  roots asks for approval; a saved workspace is revalidated on resume. The
+  approved workspace is forwarded to OpenCode as the v2 session
+  `location.directory` at session creation; it is not a security boundary —
+  every executor action still passes Great Sage policy.
 - Model selection is a selector (`provider/model#variant`), validated in the
   terminal and in `DelegationRequest`, then forwarded to the provider's
   `create_session(model=...)`. It changes which model the executor session
   uses; it does not change permissions.
+- Presentation: interactive terminals get a full-screen alternate-screen TUI
+  (`greatsage/code/tui.py` — fixed brand/header context, scrolling transcript
+  viewport, input row, key-hint bar, approval hint) that restores the normal
+  terminal and prints the farewell on exit. Non-TTY streams,
+  `TERM=dumb`, and `--plain` keep the plain line-oriented Observatory output
+  for scripts, tests, and scrollback preference. The TUI renders only; it
+  adds no input parser, tool path, or authority.
 - Session history is local-only: `core.data_dir/sage-code.db` (schema v1,
   `code_sessions`/`code_messages`, roles user/assistant/notice, redacted
   one-line titles). Rows are created with the first transcript entry; an

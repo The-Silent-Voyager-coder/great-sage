@@ -478,6 +478,19 @@ def test_create_session_forwards_model_selector(
     assert '"variant": "high"' in create_request["body"]
 
 
+def test_create_session_forwards_workspace_location(
+    opencode: OpenCodeProvider, fake_server
+) -> None:
+    fake_server.route("POST", "/api/session", 200, {"data": {"id": "sess-loc"}})
+    session_id = opencode.create_session(working_directory="C:/Projects/demo")
+    assert session_id == "sess-loc"
+    create_request = next(
+        r for r in fake_server.requests if r["path"].endswith("/api/session")
+    )
+    body = json.loads(create_request["body"])
+    assert body["location"] == {"directory": "C:/Projects/demo"}
+
+
 def test_send_delegation_prompt_ok(opencode: OpenCodeProvider, fake_server) -> None:
     fake_server.route("POST", "/api/session/sess-1/prompt", 200, {"data": {}})
     opencode.init()
@@ -565,10 +578,77 @@ def test_iter_session_events_quiet_sweep_heartbeats(opencode, fake_server) -> No
 def test_iter_session_events_dedupes_seen(opencode, fake_server) -> None:
     _poll_routes(fake_server, [IDLE_MESSAGE, ASSISTANT_MESSAGE])
     first = list(opencode.iter_session_events("sess-7"))
-    assert len(first) == 2
+    assert [e.kind for e in first] == [DelegationEventKind.COMPLETED]
+    assert first[0].message == "code answer"
     second = list(opencode.iter_session_events("sess-7"))
     assert len(second) == 1
     assert second[0].kind is DelegationEventKind.NOTE
+
+
+def test_iter_session_events_newest_first_uses_assistant_summary(
+    opencode, fake_server
+) -> None:
+    # Real OpenCode v2 timelines are newest-first and idle has no summary.
+    # Completion must carry the final assistant text instead of an empty summary.
+    _poll_routes(
+        fake_server,
+        [
+            {"id": "i1", "time": {"created": 3}, "type": "idle", "outcome": "succeeded"},
+            {
+                "id": "a2",
+                "time": {"created": 2},
+                "type": "assistant",
+                "content": [{"type": "text", "text": "final answer"}],
+            },
+            {
+                "id": "a1",
+                "time": {"created": 1},
+                "type": "assistant",
+                "content": [{"type": "text", "text": "checking files"}],
+            },
+            {"id": "u1", "time": {"created": 0}, "type": "user", "text": "review"},
+        ],
+    )
+    events = list(opencode.iter_session_events("sess-7"))
+    assert [e.kind for e in events] == [
+        DelegationEventKind.PROGRESS,
+        DelegationEventKind.COMPLETED,
+    ]
+    assert events[0].message == "checking files"
+    assert events[1].message == "final answer"
+
+
+def test_generate_picks_newest_assistant_when_timeline_is_newest_first(
+    opencode, fake_server
+) -> None:
+    fake_server.route("POST", "/api/session", 200, {"data": {"id": SESSION_ID}})
+    fake_server.route("POST", f"/api/session/{SESSION_ID}/prompt", 200, {"data": {}})
+    fake_server.route("DELETE", f"/api/session/{SESSION_ID}", 204, "")
+    fake_server.route(
+        "GET",
+        f"/api/session/{SESSION_ID}/message",
+        200,
+        {
+            "data": [
+                {"id": "i1", "time": {"created": 3}, "type": "idle", "outcome": "succeeded"},
+                {
+                    "id": "a2",
+                    "time": {"created": 2},
+                    "type": "assistant",
+                    "content": [{"type": "text", "text": "newer answer"}],
+                },
+                {
+                    "id": "a1",
+                    "time": {"created": 1},
+                    "type": "assistant",
+                    "content": [{"type": "text", "text": "older answer"}],
+                },
+            ]
+        },
+    )
+    opencode.init()
+    response = opencode.generate(AIRequest(messages=[Message.user("hi")]))
+    assert response.content == "newer answer"
 
 
 def test_iter_session_events_failed_outcome(opencode, fake_server) -> None:

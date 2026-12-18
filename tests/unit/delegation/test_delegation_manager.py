@@ -85,6 +85,7 @@ class FakeDelegationProvider(AIProvider, DelegationProvider):
         self.fail_prompt = fail_prompt
         self.created: list[str] = []
         self.created_models: list[str | None] = []
+        self.created_working_dirs: list[str | None] = []
         self.prompted: list[tuple[str, str, str | None]] = []
         self.responded: list[tuple[str, str, bool]] = []
         self.aborted: list[str] = []
@@ -112,12 +113,15 @@ class FakeDelegationProvider(AIProvider, DelegationProvider):
 
     # --- DelegationProvider surface ---
 
-    def create_session(self, *, model: str | None = None) -> str:
+    def create_session(
+        self, *, model: str | None = None, working_directory: str | None = None
+    ) -> str:
         if self.fail_create:
             raise ProviderError("session creation failed")
         session_id = self._session_ids[len(self.created)]
         self.created.append(session_id)
         self.created_models.append(model)
+        self.created_working_dirs.append(working_directory)
         return session_id
 
     def send_delegation_prompt(
@@ -282,6 +286,7 @@ def test_delegate_completed_happy_path(tmp_path: Path) -> None:
     )
     assert result.summary == "done"
     assert provider.created == ["sess-fake-1"]
+    assert provider.created_working_dirs == [str(approved_wd(tmp_path).resolve())]
     assert provider.prompted and provider.prompted[0][0] == "sess-fake-1"
     assert provider.disposed == ["sess-fake-1"]
     assert result.permission_requests == 0
