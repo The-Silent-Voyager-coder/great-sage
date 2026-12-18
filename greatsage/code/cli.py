@@ -93,6 +93,7 @@ def run_code_command(args: Any) -> int:
                     output_func=screen.write,
                     store=None,
                     compact_header=True,
+                    message_sink=screen.add_message,
                 )
                 screen.set_context_provider(terminal.status_snapshot)
                 return terminal.run()

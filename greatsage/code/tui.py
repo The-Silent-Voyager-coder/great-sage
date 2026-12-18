@@ -1,16 +1,19 @@
 """Full-screen Observatory TUI for the interactive code terminal.
 
 The screen is a pure presentation layer over the existing line-oriented
-``CodeTerminal``: it keeps the transcript in memory, renders a fixed brand bar,
-metadata chips, a scrolling conversation viewport, a boxed composer, and a
-status hint bar inside the terminal's alternate screen buffer, then restores
-the normal terminal on exit. No security, delegation, or session-store
-decisions live here.
+``CodeTerminal``. It renders a centered content column on the alternate
+screen: a slim session header, a chat transcript (with raised user message
+panels and plain assistant text), a centered welcome screen when empty, a
+filled composer panel with an inline metadata row, and a muted key-hint
+footer. The normal terminal is restored on exit and the last transcript
+lines are handed back to scrollback.
 
-The layout borrows common terminal-agent conventions (a boxed composer and
-muted metadata rows) while keeping the Great Sage sage/gold identity. Only
-stdlib ANSI/VT sequences are used; when the process is not attached to an
-interactive terminal, ``run_code_command`` keeps the plain line-oriented mode.
+No security, delegation, or session-store decisions live here. Only stdlib
+ANSI/VT sequences are used; when the process is not attached to an
+interactive terminal, ``run_code_command`` keeps the plain line-oriented
+mode. The visual language (filled surfaces, accent bar, composer metadata)
+is inspired by terminal-agent conventions; OpenCode's TUI itself is a
+separate Bun/SolidJS application and is not embedded.
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ import builtins
 import re
 import shutil
 import sys
+import textwrap
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -33,17 +37,18 @@ _LEAVE_ALT = "\x1b[0m\x1b[?25h\x1b[?1049l"
 _HIDE_CURSOR = "\x1b[?25l"
 _SHOW_CURSOR = "\x1b[?25h"
 
-_STYLE_BAR_BRAND = ("48;5;22", "38;5;223", "1")
-_STYLE_BAR_ACCENT = ("48;5;236", "38;5;180", "1")
-_STYLE_BAR = ("48;5;236", "38;5;250")
-_STYLE_HINT_WARN = ("48;5;236", "38;5;215")
-_STYLE_CONTEXT = ("38;5;109",)
-_STYLE_VALUE = ("38;5;252",)
-_STYLE_RULE = ("38;5;240",)
-_STYLE_GOLD = ("38;5;180",)
-_STYLE_OK = ("38;5;114",)
-_STYLE_WARN = ("38;5;215",)
-_STYLE_DANGER = ("38;5;210",)
+_BG_PANEL = "48;5;234"
+_FG_TEXT = "38;5;255"
+_FG_MUTED = "38;5;245"
+_FG_FAINT = "38;5;240"
+_FG_SAGE = "38;5;114"
+_FG_GOLD = "38;5;180"
+_FG_WARN = "38;5;215"
+_FG_DANGER = "38;5;210"
+_BOLD = "1"
+
+_PANEL_TEXT = (_BG_PANEL, _FG_TEXT)
+_PANEL_MUTED = (_BG_PANEL, _FG_MUTED)
 
 
 def strip_ansi(text: str) -> str:
@@ -56,16 +61,16 @@ def visible_width(text: str) -> int:
     return len(strip_ansi(text))
 
 
-def _fit_plain(text: str, width: int) -> str:
-    """Truncate or pad a plain (unstyled) line to exactly width columns."""
+def _shorten_plain(text: str, width: int) -> str:
+    """Truncate plain text to width columns with an ellipsis when needed."""
     if width <= 0:
         return ""
     cleaned = clean_terminal_text(text).replace("\n", " ").replace("\r", " ")
-    if len(cleaned) > width:
-        if width == 1:
-            return cleaned[:1]
-        return cleaned[: width - 1] + "…"
-    return cleaned.ljust(width)
+    if len(cleaned) <= width:
+        return cleaned
+    if width == 1:
+        return cleaned[:1]
+    return cleaned[: width - 1] + "…"
 
 
 def _display_path(value: str) -> str:
@@ -131,7 +136,7 @@ class ObservatoryScreen:
         context_provider: Callable[[], dict[str, Any]] | None = None,
         size_provider: Callable[[], tuple[int, int]] | None = None,
         theme: ObservatoryTheme | None = None,
-        max_lines: int = 2000,
+        max_lines: int = 600,
     ) -> None:
         self.color = color
         self._stream = stream if stream is not None else sys.stdout
@@ -139,11 +144,12 @@ class ObservatoryScreen:
         self.context_provider = context_provider
         self._size_provider = size_provider
         self._theme = theme if theme is not None else ObservatoryTheme(color=color)
-        self._max_lines = max(80, int(max_lines))
-        self._lines: list[str] = []
+        self._max_items = max(80, int(max_lines))
+        self._items: list[tuple[str, str, str]] = []
         self._active = False
         self._input_prompt: str | None = None
         self._busy_since: float | None = None
+        self._farewell: str | None = None
 
     # --- lifecycle -------------------------------------------------------
 
@@ -158,19 +164,15 @@ class ObservatoryScreen:
         self._input_prompt = None
         self._busy_since = None
         self._write_raw(_LEAVE_ALT)
-        farewell = ""
-        for line in reversed(self._lines):
-            plain = strip_ansi(line).strip()
-            if "Leaving the Observatory" in plain:
-                farewell = plain
-                break
-        # Hand the last lines back to normal scrollback so earlier output
-        # stays readable after the alternate screen is restored.
-        for line in self._lines[-200:]:
+        # Hand the last lines back to the normal screen so earlier output
+        # stays readable in scrollback after the alternate screen closes.
+        cols, _rows = self._size()
+        width, _left = self._geometry(cols)
+        for line in self._transcript_lines(width)[-200:]:
             if line.strip():
                 self._stream.write(line + "\n")
-        if farewell:
-            self._stream.write(farewell + "\n")
+        if self._farewell:
+            self._stream.write(self._farewell + "\n")
         try:
             self._stream.flush()
         except (BrokenPipeError, OSError, ValueError):
@@ -179,19 +181,31 @@ class ObservatoryScreen:
     # --- CodeTerminal I/O contract --------------------------------------
 
     def write(self, text: Any) -> None:
-        """Append themed output (possibly multi-line) and repaint the screen."""
+        """Append pre-rendered output (possibly multi-line) and repaint."""
         rendered = "" if text is None else str(text)
-        if "Sage is working" in strip_ansi(rendered):
+        plain = strip_ansi(rendered)
+        if "Sage is working" in plain:
             self._busy_since = time.monotonic()
-        self._append(rendered)
+        for line in plain.splitlines():
+            if "Leaving the Observatory" in line:
+                self._farewell = line.strip()
+        self._append_item("raw", rendered, "")
+        if self._active:
+            self.render()
+
+    def add_message(self, role: str, content: str) -> None:
+        """Append a semantic transcript message (user/assistant/notice)."""
+        normalized = role if role in ("user", "assistant", "notice") else "notice"
+        self._append_item("message", normalized, clean_terminal_text(content))
         if self._active:
             self.render()
 
     def ask(self, prompt: str) -> str:
-        """Render the prompt in the composer, read one line, and echo it."""
+        """Render the composer, read one line, and echo the answer."""
         if not self._active:
             return self._input_func(prompt)
-        self._busy_since = None
+        if "approve" not in strip_ansi(prompt).lower():
+            self._busy_since = None
         self._input_prompt = prompt
         self.render()
         try:
@@ -201,13 +215,19 @@ class ObservatoryScreen:
             if self._active:
                 self.render()
             raise
-        safe = clean_terminal_text(answer).replace("\n", " ").replace("\r", " ")
-        if "approve" in strip_ansi(prompt).lower():
-            label = safe.strip() or "(no answer — denied)"
-            self._append(self._paint("  gate › " + label, *_STYLE_WARN))
-        elif safe.strip():
-            self._append(self._theme.transcript_entry("user", safe))
         self._input_prompt = None
+        safe = clean_terminal_text(answer).replace("\n", " ").replace("\r", " ")
+        stripped = safe.strip()
+        if "approve" in strip_ansi(prompt).lower():
+            label = stripped or "(no answer — denied)"
+            self._append_item("raw", self._paint("  gate › " + label, _FG_WARN), "")
+        elif stripped:
+            if stripped.startswith("/"):
+                self._append_item(
+                    "raw", self._paint("  › " + stripped, _FG_GOLD), ""
+                )
+            else:
+                self._append_item("message", "user", safe)
         if self._active:
             self.render()
         return answer
@@ -216,7 +236,9 @@ class ObservatoryScreen:
 
     @property
     def lines(self) -> tuple[str, ...]:
-        return tuple(self._lines)
+        cols, _rows = self._size()
+        width, _left = self._geometry(cols)
+        return tuple(self._transcript_lines(width))
 
     def set_context_provider(
         self, provider: Callable[[], dict[str, Any]] | None
@@ -225,7 +247,7 @@ class ObservatoryScreen:
         if self._active:
             self.render()
 
-    # --- rendering -------------------------------------------------------
+    # --- low-level helpers ----------------------------------------------
 
     def _paint(self, text: str, *codes: str) -> str:
         if not self.color or not codes:
@@ -240,14 +262,15 @@ class ObservatoryScreen:
             columns, rows = size.columns, size.lines
         return max(52, int(columns)), max(12, int(rows))
 
-    def _append(self, text: str) -> None:
-        for line in text.splitlines() or [""]:
-            self._lines.append(line)
-        self._trim()
+    def _geometry(self, cols: int) -> tuple[int, int]:
+        width = max(40, min(cols - 4, 112))
+        left = max(1, (cols - width) // 2)
+        return width, left
 
-    def _trim(self) -> None:
-        if len(self._lines) > self._max_lines:
-            del self._lines[: len(self._lines) - self._max_lines]
+    def _append_item(self, kind: str, first: str, second: str) -> None:
+        self._items.append((kind, first, second))
+        if len(self._items) > self._max_items:
+            del self._items[: len(self._items) - self._max_items]
 
     def _context_data(self) -> dict[str, Any]:
         if self.context_provider is None:
@@ -258,187 +281,377 @@ class ObservatoryScreen:
             return {}
         return raw if isinstance(raw, dict) else {}
 
-    def _chip(self, label: str, value: str, *value_codes: str) -> str:
-        return (
-            self._paint(label, *_STYLE_CONTEXT)
-            + " "
-            + self._paint(value, *(value_codes or _STYLE_VALUE))
-        )
+    # --- semantic transcript rendering ----------------------------------
 
-    def _state_style(self, state: str) -> tuple[str, ...]:
-        normalized = state.lower()
-        if normalized == "ready":
-            return _STYLE_OK
-        if normalized in ("degraded", "initializing", "uninitialized"):
-            return _STYLE_WARN
-        if normalized:
-            return _STYLE_DANGER
-        return _STYLE_VALUE
+    def _panel_row(
+        self,
+        width: int,
+        segments: list[tuple[str, tuple[str, ...]]],
+        *,
+        bar_code: str = _FG_GOLD,
+    ) -> str:
+        pieces: list[str] = [
+            self._paint("▌", _BG_PANEL, bar_code),
+            self._paint(" ", _BG_PANEL),
+        ]
+        used = 2
+        for text, codes in segments:
+            if not text:
+                continue
+            pieces.append(self._paint(text, *codes))
+            used += len(text)
+        if used < width:
+            pieces.append(self._paint(" " * (width - used), _BG_PANEL))
+        return "".join(pieces)
 
-    def _status_chip(self, data: dict[str, Any]) -> str:
+    def _user_panel(self, content: str, width: int) -> list[str]:
+        inner = max(16, width - 4)
+        text = clean_terminal_text(content).replace("\t", "    ")
+        rows: list[list[str]] = []
+        for raw in text.splitlines() or [""]:
+            if not raw.strip():
+                rows.append([""])
+                continue
+            rows.append(
+                textwrap.wrap(
+                    raw,
+                    width=inner,
+                    replace_whitespace=False,
+                    drop_whitespace=False,
+                    break_long_words=True,
+                    break_on_hyphens=False,
+                )
+                or [""]
+            )
+        lines = [self._panel_row(width, [])]
+        for chunks in rows:
+            for chunk in chunks:
+                lines.append(self._panel_row(width, [(chunk, _PANEL_TEXT)]))
+        lines.append(self._panel_row(width, []))
+        return lines
+
+    def _assistant_lines(self, content: str, width: int) -> list[str]:
+        inner = max(16, min(width - 2, 92))
+        text = clean_terminal_text(content).replace("\t", "    ")
+        out: list[str] = []
+        for raw in text.splitlines() or [""]:
+            if not raw.strip():
+                out.append("")
+                continue
+            chunks = (
+                textwrap.wrap(
+                    raw,
+                    width=inner,
+                    replace_whitespace=False,
+                    drop_whitespace=False,
+                    break_long_words=True,
+                    break_on_hyphens=False,
+                )
+                or [""]
+            )
+            for chunk in chunks:
+                out.append(self._paint("  " + chunk, _FG_TEXT))
+        return out
+
+    def _notice_lines(self, content: str, width: int) -> list[str]:
+        inner = max(16, min(width - 4, 92))
+        text = clean_terminal_text(content).replace("\t", "    ")
+        out: list[str] = []
+        for raw in text.splitlines() or [""]:
+            if not raw.strip():
+                out.append("")
+                continue
+            chunks = (
+                textwrap.wrap(
+                    raw,
+                    width=inner,
+                    replace_whitespace=False,
+                    drop_whitespace=True,
+                    break_long_words=True,
+                    break_on_hyphens=False,
+                )
+                or [""]
+            )
+            for chunk in chunks:
+                out.append(self._paint("  ! " + chunk, _FG_WARN))
+        return out
+
+    def _raw_lines(self, text: str, width: int) -> list[str]:
+        out: list[str] = []
+        for raw in text.splitlines() or [""]:
+            if visible_width(raw) > width:
+                out.extend(wrap_ansi(raw, width))
+            else:
+                out.append(raw)
+        return out
+
+    def _transcript_lines(self, width: int) -> list[str]:
+        lines: list[str] = []
+        for kind, first, second in self._items:
+            if kind == "raw":
+                lines.extend(self._raw_lines(first, width))
+                continue
+            role = first
+            content = second
+            if lines and lines[-1] != "":
+                lines.append("")
+            if role == "user":
+                lines.extend(self._user_panel(content, width))
+            elif role == "assistant":
+                lines.extend(self._assistant_lines(content, width))
+            else:
+                lines.extend(self._notice_lines(content, width))
+        return lines
+
+    # --- chrome ---------------------------------------------------------
+
+    def _status_parts(self, data: dict[str, Any]) -> tuple[str, str]:
+        if self._input_prompt is not None and (
+            "approve" in strip_ansi(self._input_prompt).lower()
+        ):
+            return "! approval", _FG_WARN
         if self._busy_since is not None:
             elapsed = int(max(0.0, time.monotonic() - self._busy_since))
-            return self._paint(f"◇ working {elapsed}s", *_STYLE_WARN)
+            return f"◇ working {elapsed}s", _FG_WARN
         state = str(data.get("provider_state") or "").lower()
+        if not state:
+            return "● ready", _FG_MUTED
         if state == "ready":
-            return self._paint("● ready", *_STYLE_OK)
-        if state:
-            return self._paint(f"● {state}", *self._state_style(state))
-        return ""
+            return "● ready", _FG_SAGE
+        if state in ("degraded", "initializing", "uninitialized"):
+            return f"● {state}", _FG_WARN
+        return f"● {state}", _FG_DANGER
 
-    def _context_lines(self, cols: int, data: dict[str, Any]) -> list[str]:
-        first: list[str] = []
-        second: list[str] = []
-        if data.get("workspace"):
-            first.append(
-                self._chip("workspace", _display_path(str(data["workspace"])))
-            )
-        if data.get("provider"):
-            state = str(data.get("provider_state") or "")
-            value = f"{data['provider']} · {state}" if state else str(data["provider"])
-            first.append(
-                self._chip("provider", value, *self._state_style(state))
-            )
-        if data.get("model"):
-            second.append(self._chip("model", str(data["model"])))
-        if data.get("session"):
-            second.append(
-                self._chip("session", str(data["session"]), *_STYLE_CONTEXT)
-            )
-        if not first and not second:
-            first.append(
-                self._paint("Great Sage policy · permissions in place", *_STYLE_CONTEXT)
-            )
-        separator = self._paint("   │   ", *_STYLE_RULE)
-        line1 = "  " + separator.join(first)
-        line2 = "  " + separator.join(second)
-        status = self._status_chip(data)
-        if status:
-            room = cols - visible_width(line2) - visible_width(status) - 2
-            if room >= 1:
-                line2 += " " * room + status
-        return [wrap_ansi(line1, cols)[0], wrap_ansi(line2, cols)[0]]
+    def _header_row(self, width: int, data: dict[str, Any]) -> str:
+        workspace = str(data.get("workspace") or "")
+        title = _display_path(workspace) if workspace else ""
+        title = title or "session"
+        status_text, status_code = self._status_parts(data)
+        session = str(data.get("session") or "")
+        if session and len(status_text) + len(session) + 14 >= width:
+            session = ""
+        session_width = (2 + len(session)) if session else 0
+        max_title = max(2, width - 4 - len(status_text) - session_width)
+        title = _shorten_plain(title, max_title)
+        gap = max(1, width - 4 - len(title) - len(status_text) - session_width)
+        pieces = [
+            self._paint(" ", _BG_PANEL),
+            self._paint("#", _BG_PANEL, _FG_SAGE),
+            self._paint(" " + title, _BG_PANEL, _FG_TEXT, _BOLD),
+            self._paint(" " * gap, _BG_PANEL),
+            self._paint(status_text, _BG_PANEL, status_code),
+        ]
+        if session:
+            pieces.append(self._paint("  " + session, _BG_PANEL, _FG_MUTED))
+        pieces.append(self._paint(" ", _BG_PANEL))
+        return "".join(pieces)
 
-    def _top_bar(self, cols: int) -> str:
-        left = " ✦ GREAT SAGE "
-        middle = " CODE OBSERVATORY "
-        right = "policy gates active "
-        if cols < 34:
-            middle = ""
-        if cols < len(left) + len(middle) + len(right):
-            right = ""
-        gap = max(1, cols - len(left) - len(middle) - len(right))
-        return (
-            self._paint(left, *_STYLE_BAR_BRAND)
-            + self._paint(middle, *_STYLE_BAR_ACCENT)
-            + self._paint(" " * gap + right, *_STYLE_BAR)
+    def _composer_pad_row(self, width: int, bar_code: str) -> str:
+        return self._paint("▌", _BG_PANEL, bar_code) + self._paint(
+            " " * max(0, width - 1), _BG_PANEL
         )
 
-    def _rule(self, cols: int, hidden: int) -> str:
-        tag = f"↑ {hidden} earlier" if hidden else ""
-        if tag and len(tag) + 4 < cols:
-            lead = "─" * (cols - len(tag) - 2)
-            return self._paint(lead, *_STYLE_RULE) + self._paint(
-                " " + tag + " ", *_STYLE_CONTEXT
-            )
-        return self._paint("─" * cols, *_STYLE_RULE)
-
-    def _composer(
-        self, cols: int, data: dict[str, Any]
-    ) -> tuple[str, str, str, int]:
-        box_width = max(20, cols - 2)
-        model = str(data.get("model") or "")
-        tag = model if model else "provider default"
-        fill = box_width - 18 - len(tag)
-        if fill < 3:
-            tag = ""
-            fill = box_width - 18
-        if fill < 1:
-            fill = 1
-        top = (
-            " "
-            + self._paint("╭─ ", *_STYLE_RULE)
-            + self._paint("message", *_STYLE_CONTEXT)
-            + self._paint(" " + "─" * fill + " ", *_STYLE_RULE)
-            + (self._paint(tag, *_STYLE_GOLD) if tag else "")
-            + self._paint(" ─╮", *_STYLE_RULE)
-            + " "
-        )
-
-        prompt = self._input_prompt
+    def _composer_input_row(
+        self, width: int, prompt: str | None
+    ) -> tuple[str, int]:
         approval = prompt is not None and "approve" in strip_ansi(prompt).lower()
         if approval:
-            text = "! " + strip_ansi(prompt or "").strip()
-            styled = self._paint(text, *_STYLE_WARN)
-        else:
-            text = "› "
-            styled = self._paint("›", *_STYLE_GOLD) + " "
-        pad = max(0, box_width - 3 - len(text))
-        row = (
-            " "
-            + self._paint("│", *_STYLE_RULE)
-            + " "
-            + styled
-            + " " * pad
-            + self._paint("│", *_STYLE_RULE)
-            + " "
-        )
-        bottom = (
-            " "
-            + self._paint("╰" + "─" * (box_width - 2) + "╯", *_STYLE_RULE)
-            + " "
-        )
-        cursor_col = 4 + len(text)
-        return top, row, bottom, cursor_col
+            text = strip_ansi(prompt or "").strip()
+            pieces = [
+                self._paint("▌", _BG_PANEL, _FG_WARN),
+                self._paint(" ", _BG_PANEL),
+                self._paint("! " + text, _BG_PANEL, _FG_WARN),
+            ]
+            used = 4 + len(text)
+            if used < width:
+                pieces.append(self._paint(" " * (width - used), _BG_PANEL))
+            return "".join(pieces), 4 + len(text)
+        pieces = [
+            self._paint("▌", _BG_PANEL, _FG_SAGE),
+            self._paint(" ", _BG_PANEL),
+            self._paint("›", _BG_PANEL, _FG_GOLD),
+            self._paint(" ", _BG_PANEL),
+        ]
+        used = 4
+        if used < width:
+            pieces.append(self._paint(" " * (width - used), _BG_PANEL))
+        return "".join(pieces), used
 
-    def _hint_bar(self, cols: int, approval: bool) -> str:
+    def _composer_meta_row(self, width: int, data: dict[str, Any]) -> str:
+        provider = _shorten_plain(
+            str(data.get("provider") or "provider"),
+            max(4, min(24, width // 4)),
+        )
+        state = _shorten_plain(
+            str(data.get("provider_state") or ""),
+            max(4, min(16, width // 5)),
+        )
+        model = _shorten_plain(
+            str(data.get("model") or "(provider default)"), 60
+        )
+        state_code = _FG_SAGE
+        lowered = state.lower()
+        if lowered == "ready":
+            state_code = _FG_SAGE
+        elif lowered in ("degraded", "initializing", "uninitialized"):
+            state_code = _FG_WARN
+        elif lowered:
+            state_code = _FG_DANGER
+        fixed = 2 + 4 + 2 + len(provider) + (3 + len(state) if state else 0) + 3 + 6
+        room = max(4, width - fixed - 1)
+        model = _shorten_plain(model, room)
+        pieces = [
+            self._paint("▌", _BG_PANEL, _FG_SAGE),
+            self._paint(" ", _BG_PANEL),
+            self._paint("Sage", _BG_PANEL, _FG_SAGE, _BOLD),
+            self._paint("  " + provider, _BG_PANEL, _FG_TEXT),
+        ]
+        used = 2 + 4 + 2 + len(provider)
+        if state:
+            pieces.append(self._paint(" · ", _BG_PANEL, _FG_MUTED))
+            pieces.append(self._paint(state, _BG_PANEL, state_code))
+            used += 3 + len(state)
+        pieces.append(self._paint("   model ", _BG_PANEL, _FG_MUTED))
+        pieces.append(self._paint(model, _BG_PANEL, _FG_TEXT))
+        used += 9 + len(model)
+        if used < width:
+            pieces.append(self._paint(" " * (width - used), _BG_PANEL))
+        return "".join(pieces)
+
+    def _footer_row(
+        self, width: int, approval: bool, busy: bool
+    ) -> str:
         if approval:
-            text = " ! approval pending · y/yes allows this one action · Enter denies"
-            text = _fit_plain(text, cols)
-            return self._paint(text, *_STYLE_HINT_WARN)
-        left = " /help commands · Enter send · Ctrl+C cancel"
-        right = "policy gates active "
-        if len(left) + len(right) < cols:
-            left = left + " " * (cols - len(left) - len(right)) + right
-        return self._paint(_fit_plain(left, cols), *_STYLE_BAR)
+            left = "! approval pending · y/yes allows this one action · Enter denies"
+            left_code = _FG_WARN
+        elif busy:
+            left = "Sage is working   ·   Ctrl+C cancel"
+            left_code = _FG_WARN
+        else:
+            left = "/help commands   ·   Enter send   ·   Ctrl+C cancel"
+            left_code = _FG_MUTED
+        right = "policy gates active"
+        right_code = _FG_FAINT
+        if right and len(left) + 1 + len(right) <= width:
+            left = _shorten_plain(left, max(1, width - len(right) - 1))
+            fill = max(1, width - len(left) - len(right))
+            return (
+                self._paint(left, left_code)
+                + (" " * fill)
+                + self._paint(right, right_code)
+            )
+        return self._paint(_shorten_plain(left, width), left_code)
+
+    def _home_lines(self, width: int) -> list[str]:
+        def centered(text: str, codes: tuple[str, ...]) -> str:
+            pad = max(0, (width - len(text)) // 2)
+            return " " * pad + self._paint(text, *codes)
+
+        tagline = "Ask for a change — Sage delegates it to OpenCode under your policy."
+        if len(tagline) > width - 4:
+            tagline = "Ask for a change. Sage delegates it safely."
+        lines = [
+            centered("✦", (_FG_GOLD, _BOLD)),
+            "",
+            centered("G R E A T   S A G E", (_FG_SAGE, _BOLD)),
+            centered("C O D E   O B S E R V A T O R Y", (_FG_GOLD, _BOLD)),
+            "",
+            centered(tagline, (_FG_MUTED,)),
+            "",
+            centered("Try asking", (_FG_FAINT,)),
+        ]
+        examples = [
+            "review this file and explain what it does",
+            "fix the failing tests",
+            "add a small feature or refactor",
+        ]
+        block = max(len("›  " + example) for example in examples)
+        pad = max(0, (width - block) // 2)
+        for example in examples:
+            lines.append(
+                " " * pad
+                + self._paint("›", _FG_SAGE, _BOLD)
+                + self._paint("  " + example, _FG_TEXT)
+            )
+        lines.extend(
+            [
+                "",
+                centered(
+                    "/help commands   ·   /status session   ·   /model switch model",
+                    (_FG_FAINT,),
+                ),
+            ]
+        )
+        return lines
+
+    # --- rendering -------------------------------------------------------
 
     def render(self) -> None:
-        """Repaint the full screen and place the cursor in the composer."""
+        """Repaint the whole screen."""
         if not self._active:
             return
         cols, rows = self._size()
+        width, left = self._geometry(cols)
         data = self._context_data()
-        context_lines = self._context_lines(cols, data)
-        composer_top = rows - 3
-        transcript_top = 5
-        transcript_height = max(1, composer_top - transcript_top)
-        wrapped: list[str] = []
-        wrap_width = max(20, cols - 1)
-        for line in self._lines:
-            wrapped.extend(wrap_ansi(line, wrap_width))
-        hidden = max(0, len(wrapped) - transcript_height)
-        visible = wrapped[-transcript_height:]
-        pad = max(0, transcript_height - len(visible))
-        visible = [""] * pad + visible
+        transcript_top = 3
+        transcript_bottom = rows - 5
+        area = max(1, transcript_bottom - transcript_top + 1)
 
-        top, input_row, bottom, cursor_col = self._composer(cols, data)
+        if self._items:
+            lines = self._transcript_lines(width)
+            if len(lines) <= area:
+                visible = lines + [""] * (area - len(lines))
+            else:
+                visible = lines[-area:]
+        else:
+            home = self._home_lines(width)
+            pad = max(0, (area - len(home)) // 2)
+            visible = ([""] * pad + home)[:area]
+
         approval = self._input_prompt is not None and (
             "approve" in strip_ansi(self._input_prompt).lower()
         )
+        busy = self._busy_since is not None and self._input_prompt is None
+        editing = self._input_prompt is not None
 
-        chunks: list[str] = [_HIDE_CURSOR]
-        chunks.append(f"\x1b[1;1H{self._top_bar(cols)}")
-        chunks.append(f"\x1b[2;1H{context_lines[0]}\x1b[K")
-        chunks.append(f"\x1b[3;1H{context_lines[1]}\x1b[K")
-        chunks.append(f"\x1b[4;1H{self._rule(cols, hidden)}\x1b[K")
+        chunks: list[str] = ["\x1b[0m" + _HIDE_CURSOR]
+
+        def put(row: int, line: str) -> None:
+            chunks.append(f"\x1b[{row};1H\x1b[2K\x1b[{row};{left + 1}H{line}")
+
+        put(1, self._header_row(width, data))
+        chunks.append("\x1b[2;1H\x1b[2K")
         for offset, line in enumerate(visible):
             row = transcript_top + offset
-            chunks.append(f"\x1b[{row};1H{line}{_RESET}\x1b[K")
-        chunks.append(f"\x1b[{composer_top};1H{top}\x1b[K")
-        chunks.append(f"\x1b[{composer_top + 1};1H{input_row}\x1b[K")
-        chunks.append(f"\x1b[{composer_top + 2};1H{bottom}\x1b[K")
-        chunks.append(f"\x1b[{rows};1H{self._hint_bar(cols, approval)}\x1b[K")
-        chunks.append(f"\x1b[{composer_top + 1};{cursor_col}H{_SHOW_CURSOR}")
+            if line:
+                put(row, line)
+            else:
+                chunks.append(f"\x1b[{row};1H\x1b[2K")
+
+        pad_row = rows - 3
+        input_row = rows - 2
+        meta_row = rows - 1
+        footer_row = rows
+        bar_code = _FG_WARN if approval else _FG_SAGE
+        chunks.append(f"\x1b[{rows - 4};1H\x1b[2K")
+        put(pad_row, self._composer_pad_row(width, bar_code))
+        input_line, cursor_offset = self._composer_input_row(
+            width, self._input_prompt
+        )
+        put(input_row, input_line)
+        put(meta_row, self._composer_meta_row(width, data))
+        put(
+            footer_row,
+            self._footer_row(width, approval=approval, busy=busy),
+        )
+        if editing:
+            cursor_col = left + 1 + cursor_offset
+            sgr = "\x1b[48;5;234;38;5;255m" if self.color else ""
+            chunks.append(
+                f"\x1b[{input_row};{cursor_col}H{sgr}{_SHOW_CURSOR}"
+            )
+        else:
+            chunks.append(_HIDE_CURSOR)
         self._write_raw("".join(chunks))
 
     # --- raw output ------------------------------------------------------

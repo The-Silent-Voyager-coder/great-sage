@@ -1128,12 +1128,17 @@ greatsage code [--workspace PATH] [--provider NAME] [--model SELECTOR]
 ```
 
 - Interactive terminals get the full-screen alternate-screen Observatory TUI
-  (`greatsage/code/tui.py`): fixed brand bar, metadata chips (workspace,
-  provider state, model, session) with a right-aligned status/busy chip, a
-  scrolling transcript viewport, a boxed composer (`╭─ message …╮`, `│ › … │`)
-  that shows approval questions in place, and a key-hint footer. The
-  full-screen banner is skipped; the header carries the context. On exit the
-  normal terminal buffer is restored, the last 200 transcript lines are
+  (`greatsage/code/tui.py`): a centered content column with a slim session
+  header (`# <workspace>` and a right-aligned status chip plus session id), a
+  centered welcome screen (wordmark, tagline, example prompts, key hints)
+  while the session is empty, a transcript that flows from the top and
+  auto-scrolls to the latest lines, raised dark user-message panels with a
+  gold accent bar, plain assistant text with spacing, and a three-row filled
+  composer panel (`▌ › …` input row plus an inline `Sage  provider · state
+  model …` metadata row) that shows approval questions in place. A muted
+  key-hint footer shows `/help commands · Enter send · Ctrl+C cancel` and
+  `policy gates active`; approvals switch it to amber instructions. On exit
+  the normal terminal buffer is restored, the last 200 transcript lines are
   returned to scrollback, and the farewell is printed. Non-TTY streams,
   `TERM=dumb`, and `--plain` use the plain line-oriented output. Both modes
   share the same terminal logic and security pipeline. OpenCode's own TUI is

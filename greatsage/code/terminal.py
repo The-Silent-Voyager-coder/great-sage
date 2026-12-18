@@ -89,12 +89,14 @@ class CodeTerminal:
         output_func: Callable[[str], None] | None = None,
         store: CodeSessionStore | None = None,
         compact_header: bool = False,
+        message_sink: Callable[[str, str], None] | None = None,
     ) -> None:
         self._runtime = runtime
         self._write = output_func if output_func is not None else print
         self._input_func = input_func
         self._theme = ObservatoryTheme(color=color)
         self._compact_header = compact_header
+        self._message_sink = message_sink
         self._closing = False
         self._last_diff: str | None = None
         self._last_files_changed = 0
@@ -192,16 +194,15 @@ class CodeTerminal:
                 )
             )
             for message in self._resume_messages:
-                self._write(
-                    self._theme.transcript_entry(message.role, message.content)
+                self._write_message(message.role, message.content)
+        if not self._compact_header:
+            self._write(
+                self._theme.paint(
+                    "  Type a coding request, or /help for commands.\n"
+                    "  Try: review this file · fix the failing tests · add a small feature",
+                    "muted",
                 )
-        self._write(
-            self._theme.paint(
-                "  Type a coding request, or /help for commands.\n"
-                "  Try: review this file · fix the failing tests · add a small feature",
-                "muted",
             )
-        )
         try:
             while not self._closing:
                 try:
@@ -487,13 +488,24 @@ class CodeTerminal:
             return
         self._show_result(result)
 
+    def _write_message(self, role: str, content: str) -> None:
+        """Route a transcript message through the structured sink when present."""
+        sink = self._message_sink
+        if sink is not None:
+            sink(role, content)
+            return
+        if role == "assistant":
+            self._write(self._theme.sage_message(content))
+        else:
+            self._write(self._theme.transcript_entry(role, content))
+
     def _show_result(self, result: DelegationResult) -> None:
         if result.state is DelegationState.COMPLETED:
             summary = (result.summary or "").strip()
             if not summary:
                 summary = "(executor finished without a summary)"
             summary = safe_text(summary, 4000) or summary
-            self._write(self._theme.sage_message(summary))
+            self._write_message("assistant", summary)
             self._write(self._theme.result_line(result))
             self._append_message("assistant", summary)
             if result.diff_available and result.diff:
@@ -717,7 +729,7 @@ class CodeTerminal:
         if not messages:
             self._write(self._theme.notice("(no messages in this session)"))
         for message in messages:
-            self._write(self._theme.transcript_entry(message.role, message.content))
+            self._write_message(message.role, message.content)
 
     def _cmd_provider(self, argument: str) -> None:
         if not argument:

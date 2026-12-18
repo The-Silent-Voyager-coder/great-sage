@@ -50,34 +50,65 @@ def test_screen_lifecycle_renders_chrome_and_restores_terminal() -> None:
     )
     with screen:
         assert "\x1b[?1049h" in stream.getvalue()
-        screen.write("\n  ✦ hello from sage\n  second line")
+        home = strip_ansi(stream.getvalue())
+        assert "G R E A T   S A G E" in home
+        assert "C O D E   O B S E R V A T O R Y" in home
+        assert "review this file" in home
+        screen.write("\n  hello from sage\n  second line")
         rendered = strip_ansi(stream.getvalue())
-        assert "GREAT SAGE" in rendered
-        assert "CODE OBSERVATORY" in rendered
-        assert "workspace C:/work/demo" in rendered
-        assert "provider opencode · ready" in rendered
+        assert "# C:/work/demo" in rendered
+        assert "● ready" in rendered
+        assert "code_abc123" in rendered
+        assert "Sage  opencode · ready" in rendered
         assert "model opencode/model#medium" in rendered
-        assert "session code_abc123" in rendered
         assert "hello from sage" in rendered
         assert "/help commands" in rendered
+        assert "policy gates active" in rendered
         screen.write("Leaving the Observatory. Session code_abc123 (saved).")
 
     output = stream.getvalue()
     assert output.index("\x1b[?1049h") < output.index("\x1b[?1049l")
     assert output.rstrip().endswith("Leaving the Observatory. Session code_abc123 (saved).")
     assert "\x1b[38;5;" in output  # colored chrome present
-    assert "\x1b[48;5;" in output  # bars use background fill
+    assert "\x1b[48;5;234m" in output  # raised panels use a dark surface
     restored = output[output.index("\x1b[?1049l") :]
     assert "hello from sage" in strip_ansi(restored)  # scrollback restored
     assert strip_ansi(restored).rstrip().endswith("(saved).")
 
 
+def test_screen_renders_home_welcome_when_empty() -> None:
+    stream = io.StringIO()
+    screen = ObservatoryScreen(
+        color=False,
+        stream=stream,
+        input_func=lambda _prompt: "",
+        context_provider=_context,
+        size_provider=lambda: (100, 30),
+    )
+    with screen:
+        rendered = strip_ansi(stream.getvalue())
+        assert "G R E A T   S A G E" in rendered
+        assert "C O D E   O B S E R V A T O R Y" in rendered
+        assert "Ask for a change" in rendered
+        assert "Try asking" in rendered
+        assert "fix the failing tests" in rendered
+        assert "/help commands" in rendered
+
+
 def test_screen_ask_echoes_answer_and_switches_approval_hint() -> None:
     stream = io.StringIO()
     calls: list[str] = []
+    seen: list[tuple[str, bool, bool]] = []
 
     def fake_input(prompt: str) -> str:
         calls.append(prompt)
+        seen.append(
+            (
+                prompt,
+                "\x1b[?25h" in stream.getvalue(),
+                "! Approve this action? [y/N]" in strip_ansi(stream.getvalue()),
+            )
+        )
         return "y"
 
     screen = ObservatoryScreen(
@@ -93,12 +124,14 @@ def test_screen_ask_echoes_answer_and_switches_approval_hint() -> None:
         answer = screen.ask(prompt)
         chunk = strip_ansi(stream.getvalue()[before:])
         assert answer == "y"
-        assert calls == [""]  # prompt is rendered into the fixed composer
+        assert calls == [""]  # prompt is rendered into the composer panel
+        assert seen and seen[0][0] == ""
+        assert seen[0][1] is True  # cursor shown while editing
+        assert seen[0][2] is True  # approval question inside the composer
         assert "Approve this action? [y/N]" in chunk
         assert "y/yes allows this one action" in chunk
         assert any("gate › y" in strip_ansi(line) for line in screen.lines)
-        assert "\x1b[22;1H" in stream.getvalue()  # input row on a 24-row screen
-        assert stream.getvalue().endswith("\x1b[?25h")
+        assert "\x1b[22;" in stream.getvalue()  # input row on a 24-row screen
 
 
 def test_screen_ask_keyboard_interrupt_clears_prompt_and_reraises() -> None:
@@ -117,9 +150,10 @@ def test_screen_ask_keyboard_interrupt_clears_prompt_and_reraises() -> None:
     with screen:
         with pytest.raises(KeyboardInterrupt):
             screen.ask("  Approve this action? [y/N] ")
-        tail = strip_ansi(stream.getvalue()[-600:])
+        tail = strip_ansi(stream.getvalue()[-1200:])
         assert "›" in tail
         assert "y/yes allows this one action" not in tail
+        assert "policy gates active" in tail
 
 
 def test_screen_viewport_keeps_latest_lines_and_updates_context() -> None:
@@ -139,16 +173,17 @@ def test_screen_viewport_keeps_latest_lines_and_updates_context() -> None:
         chunk = strip_ansi(stream.getvalue()[start:])
         assert "final-line" in chunk
         assert "line-00" not in chunk  # oldest scrolled out of the viewport
-        assert "line-25" in chunk  # newest viewport window kept
-        assert "line-24" not in chunk
+        assert "line-24" in chunk  # newest viewport window kept
+        assert "line-23" not in chunk
 
         update_start = len(stream.getvalue())
         screen.set_context_provider(
             lambda: {"provider": "second", "provider_state": "degraded"}
         )
         chunk = strip_ansi(stream.getvalue()[update_start:])
-        assert "provider second · degraded" in chunk
-        assert "provider first" not in chunk
+        assert "second" in chunk
+        assert "degraded" in chunk
+        assert "first" not in chunk
 
 
 def test_screen_plain_mode_has_no_color_sequences() -> None:
@@ -162,7 +197,7 @@ def test_screen_plain_mode_has_no_color_sequences() -> None:
     )
     with screen:
         screen.write("plain output")
-        screen.ask("sage › ")
+        screen.ask("you › ")
     output = stream.getvalue()
     assert "\x1b[38;5;" not in output
     assert "\x1b[48;5;" not in output
@@ -170,23 +205,29 @@ def test_screen_plain_mode_has_no_color_sequences() -> None:
     assert "plain output" in strip_ansi(output)
 
 
-def test_screen_renders_boxed_composer_and_scroll_indicator() -> None:
+def test_screen_renders_raised_panels_and_metadata_in_color() -> None:
     stream = io.StringIO()
     screen = ObservatoryScreen(
-        color=False,
+        color=True,
         stream=stream,
         input_func=lambda _prompt: "",
         context_provider=_context,
-        size_provider=lambda: (80, 12),
+        size_provider=lambda: (100, 24),
     )
     with screen:
-        for index in range(30):
-            screen.write(f"line-{index:02d}")
+        screen.add_message("user", "please fix the tests")
+        screen.add_message("assistant", "All tests pass.")
         rendered = strip_ansi(stream.getvalue())
-        assert "╭─ message" in rendered
-        assert "╰" in rendered
-        assert "↑" in rendered and "earlier" in rendered
-        assert "policy gates active" in rendered
+        assert "# C:/work/demo" in rendered
+        assert "● ready" in rendered
+        assert "Sage  opencode · ready" in rendered
+        assert "model opencode/model#medium" in rendered
+        assert "please fix the tests" in rendered
+        assert "All tests pass." in rendered
+        output = stream.getvalue()
+        assert "\x1b[48;5;234;38;5;180m▌" in output  # user panel gold bar
+        assert "\x1b[48;5;234;38;5;114m▌" in output  # composer sage bar
+        assert "\x1b[38;5;255m  All tests pass." in output
 
 
 def test_screen_echoes_denied_approval_without_answer() -> None:
@@ -204,7 +245,7 @@ def test_screen_echoes_denied_approval_without_answer() -> None:
     assert any("gate › (no answer — denied)" in line for line in lines)
 
 
-def test_screen_echoes_user_prompt_as_a_block() -> None:
+def test_screen_echoes_user_prompt_as_a_panel() -> None:
     stream = io.StringIO()
     screen = ObservatoryScreen(
         color=False,
@@ -216,8 +257,24 @@ def test_screen_echoes_user_prompt_as_a_block() -> None:
     with screen:
         screen.ask("you › ")
     lines = [strip_ansi(line) for line in screen.lines]
-    assert any("▌ you" in line for line in lines)
-    assert any("review hi.py" in line for line in lines)
+    assert any(line.startswith("▌") for line in lines)
+    assert any("▌" in line and "review hi.py" in line for line in lines)
+
+
+def test_screen_echoes_slash_commands_without_user_panel() -> None:
+    stream = io.StringIO()
+    screen = ObservatoryScreen(
+        color=False,
+        stream=stream,
+        input_func=lambda _prompt: "/help",
+        context_provider=_context,
+        size_provider=lambda: (80, 24),
+    )
+    with screen:
+        screen.ask("you › ")
+    lines = [strip_ansi(line) for line in screen.lines]
+    assert any("› /help" in line for line in lines)
+    assert not any("▌" in line and "/help" in line for line in lines)
 
 
 def test_screen_busy_status_appears_and_clears_on_input() -> None:
@@ -232,7 +289,9 @@ def test_screen_busy_status_appears_and_clears_on_input() -> None:
     with screen:
         before = len(stream.getvalue())
         screen.write("  ◇ Sage is working with OpenCode…")
-        assert "◇ working" in strip_ansi(stream.getvalue()[before:])
+        rendered = strip_ansi(stream.getvalue()[before:])
+        assert "◇ working" in rendered
+        assert "Ctrl+C cancel" in rendered
         before = len(stream.getvalue())
         screen.ask("you › ")
         rendered = strip_ansi(stream.getvalue()[before:])

@@ -106,6 +106,36 @@ def test_prompt_delegates_and_saves_transcript(tmp_path: Path) -> None:
             store.close()
 
 
+def test_message_sink_receives_assistant_and_resumed_messages(tmp_path: Path) -> None:
+    provider = ScriptedProvider(scripts=[[completed("All tests pass.")]])
+    with code_runtime(tmp_path, provider=provider) as (runtime, _primary, _bus):
+        first_sink: list[tuple[str, str]] = []
+        code, out, _feeder, terminal = _run(
+            runtime,
+            ["fix the failing tests", "/quit"],
+            message_sink=lambda role, text: first_sink.append((role, text)),
+        )
+        assert code == 0
+        assert first_sink == [("assistant", "All tests pass.")]
+        assert "▌ sage" not in out  # structured message bypasses theme block
+
+        resumed: list[tuple[str, str]] = []
+        code, resumed_out, _feeder, _terminal = _run(
+            runtime,
+            ["/quit"],
+            resume=terminal._session_id,
+            compact_header=True,
+            message_sink=lambda role, text: resumed.append((role, text)),
+        )
+        assert code == 0
+        assert resumed == [
+            ("user", "fix the failing tests"),
+            ("assistant", "All tests pass."),
+        ]
+        assert "GREAT SAGE" not in resumed_out
+        assert "Type a coding request" not in resumed_out
+
+
 def test_explicit_provider_and_model_are_forwarded(tmp_path: Path) -> None:
     alt = ScriptedProvider("alt", scripts=[[completed("alt done")]])
     with code_runtime(tmp_path, extra_providers=[alt]) as (runtime, primary, _bus):

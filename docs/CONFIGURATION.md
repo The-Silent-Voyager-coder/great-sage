@@ -592,11 +592,12 @@ check fails.
 CLI flags are per-run only: `--workspace PATH` (default current directory),
 `--provider NAME`, `--model provider/model#variant`, `--resume SESSION_ID`,
 `--no-color`, and `--plain`. Interactive terminals use the full-screen
-alternate-screen Observatory TUI by default (brand bar, metadata chips, boxed
-composer, scrolling transcript; on exit the last 200 lines return to
-scrollback); non-TTY output, `TERM=dumb`, and `--plain` use the line-oriented
-mode. The terminal is interactive by design (plain prompts and slash
-commands); it is not a non-interactive batch command.
+alternate-screen Observatory TUI by default (centered content column, welcome
+screen, raised user panels, filled composer panel with inline provider/model
+metadata; on exit the last 200 lines return to scrollback); non-TTY output,
+`TERM=dumb`, and `--plain` use the line-oriented mode. The terminal is
+interactive by design (plain prompts and slash commands); it is not a
+non-interactive batch command.
 
 `delegation.enabled` must be true and a registered provider must advertise
 delegation (normally the `opencode` provider with `opencode serve` running);

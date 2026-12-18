@@ -707,16 +707,19 @@ prompt → DelegationRequest → DelegationService.delegate → DelegationManage
   `create_session(model=...)`. It changes which model the executor session
   uses; it does not change permissions.
 - Presentation: interactive terminals get a full-screen alternate-screen TUI
-  (`greatsage/code/tui.py` — fixed brand bar, metadata chips with a live
-  provider-status/busy chip, scrolling transcript viewport, boxed composer,
-  key-hint bar, approval prompt) that restores the normal terminal, hands the
-  last 200 transcript lines back to scrollback, and prints the farewell on
-  exit. The full-screen banner is replaced by a compact intro; non-TTY
-  streams, `TERM=dumb`, and `--plain` keep the plain line-oriented
-  Observatory output for scripts and scrollback preference. The TUI renders
-  only; it adds no input parser, tool path, or authority. OpenCode's own TUI
-  is a separate Bun/SolidJS app and is not embedded — only general layout
-  conventions (boxed composer, muted metadata rows) are shared.
+  (`greatsage/code/tui.py` — centered content column; slim session header
+  with a workspace title and status chip; a centered welcome screen while the
+  session is empty; user messages as raised dark panels with a gold accent
+  bar; plain assistant text with comfortable spacing; a filled three-row
+  composer panel carrying an inline `Sage · provider · model` metadata row;
+  a muted key-hint footer; approval questions shown inside the composer with
+  an amber bar). On exit the normal terminal is restored, the last 200
+  transcript lines are returned to scrollback, and the farewell prints.
+  Non-TTY streams, `TERM=dumb`, and `--plain` keep the plain line-oriented
+  output. The TUI renders only; it adds no input parser, tool path, or
+  authority. OpenCode's own TUI is a separate Bun/SolidJS app and is not
+  embedded — Great Sage borrows general layout conventions (filled surfaces,
+  accent bar, composer metadata) with its own sage/gold identity.
 - Session history is local-only: `core.data_dir/sage-code.db` (schema v1,
   `code_sessions`/`code_messages`, roles user/assistant/notice, redacted
   one-line titles). Rows are created with the first transcript entry; an

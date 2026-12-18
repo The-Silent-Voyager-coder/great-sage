@@ -230,7 +230,7 @@ def test_code_uses_fullscreen_tui_in_interactive_terminal(
     assert "\x1b[?1049h" in output  # alternate screen entered
     assert "\x1b[?1049l" in output  # normal terminal restored
     rendered = strip_ansi(output)
-    assert "GREAT SAGE" in rendered
-    assert "CODE OBSERVATORY" in rendered
+    assert "G R E A T   S A G E" in rendered
+    assert "C O D E   O B S E R V A T O R Y" in rendered
     assert "Leaving the Observatory." in output
     assert rendered.rstrip().endswith("(saved).")
