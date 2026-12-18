@@ -511,5 +511,6 @@ The code terminal is a presentation front end, not a new authority:
   and diffs pass through control-character stripping, secret redaction, and
   display bounds before rendering; ANSI color is limited to fixed chrome. The
   full-screen TUI is presentation only: it captures terminal writes for its
-  viewport and renders the input prompt, adding no parser, tool path,
-  approval authority, or persisted state.
+  viewport, renders the boxed composer, and on exit returns at most the last
+  200 in-memory transcript lines to normal scrollback; it adds no parser, tool
+  path, approval authority, or persisted state.

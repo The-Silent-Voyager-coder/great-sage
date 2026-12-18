@@ -112,7 +112,7 @@ class ObservatoryTheme:
         return f"\x1b[{';'.join(codes)}m{text}{ANSI_RESET}"
 
     def prompt(self) -> str:
-        return self.paint("sage › ", "bold", "sage")
+        return self.paint("you › ", "bold", "gold")
 
     def _wrap(self, text: str, width: int | None = None) -> list[str]:
         target = max(20, width if width is not None else self.width - 6)
@@ -214,7 +214,7 @@ class ObservatoryTheme:
     def working(self) -> str:
         return (
             "  "
-            + self.paint("◇", "sage")
+            + self.paint("◇", "gold")
             + " "
             + self.paint("Sage is working with OpenCode… (Ctrl+C to stop)", "muted")
         )
@@ -227,47 +227,55 @@ class ObservatoryTheme:
             cleaned = cleaned[:1000] + "... [truncated]"
         return (
             "  "
-            + self.paint("│", "sage")
+            + self.paint("↳", "sage")
             + " "
             + self.paint(cleaned, "muted")
         )
 
-    def sage_message(self, text: str) -> str:
+    def _block(self, label: str, text: str, style: str) -> str:
         lines = self._wrap(text, self.width - 6)
+        gutter = self.paint("▌", style)
         body = [
-            "  " + self.paint("│", "sage") + " " + line
-            if line
-            else "  " + self.paint("│", "sage")
+            "  " + gutter + " " + line if line else "  " + gutter
             for line in lines
         ]
         return "\n".join(
             [
-                "  "
-                + self.paint("◆", "sage")
-                + " "
-                + self.paint("sage", "bold", "sage"),
+                "  " + gutter + " " + self.paint(label, "bold", style),
                 *body,
             ]
         )
 
+    def sage_message(self, text: str) -> str:
+        return self._block("sage", text, "sage")
+
     def result_line(self, result: Any) -> str:
         state = getattr(getattr(result, "state", None), "value", "unknown")
+        glyph, style = {
+            "completed": ("✓", "ok"),
+            "failed": ("✕", "danger"),
+            "cancelled": ("⊘", "warn"),
+            "timed_out": ("◷", "warn"),
+            "limit_reached": ("!", "warn"),
+        }.get(state, ("·", "muted"))
         parts = [
-            state,
             f"{int(getattr(result, 'files_changed', 0) or 0)} file(s) changed",
             f"{int(getattr(result, 'permission_requests', 0) or 0)} permission(s)",
             f"{float(getattr(result, 'duration_ms', 0.0) or 0.0) / 1000.0:.1f}s",
         ]
-        return "    " + self.paint("· ".join(parts), "muted")
+        return (
+            "  "
+            + self.paint(glyph, style)
+            + " "
+            + self.paint(state, style)
+            + " "
+            + self.paint(" · ".join(parts), "muted")
+        )
 
     def transcript_entry(self, role: str, content: str) -> str:
-        label_style = "sage" if role == "assistant" else ("gold" if role == "user" else "warn")
+        style = {"user": "gold", "assistant": "sage"}.get(role, "warn")
         label = {"user": "you", "assistant": "sage", "notice": "note"}.get(role, role)
-        lines = self._wrap(content, self.width - 10)
-        marker = {"user": "›", "assistant": "◆", "notice": "!"}.get(role, "·")
-        out = ["  " + self.paint(f"{label} {marker}", "bold", label_style)]
-        out.extend("    " + line for line in lines)
-        return "\n".join(out)
+        return self._block(label, content, style)
 
     def approval_card(self, pending: Any) -> str:
         lines = [

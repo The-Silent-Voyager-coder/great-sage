@@ -1128,11 +1128,17 @@ greatsage code [--workspace PATH] [--provider NAME] [--model SELECTOR]
 ```
 
 - Interactive terminals get the full-screen alternate-screen Observatory TUI
-  (`greatsage/code/tui.py`): fixed brand/context header, scrolling transcript
-  viewport, input row, approval hint, and key-hint bar; the normal terminal
-  buffer is restored on exit. Non-TTY streams, `TERM=dumb`, and `--plain` use
-  the plain line-oriented output. Both modes share the same terminal logic
-  and security pipeline.
+  (`greatsage/code/tui.py`): fixed brand bar, metadata chips (workspace,
+  provider state, model, session) with a right-aligned status/busy chip, a
+  scrolling transcript viewport, a boxed composer (`╭─ message …╮`, `│ › … │`)
+  that shows approval questions in place, and a key-hint footer. The
+  full-screen banner is skipped; the header carries the context. On exit the
+  normal terminal buffer is restored, the last 200 transcript lines are
+  returned to scrollback, and the farewell is printed. Non-TTY streams,
+  `TERM=dumb`, and `--plain` use the plain line-oriented output. Both modes
+  share the same terminal logic and security pipeline. OpenCode's own TUI is
+  a Bun/SolidJS application and is deliberately not embedded; the layout
+  borrows only general terminal-agent conventions.
 - `--workspace` defaults to the current directory; the resolved directory
   still passes `DelegationManager` path policy. A workspace outside approved
   roots asks for approval, and an unapproved workspace refuses to delegate.

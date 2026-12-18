@@ -243,7 +243,10 @@ not a second OpenCode integration:
   as context. Only the current prompt is delegated, and follow-up prompts in
   the same terminal session are independent delegation requests.
 - Interactive terminals use the full-screen alternate-screen Observatory TUI
-  (fixed header/status context, scrolling transcript viewport, input row,
-  key hints); non-TTY output, `TERM=dumb`, and `--plain` use the line-oriented
-  Observatory rendering. The TUI is presentation only and restores the
-  normal terminal buffer on exit.
+  (fixed brand bar, metadata chips, scrolling transcript viewport, boxed
+  composer, key hints); non-TTY output, `TERM=dumb`, and `--plain` use the
+  line-oriented Observatory rendering. The TUI is presentation only: it
+  restores the normal terminal buffer, returns the last 200 transcript lines
+  to scrollback, and prints the farewell on exit. OpenCode's TUI is a
+  Bun/SolidJS app and is not embedded; Great Sage keeps its own stdlib ANSI
+  renderer and borrows only general layout conventions.

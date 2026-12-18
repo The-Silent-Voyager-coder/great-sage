@@ -84,7 +84,7 @@ def test_prompt_delegates_and_saves_transcript(tmp_path: Path) -> None:
             str((tmp_path / "workspace").resolve())
         ]
         assert primary.prompted[0][1] == "fix the failing tests"
-        assert "sage" in feeder.prompts[0]
+        assert "you" in feeder.prompts[0]
 
         store = _reopen_store(runtime)
         try:

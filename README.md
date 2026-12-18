@@ -79,7 +79,7 @@ human control surface around it:
 - Setup: `scripts/install-windows.ps1` / `.cmd` local installer (venv,
   editable install, config bootstrap, Desktop launchers) and read-only
   `greatsage doctor` diagnostics.
-- Full suite: **2,117 tests collected** (2,114 passed, 3 skipped); `ruff` and
+- Full suite: **2,121 tests collected** (2,118 passed, 3 skipped); `ruff` and
   `mypy` clean (184 source files).
 
 ## Phase 4 — Tool System
@@ -192,10 +192,15 @@ layer, designed for daily use in a real project folder:
   workspace/provider/model/session, progress lines from delegation events,
   and slash commands (`/help`, `/status`, `/new`, `/sessions`, `/resume`,
   `/provider`, `/model`, `/workspace`, `/diff`, `/quit`). In an interactive
-  terminal it opens a full-screen alternate-screen TUI (fixed app bar and
-  context, scrolling transcript viewport, input row, key-hint footer) and
-  restores the normal terminal on exit; `--plain` or non-TTY output uses the
-  line-oriented mode.
+  terminal it opens a full-screen alternate-screen TUI: brand bar, metadata
+  chips with a live status/busy chip, scrolling transcript, boxed composer
+  with in-place approval questions, and a key-hint footer. On exit the normal
+  terminal is restored, the last 200 transcript lines return to scrollback,
+  and the farewell prints; `--plain` or non-TTY output uses the line-oriented
+  mode.
+- **OpenCode-style layout, own renderer**: OpenCode's TUI is a Bun/SolidJS
+  app, so it is not embedded; Great Sage keeps its stdlib ANSI TUI and borrows
+  general conventions (boxed composer, muted metadata rows, status chips).
 - **Workspace fidelity**: the approved workspace is forwarded to OpenCode as
   the session's `location.directory`, so the executor works in the project
   folder you launched from, not the server's launch directory.

@@ -88,11 +88,13 @@ class CodeTerminal:
         input_func: Callable[[str], str] | None = None,
         output_func: Callable[[str], None] | None = None,
         store: CodeSessionStore | None = None,
+        compact_header: bool = False,
     ) -> None:
         self._runtime = runtime
         self._write = output_func if output_func is not None else print
         self._input_func = input_func
         self._theme = ObservatoryTheme(color=color)
+        self._compact_header = compact_header
         self._closing = False
         self._last_diff: str | None = None
         self._last_files_changed = 0
@@ -149,15 +151,16 @@ class CodeTerminal:
 
     def run(self) -> int:
         """Run the interactive loop until /quit, EOF, or Ctrl+C."""
-        self._write(
-            self._theme.banner(
-                workspace=str(self._workspace),
-                provider=self._provider,
-                provider_state=self._provider_state_label(self._provider),
-                model=self._model,
-                session_id=self._session_id,
+        if not self._compact_header:
+            self._write(
+                self._theme.banner(
+                    workspace=str(self._workspace),
+                    provider=self._provider,
+                    provider_state=self._provider_state_label(self._provider),
+                    model=self._model,
+                    session_id=self._session_id,
+                )
             )
-        )
         blocker = self._delegation_blocker()
         if not self._persistent and self._history_error:
             self._write(
@@ -194,7 +197,9 @@ class CodeTerminal:
                 )
         self._write(
             self._theme.paint(
-                "  Type a coding request, or /help for commands.", "muted"
+                "  Type a coding request, or /help for commands.\n"
+                "  Try: review this file · fix the failing tests · add a small feature",
+                "muted",
             )
         )
         try:

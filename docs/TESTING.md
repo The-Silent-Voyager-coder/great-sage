@@ -620,7 +620,7 @@ Coverage:
   composer and history targets, local-only text rendering (no `innerHTML`),
   explicit confirmation text, and client API paths; `node --check` passes on
   the generated inline script.
-- Full suite: 2,117 collected (2,114 passed, 3 skipped) under `.venv`;
+- Full suite: 2,121 collected (2,118 passed, 3 skipped) under `.venv`;
   `ruff` + `mypy` clean at 184 source files; both shipped configs validate.
 
 ## 6v. Interactive code terminal baseline (`greatsage code`)
@@ -654,10 +654,14 @@ Coverage:
   `location.directory`, and chronological normalization of newest-first
   OpenCode timelines with final-assistant fallback summaries.
 - `tests/unit/code/test_tui.py`: ANSI-aware wrapping, alternate-screen
-  enter/leave and farewell restore, fixed header/context/input/footer
-  rendering, prompt echo and approval hints, latest-lines viewport clipping,
-  context updates, color gating, and TTY/`--plain`/`TERM=dumb` full-screen
-  selection.
+  enter/leave and farewell restore, last-200-line scrollback hand-back,
+  brand bar, metadata chips, boxed composer and approval prompt, busy status
+  chip, user/assistant blocks, denied-approval echo, latest-lines viewport
+  clipping with `↑ earlier` indicator, context updates, color gating, and
+  TTY/`--plain`/`TERM=dumb` full-screen selection.
+- `tests/unit/code/test_terminal.py`: compact full-screen header (no
+  full-screen banner), `you ›` prompt, workspace forwarding to session
+  creation, and the unchanged plain-mode banner/panels.
 - All code-terminal tests are offline: scripted providers, temp SQLite, no
   real OpenCode server, no network, and no screen/microphone access.
 - `tests/unit/configuration/test_loader.py`: repo-root `.env` parsing
