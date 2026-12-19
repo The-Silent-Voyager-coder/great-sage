@@ -48,9 +48,10 @@
    grounding through the bounded vision pipeline, coordinates extracted;
    the full CoC-session criterion stays open until the game loop runs).
 2. **Always-on voice** — mic loop with wake-word + barge-in.
-   ◐ built 2026-10-17 (`chat --always-on`: wake-gated loop with barge-in,
-   `greatsage/voice/always_on.py`, offline-verified state machine/bounds;
-   the operator's spoken mic test remains).
+   ✅ built 2026-10-17 (`chat --always-on`: wake-gated loop with barge-in,
+   `greatsage/voice/always_on.py`, offline-verified state machine/bounds);
+   operator spoken mic test passed 2026-12-19 (`chat --test-mic`, default
+   mic, peak RMS 852 — “Mic OK — levels look good”).
 3. **Wired brain** — a real LLM drives the bounded agent loop end-to-end.
    ✅ demonstrated live 2026-10-16 (`agent run`, local Ollama,
    `llama3.2:1b` and the configured default `llama3.1:8b` both
@@ -94,3 +95,4 @@
 | 2026-12-16 | **Perception breadth + setup**: multi-monitor capture (`monitor` = primary/all/N, screen-offset region centers), larger bounded captures (1600x1000, 6 MiB), and local Windows OCR via `vision.ocr` (stored BMP, SAFE) and `vision.read` (capture+OCR, ASK-gated) with secret redaction and no pixels/text in events; `greatsage doctor` read-only diagnostics and a `scripts/install-windows.ps1`/`.cmd` local installer (venv, editable install, config bootstrap, Desktop launchers) | This PR |
 | 2026-12-17 | **Maturity sweep**: voice engine/model names validated at config load; example YAML matches built-in defaults exactly (`tasks.*` marked legacy); control dashboard shows run token usage and ordered tool ids, memory embedding status with confirm-gated reindex, and the `skills` config summary; HUD reports embedding status; `nightly.py` logs to configured `core.data_dir`, counts consecutive calendar days, and rejects invalid input early; installer checks existing `.venv` Python >= 3.11; CI permissions/triggers and package metadata tightened | This PR |
 | 2026-12-19 | **Native code terminal + stability gate start**: `greatsage code` runs as a full-screen Textual app (themed chrome, selectable transcript/Markdown, slash commands, one-shot modal permission cards) while keeping the line-oriented fallback; approval cards show the executor's redacted, bounded request summary, and Ctrl+C copies selected transcript/prompt text before cancelling or quitting. `nightly.py` logged a green run (1/30 consecutive green days; daily 03:00 local check registered) | `598e5ee`, `94c934e` |
+| 2026-12-19 | **Operator microphone test passed**: live `greatsage chat --test-mic` on the default mic captured speech at peak RMS 852 (“Mic OK — levels look good”), closing the open operator item on the always-on voice gate | local run |

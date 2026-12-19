@@ -17,8 +17,8 @@ Trigger — ALL of these hold on a clean run:
 1. **Eyes**: local VLM grounding — screenshot → coordinates verified live
    (the CoC loop plays a full session start-to-finish on vision alone).
 2. **Always-on voice**: mic loop with wake-word + barge-in on this machine
-   (loop and launchers built; operator microphone test still open in
-   `docs/ROADMAP.md`).
+   (loop and launchers built; operator microphone test passed 2026-12-19 —
+   peak RMS 852 on the default mic).
 3. **Wired brain**: a real LLM drives the bounded agent loop end-to-end —
    demonstrated locally (Ollama tool-calling through the full security
    pipeline) and through the optional NIM provider; evidence stays in
