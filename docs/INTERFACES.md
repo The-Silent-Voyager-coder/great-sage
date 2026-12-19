@@ -1127,23 +1127,30 @@ greatsage code [--workspace PATH] [--provider NAME] [--model SELECTOR]
         [--resume SESSION_ID] [--no-color] [--plain] [--config PATH]
 ```
 
-- Interactive terminals get the full-screen alternate-screen Observatory TUI
-  (`greatsage/code/tui.py`): a centered content column with a slim session
-  header (`# <workspace>` and a right-aligned status chip plus session id), a
-  centered welcome screen (wordmark, tagline, example prompts, key hints)
-  while the session is empty, a transcript that flows from the top and
-  auto-scrolls to the latest lines, raised dark user-message panels with a
-  gold accent bar, plain assistant text with spacing, and a three-row filled
-  composer panel (`▌ › …` input row plus an inline `Sage  provider · state
-  model …` metadata row) that shows approval questions in place. A muted
-  key-hint footer shows `/help commands · Enter send · Ctrl+C cancel` and
-  `policy gates active`; approvals switch it to amber instructions. On exit
-  the normal terminal buffer is restored, the last 200 transcript lines are
-  returned to scrollback, and the farewell is printed. Non-TTY streams,
-  `TERM=dumb`, and `--plain` use the plain line-oriented output. Both modes
-  share the same terminal logic and security pipeline. OpenCode's own TUI is
-  a Bun/SolidJS application and is deliberately not embedded; the layout
-  borrows only general terminal-agent conventions.
+- Interactive terminals get a full-screen native terminal app built with
+  Textual (`greatsage/code/app.py`, `widgets.py`, `view.py`): a slim top bar
+  (brand, workspace, status chip `● ready` / `◇ working Ns` /
+  `◇ cancelling…`, session id), a centered welcome screen while empty (block
+  wordmark gradient, `C O D E   O B S E R V A T O R Y` subtitle, tagline,
+  clickable example prompts that only fill the composer), then a scrollable
+  selectable transcript of raised dark user-message panels with a gold accent
+  bar, Markdown-rendered assistant replies (links display-only, never
+  auto-opened), notices, progress lines, bordered info panels, a result line,
+  and an animated working spinner. The filled composer holds a `SageInput`
+  with Up/Down history, an inline `Sage  provider · state  model …` metadata
+  row, and a key-hint footer (`/help commands · Ctrl+P palette · Enter send`,
+  busy mode `Ctrl+C cancel`, plus `policy gates active`). `Ctrl+P` opens
+  Textual's command palette with built-in commands and `Code:` shortcuts that
+  submit the existing slash commands. Textual restores the terminal on exit
+  and the farewell is printed afterward.
+- Mode selection: non-TTY streams, `TERM=dumb`, `--plain`, `--no-color`, and
+  `NO_COLOR` use the line-oriented Observatory output; if Textual is
+  unavailable the CLI prints a warning on stderr and falls back to that mode.
+  Both modes share `CodeTerminal` through the `CodeView`/`DelegationHooks`
+  protocols (`greatsage/code/view.py`) and the same security pipeline.
+  OpenCode's own TUI is a Bun/SolidJS application and is deliberately not
+  embedded; the layout borrows only general terminal-agent conventions with
+  Great Sage's own sage/gold identity.
 - `--workspace` defaults to the current directory; the resolved directory
   still passes `DelegationManager` path policy. A workspace outside approved
   roots asks for approval, and an unapproved workspace refuses to delegate.
@@ -1156,10 +1163,14 @@ greatsage code [--workspace PATH] [--provider NAME] [--model SELECTOR]
   workspace, provider, and model. Explicit CLI values override saved values;
   stale saved values produce visible warnings and fall back safely.
 - The terminal is interactive: plain prompts become `DelegationRequest`
-  values, `ASK`-level executor permissions render a `PERMISSION GATE` card
-  with a redacted argument preview and accept only an explicit `y`/`yes`
-  for that one request. EOF, timeout, Ctrl+C, and every other answer deny.
-  `critical` tools remain denied and there is no standing approval.
+  values, `ASK`-level executor permissions open a modal `PERMISSION GATE`
+  card (tool, risk, reason, redacted details preview, one-shot warning) with
+  Reject / Approve once buttons and focus defaulting to Reject. Only an
+  explicit `y`/`yes` or the Approve once button approves that one request;
+  `n`/Esc, Enter on the default button, unknown keys leaving the gate open
+  until decided, EOF, timeout, and Ctrl+C deny. `critical` tools remain
+  denied and there is no standing approval. In the line-oriented fallback
+  the same gate is a stdin `[y/N]` prompt with the same answer rule.
 - Progress lines come from `DELEGATION_PROGRESS` events (ids/reasons only;
   no prompts, model text, or secrets). Ctrl+C requests delegation
   cancellation, rejects outstanding approvals, and returns to the prompt.
@@ -1173,10 +1184,11 @@ greatsage code [--workspace PATH] [--provider NAME] [--model SELECTOR]
   session. A newer schema is refused without touching the file; a corrupt or
   unavailable database degrades to an in-memory store for that run. The store
   is never read by memory or the agent loop.
-- Rendering is stdlib-only: sage/gold ANSI chrome when stdout is a TTY (or
-  `--no-color`/`NO_COLOR`/`TERM=dumb` disables it), bounded panels, and
-  control-character stripping plus secret redaction for untrusted executor
-  text and diffs.
+- Rendering is bounded and untrusted text is sanitized: the line-oriented
+  fallback uses stdlib-only sage/gold ANSI chrome when stdout is a TTY (or
+  `--no-color`/`NO_COLOR`/`TERM=dumb` disables it), and both modes strip
+  control characters and redact secrets before display. Textual is a
+  declared presentation dependency (`docs/DEPENDENCY_POLICY.md` §5).
 - Exit codes: `0` terminal exited normally (including EOF/Ctrl+C at the
   prompt), `1` runtime/startup or saved-session failure, `2` invalid
   arguments/provider/configuration.

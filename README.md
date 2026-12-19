@@ -40,12 +40,13 @@ human control surface around it:
   bounded agent runs, explicit approved READY plan/task runs, and persisted
   recent-run metadata through the same pipeline.
 - Interactive coding terminal: `greatsage code` is a local Observatory-themed
-  terminal that delegates each prompt to OpenCode through the controlled
-  delegation layer, shows inline permission cards, supports `/status`,
-  `/model`, `/provider`, `/workspace`, `/sessions`, `/resume`, and `/diff`,
-  and keeps bounded session history in local `sage-code.db`. It is a
-  presentation front end: every approval still crosses the standard security
-  pipeline, with no standing approval and `critical` denied.
+  terminal built as a native full-screen Textual app that delegates each
+  prompt to OpenCode through the controlled delegation layer, shows modal
+  one-shot permission gates, supports `/status`, `/model`, `/provider`,
+  `/workspace`, `/sessions`, `/resume`, and `/diff`, and keeps bounded
+  session history in local `sage-code.db`. It is a presentation front end:
+  every approval still crosses the standard security pipeline, with no
+  standing approval and `critical` denied.
 - Local MCP bridge: `greatsage mcp serve --stdio` exposes only
   `mcp.allowed_tools` (read-only by default) through the normal
   `ToolService` policy/approval/audit pipeline; normal `greatsage chat`
@@ -79,8 +80,9 @@ human control surface around it:
 - Setup: `scripts/install-windows.ps1` / `.cmd` local installer (venv,
   editable install, config bootstrap, Desktop launchers) and read-only
   `greatsage doctor` diagnostics.
-- Full suite: **2,124 tests collected** (2,121 passed, 3 skipped); `ruff` and
-  `mypy` clean (184 source files).
+- Full suite: **2,131 tests collected** (2,128 passed, 3 skipped); `ruff` and
+  `mypy` clean (186 source files). `textual>=8.0` is the declared dependency
+  for the full-screen code-terminal app (see `docs/DEPENDENCY_POLICY.md` §5).
 
 ## Phase 4 — Tool System
 
@@ -183,26 +185,29 @@ layer, designed for daily use in a real project folder:
   `DelegationRequest` → `DelegationManager` → `SecurityPolicy` → OpenCode
   executor. The terminal never executes a tool or reaches the executor
   directly.
-- **Inline approvals**: `ASK`-level executor permissions render a
-  `PERMISSION GATE` card (tool, risk, reason, redacted argument preview);
-  only an explicit `y`/`yes` approves that one request. EOF, timeout, Ctrl+C,
-  and every other answer deny; no grant is remembered; `critical` stays
-  denied.
-- **Observatory shell**: sage/gold ANSI panels, a compact banner with
-  workspace/provider/model/session, progress lines from delegation events,
-  and slash commands (`/help`, `/status`, `/new`, `/sessions`, `/resume`,
-  `/provider`, `/model`, `/workspace`, `/diff`, `/quit`). In an interactive
-  terminal it opens a full-screen alternate-screen TUI: a centered welcome
-  screen with wordmark and example prompts when empty, then a slim session
-  header, raised user-message panels with a gold accent bar, plain assistant
-  text, and a filled composer panel with its provider/model row inside and
-  approval questions in place. On exit the normal terminal is restored, the
-  last 200 transcript lines return to scrollback, and the farewell prints;
-  `--plain` or non-TTY output uses the line-oriented mode.
-- **OpenCode-style layout, own renderer**: OpenCode's TUI is a Bun/SolidJS
-  app, so it is not embedded; Great Sage keeps its stdlib ANSI TUI and borrows
-  general conventions (filled surfaces, accent bar, composer metadata,
-  spacious centered layout) with its own sage/gold identity.
+- **Native Observatory app**: a full-screen Textual terminal app with a slim
+  top bar (workspace, provider status chip, session), a centered welcome
+  screen with gradient block wordmark and clickable example prompts, a
+  scrollable selectable transcript of raised user panels and Markdown
+  assistant replies, bordered info panels, progress lines, an animated
+  working spinner, a filled composer with inline provider/model metadata and
+  a key-hint footer, a `Ctrl+P` command palette with `Code:` shortcuts, and
+  slash commands (`/help`, `/status`, `/new`, `/sessions`, `/resume`,
+  `/provider`, `/model`, `/workspace`, `/diff`, `/quit`). Textual restores
+  the terminal on exit and the farewell prints afterward; non-TTY output,
+  `TERM=dumb`, `--no-color`, `NO_COLOR`, `--plain`, or a missing Textual
+  import fall back to the full-featured line-oriented Observatory mode (with
+  a stderr warning when the dependency is unavailable).
+- **Inline approvals**: `ASK`-level executor permissions open a modal
+  `PERMISSION GATE` card (tool, risk, reason, redacted argument preview,
+  one-shot warning) with focus defaulting to Reject; only an explicit `y`,
+  `yes`, or Approve once approves that one request. Enter on the default
+  button, `n`, Esc, EOF, timeout, Ctrl+C, and every other answer deny; no
+  grant is remembered; `critical` stays denied.
+- **Own sage/gold identity**: OpenCode's TUI is a Bun/SolidJS app, so it is
+  not embedded; Great Sage uses Textual for native widgets/Markdown/modals
+  while keeping its own sage/gold styling and general layout conventions
+  (filled surfaces, accent bar, composer metadata).
 - **Workspace fidelity**: the approved workspace is forwarded to OpenCode as
   the session's `location.directory`, so the executor works in the project
   folder you launched from, not the server's launch directory.
@@ -219,10 +224,11 @@ layer, designed for daily use in a real project folder:
   Requires `delegation.enabled: true`, a registered delegation provider, and
   a running `opencode serve`; the terminal explains what is missing instead
   of silently failing.
-- **Tests**: unit suites for validation, theme, full-screen TUI rendering,
-  session store, interaction approvals/cancellation, terminal slash commands,
-  and CLI integration; all offline (scripted providers, temp SQLite, no real
-  executor).
+- **Tests**: unit suites for validation, theme, Textual pilot/widget flows
+  (home, prompt/Markdown, approvals, cancellation, palette), session store,
+  interaction approvals/cancellation through structured hooks, terminal slash
+  commands, and CLI integration/fallback; all offline (scripted providers,
+  temp SQLite, no real executor, no TTY capture).
 
 ## Development Phases
 
@@ -271,7 +277,7 @@ great-sage/          → repository root
 │   ├── mcp/             → local stdio MCP transport over ToolService
 │   ├── interface/       → CLI wiring, HUD status/dashboard, doctor diagnostics
 │   ├── control/         → loopback control plane + approval dashboard
-│   ├── code/            → interactive coding terminal (delegation + inline approvals)
+│   ├── code/            → interactive coding terminal (Textual app + delegation + modal approvals)
 │   └── ...              → storage, autonomy graph/verify, redaction
 ├── tests/           → test suite (per-module subdirectories)
 ├── nightly.py       → 30-day stability gate (logs to core.data_dir)

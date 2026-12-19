@@ -88,8 +88,9 @@ Commands:
             detached background process)
     greatsage code [--workspace PATH] [--provider NAME] [--model SELECTOR]
             [--resume SESSION_ID] [--no-color] [--plain] [--config PATH]
-            interactive coding terminal: delegates prompts to OpenCode under
-            Great Sage policy with inline approvals and local saved sessions
+            interactive coding terminal: a full-screen native Textual app that
+            delegates prompts to OpenCode under Great Sage policy with modal
+            one-shot approvals and local saved sessions (--plain line mode)
     greatsage audit tail [--lines N] [--config PATH] [--json]
             read-only view of the newest append-only audit entries
     greatsage audit search QUERY [--limit N] [--config PATH] [--json]
@@ -290,7 +291,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     code_parser = subparsers.add_parser(
         "code",
-        help="interactive coding terminal (delegated to OpenCode, inline approvals)",
+        help="interactive coding terminal (delegated to OpenCode, modal one-shot approvals)",
     )
     code_parser.add_argument(
         "--workspace",
@@ -319,12 +320,12 @@ def _build_parser() -> argparse.ArgumentParser:
     code_parser.add_argument(
         "--no-color",
         action="store_true",
-        help="disable Observatory terminal colors",
+        help="disable colors and use plain line-oriented output",
     )
     code_parser.add_argument(
         "--plain",
         action="store_true",
-        help="use plain scrollback output instead of the full-screen TUI",
+        help="use plain scrollable line-oriented output instead of the full-screen TUI",
     )
     code_parser.add_argument(
         "--config", metavar="PATH", default=None, help="configuration file to use"

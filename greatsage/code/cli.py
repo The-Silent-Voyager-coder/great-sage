@@ -30,10 +30,12 @@ _EXIT_INVALID = 2
 
 
 def _use_fullscreen(args: Any) -> bool:
-    """Full-screen TUI only for an interactive, ANSI-capable terminal."""
-    if bool(getattr(args, "plain", False)):
+    """Full-screen TUI only for an interactive, colored, ANSI terminal."""
+    if bool(getattr(args, "plain", False)) or bool(getattr(args, "no_color", False)):
         return False
     if os.environ.get("TERM", "").lower() == "dumb":
+        return False
+    if os.environ.get("NO_COLOR"):
         return False
     try:
         return bool(sys.stdin.isatty() and sys.stdout.isatty())
@@ -79,24 +81,23 @@ def run_code_command(args: Any) -> int:
 
     try:
         if _use_fullscreen(args):
-            from greatsage.code.tui import ObservatoryScreen
-
-            with ObservatoryScreen(color=color) as screen:
-                terminal = CodeTerminal(
+            try:
+                from greatsage.code.app import run_code_tui
+            except Exception as exc:  # pragma: no cover - dependency missing
+                print(
+                    "greatsage code: full-screen TUI unavailable "
+                    f"({exc}); using plain mode.",
+                    file=sys.stderr,
+                )
+            else:
+                return run_code_tui(
                     runtime,
                     workspace=getattr(args, "workspace", None),
                     provider=getattr(args, "provider", None),
                     model=getattr(args, "model", None),
                     resume=getattr(args, "resume", None),
                     color=color,
-                    input_func=screen.ask,
-                    output_func=screen.write,
-                    store=None,
-                    compact_header=True,
-                    message_sink=screen.add_message,
                 )
-                screen.set_context_provider(terminal.status_snapshot)
-                return terminal.run()
         terminal = CodeTerminal(
             runtime,
             workspace=getattr(args, "workspace", None),

@@ -1,6 +1,8 @@
-"""Observatory terminal theme for the Great Sage code CLI.
+"""Line-oriented Observatory theme for the Great Sage code CLI.
 
-A local, stdlib-only presentation layer: sage/green + gold on a dark
+Used by ``greatsage code --plain`` and the non-TTY/colorless fallback, and
+shared for control-character sanitization by the full-screen Textual app: a
+local, stdlib-only presentation layer — sage/green + gold on a dark
 terminal, ledger-style panels, and plain text fallback when color is
 disabled or stdout is not a TTY. It never performs I/O on its own; callers
 print the rendered strings. No ANSI styling is applied to untrusted text

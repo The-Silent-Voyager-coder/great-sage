@@ -485,11 +485,14 @@ The code terminal is a presentation front end, not a new authority:
   `DelegationRequest` and runs through `DelegationService` →
   `DelegationManager` → `SecurityPolicy` → executor. The terminal never calls
   `ToolService`, MCP, or an executor tool itself.
-- **Approvals stay one-shot.** `ASK`-level executor permissions render a
-  `PERMISSION GATE` card (tool, risk, reason, redacted argument preview) and
-  accept only an explicit `y`/`yes` for that pending request. Every other
-  answer, EOF, timeout, and Ctrl+C deny. There is no "always allow", no
-  remembered grant, and `critical` tools never reach approval.
+- **Approvals stay one-shot.** `ASK`-level executor permissions open a modal
+  `PERMISSION GATE` card (tool, risk, reason, redacted details preview) with
+  focus defaulting to Reject. Only an explicit `y`/`yes` or the Approve once
+  button approves that single pending request; `n`, Esc, Enter on the default
+  Reject button, and every other answer deny. Unknown keys leave the gate
+  open, EOF/timeout deny, and Ctrl+C dismisses it as denied and requests
+  delegation cancellation. There is no "always allow", no remembered grant,
+  and `critical` tools never reach approval.
 - **Multiple permissions are independent.** Each delegated permission gets a
   distinct approval request id, so a second permission in the same task is a
   fresh decision rather than a stale/decided id; a denial is still fed back
@@ -510,8 +513,10 @@ The code terminal is a presentation front end, not a new authority:
 - **Untrusted output is sanitized.** Executor summaries, progress, errors,
   and diffs pass through control-character stripping, secret redaction, and
   display bounds before rendering; ANSI color is limited to fixed chrome. The
-  full-screen TUI is presentation only: it captures terminal writes for its
-  viewport, renders raised user panels and the filled composer, and on exit
-  returns at most the last 200 in-memory transcript lines to normal
-  scrollback; it adds no parser, tool path, approval authority, or persisted
-  state.
+  full-screen Textual app is presentation only: a worker thread runs the
+  existing `CodeTerminal`, structured view events arrive on the UI thread,
+  and widgets render already-redacted/bounded text, selectable Markdown
+  (links are display-only and never auto-opened), and modal approval buttons.
+  Textual restores the terminal on exit; the app adds no parser, tool path,
+  approval authority, or persisted state. The line-oriented fallback uses the
+  same logic and security pipeline.

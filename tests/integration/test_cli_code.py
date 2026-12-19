@@ -11,7 +11,6 @@ import pytest
 
 from greatsage.cli import EXIT_FAILURE, EXIT_INVALID, EXIT_OK, main
 from greatsage.code.sessions import DATABASE_NAME, CodeSessionStore
-from greatsage.code.tui import strip_ansi
 
 SESSION = "code_cli_seed1"
 
@@ -202,9 +201,7 @@ def test_code_eof_exits_cleanly(
     assert "Leaving the Observatory." in captured.out
 
 
-def test_code_uses_fullscreen_tui_in_interactive_terminal(
-    valid_config_yaml: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _fake_tty(monkeypatch: pytest.MonkeyPatch) -> tuple[io.StringIO, io.StringIO]:
     class FakeTTY(io.StringIO):
         def isatty(self) -> bool:
             return True
@@ -215,7 +212,96 @@ def test_code_uses_fullscreen_tui_in_interactive_terminal(
     monkeypatch.setattr(sys, "stdout", fake_stdout)
     monkeypatch.delenv("NO_COLOR", raising=False)
     monkeypatch.delenv("TERM", raising=False)
+    return fake_stdin, fake_stdout
+
+
+def test_code_uses_fullscreen_tui_in_interactive_terminal(
+    valid_config_yaml: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_tty(monkeypatch)
+    calls: list[dict[str, object]] = []
+
+    def fake_run_code_tui(runtime: object, **kwargs: object) -> int:
+        calls.append({"runtime": runtime, **kwargs})
+        return EXIT_OK
+
+    monkeypatch.setattr("greatsage.code.app.run_code_tui", fake_run_code_tui)
+    workspace = str(valid_config_yaml.parent)
+    code = main(
+        [
+            "code",
+            "--workspace",
+            workspace,
+            "--provider",
+            "opencode",
+            "--model",
+            "opencode/muse#high",
+            "--config",
+            str(valid_config_yaml),
+        ]
+    )
+    assert code == EXIT_OK
+    assert len(calls) == 1
+    call = calls[0]
+    assert call["runtime"] is not None
+    assert call["workspace"] == workspace
+    assert call["provider"] == "opencode"
+    assert call["model"] == "opencode/muse#high"
+    assert call["resume"] is None
+    assert call["color"] is True
+
+
+@pytest.mark.parametrize(
+    ("extra_args", "env", "colored"),
+    [
+        (["--plain"], {}, True),
+        (["--no-color"], {}, False),
+        ([], {"NO_COLOR": "1"}, False),
+    ],
+)
+def test_code_plain_options_skip_fullscreen_on_tty(
+    valid_config_yaml: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    extra_args: list[str],
+    env: dict[str, str],
+    colored: bool,
+) -> None:
+    _fake_stdin, fake_stdout = _fake_tty(monkeypatch)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+
+    def forbidden(*_args: object, **_kwargs: object) -> int:
+        raise AssertionError("full-screen TUI must not run")
+
+    monkeypatch.setattr("greatsage.code.app.run_code_tui", forbidden)
+    _feed(monkeypatch, ["/status", "/quit"])
+    code = main(
+        [
+            "code",
+            *extra_args,
+            "--workspace",
+            str(valid_config_yaml.parent),
+            "--config",
+            str(valid_config_yaml),
+        ]
+    )
+    output = fake_stdout.getvalue()
+    assert code == EXIT_OK
+    assert "GREAT SAGE" in output
+    assert "OBSERVATORY STATUS" in output
+    assert "Leaving the Observatory." in output
+    assert "\x1b[?1049h" not in output  # never entered the full-screen TUI
+    assert ("\x1b[" in output) is colored
+
+
+def test_code_tui_import_failure_falls_back_to_plain(
+    valid_config_yaml: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _fake_stdin, fake_stdout = _fake_tty(monkeypatch)
     _feed(monkeypatch, ["/quit"])
+    monkeypatch.setitem(sys.modules, "greatsage.code.app", None)
     code = main(
         [
             "code",
@@ -225,12 +311,10 @@ def test_code_uses_fullscreen_tui_in_interactive_terminal(
             str(valid_config_yaml),
         ]
     )
-    assert code == EXIT_OK
+    captured = capsys.readouterr()
     output = fake_stdout.getvalue()
-    assert "\x1b[?1049h" in output  # alternate screen entered
-    assert "\x1b[?1049l" in output  # normal terminal restored
-    rendered = strip_ansi(output)
-    assert "G R E A T   S A G E" in rendered
-    assert "C O D E   O B S E R V A T O R Y" in rendered
+    assert code == EXIT_OK
+    assert "full-screen TUI unavailable" in captured.err
+    assert "using plain mode" in captured.err
+    assert "GREAT SAGE" in output
     assert "Leaving the Observatory." in output
-    assert rendered.rstrip().endswith("(saved).")

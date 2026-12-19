@@ -42,6 +42,10 @@ dependencies = [
     # PCM resampling/amplification (chat.py imports both directly).
     "sounddevice>=0.4.6",
     "numpy>=1.26",
+    # Interactive code terminal (`greatsage code`): full-screen app shell
+    # (scrollable transcript, selectable text, Markdown, modals). Pure
+    # presentation; no network, no telemetry, no authority.
+    "textual>=8.0",
 ]
 
 [project.optional-dependencies]

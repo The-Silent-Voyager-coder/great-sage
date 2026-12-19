@@ -14,6 +14,7 @@ Conversation input is never sent to a model directly: plain prompts become
 from __future__ import annotations
 
 import logging
+import threading
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -34,6 +35,7 @@ from greatsage.code.validation import (
     normalize_session_id,
     resolve_workspace,
 )
+from greatsage.code.view import CodeView
 from greatsage.delegation.models import DelegationRequest, DelegationResult, DelegationState
 from greatsage.exceptions import (
     CodeSessionError,
@@ -88,15 +90,15 @@ class CodeTerminal:
         input_func: Callable[[str], str] | None = None,
         output_func: Callable[[str], None] | None = None,
         store: CodeSessionStore | None = None,
-        compact_header: bool = False,
-        message_sink: Callable[[str, str], None] | None = None,
+        view: CodeView | None = None,
     ) -> None:
         self._runtime = runtime
         self._write = output_func if output_func is not None else print
         self._input_func = input_func
         self._theme = ObservatoryTheme(color=color)
-        self._compact_header = compact_header
-        self._message_sink = message_sink
+        self._view = view
+        self._cancel_event = threading.Event()
+        self._farewell: str | None = None
         self._closing = False
         self._last_diff: str | None = None
         self._last_files_changed = 0
@@ -153,7 +155,7 @@ class CodeTerminal:
 
     def run(self) -> int:
         """Run the interactive loop until /quit, EOF, or Ctrl+C."""
-        if not self._compact_header:
+        if self._view is None:
             self._write(
                 self._theme.banner(
                     workspace=str(self._workspace),
@@ -165,12 +167,10 @@ class CodeTerminal:
             )
         blocker = self._delegation_blocker()
         if not self._persistent and self._history_error:
-            self._write(
-                self._theme.notice(
-                    f"Local session history unavailable ({self._history_error}); "
-                    "continuing in memory.",
-                    tone="warn",
-                )
+            self._emit_notice(
+                f"Local session history unavailable ({self._history_error}); "
+                "continuing in memory.",
+                tone="warn",
             )
         if blocker is not None:
             guidance = (
@@ -178,24 +178,18 @@ class CodeTerminal:
                 if self._delegation_health().get("status") == "disabled"
                 else _READY_HINT
             )
-            self._write(
-                self._theme.error_card(
-                    "DELEGATION NOT READY", f"{blocker}\n{guidance}"
-                )
-            )
+            self._emit_error("DELEGATION NOT READY", f"{blocker}\n{guidance}")
         for warning in self._resume_warnings:
-            self._write(self._theme.notice(warning, tone="warn"))
+            self._emit_notice(warning, tone="warn")
         if self._resume_messages:
-            self._write(
-                self._theme.notice(
-                    f"Resumed {self._session_id} · "
-                    f"{len(self._resume_messages)} message(s)",
-                    tone="sage",
-                )
+            self._emit_notice(
+                f"Resumed {self._session_id} · "
+                f"{len(self._resume_messages)} message(s)",
+                tone="sage",
             )
             for message in self._resume_messages:
-                self._write_message(message.role, message.content)
-        if not self._compact_header:
+                self._emit_message(message.role, message.content)
+        if self._view is None:
             self._write(
                 self._theme.paint(
                     "  Type a coding request, or /help for commands.\n"
@@ -208,11 +202,13 @@ class CodeTerminal:
                 try:
                     raw = self._ask(self._theme.prompt())
                 except EOFError:
-                    self._write("")
+                    if self._view is None:
+                        self._write("")
                     self._say_leaving()
                     break
                 except KeyboardInterrupt:
-                    self._write("")
+                    if self._view is None:
+                        self._write("")
                     self._say_leaving()
                     break
                 line = raw.strip()
@@ -228,12 +224,97 @@ class CodeTerminal:
 
     def _say_leaving(self) -> None:
         state = "saved" if self._persistent else "memory-only"
-        self._write(
-            self._theme.notice(
-                f"Leaving the Observatory. Session {self._session_id} ({state}).",
-                tone="sage",
-            )
+        message = f"Leaving the Observatory. Session {self._session_id} ({state})."
+        self._farewell = self._theme.notice(message, tone="sage")
+        if self._view is None:
+            self._write(self._farewell)
+
+    def farewell_text(self) -> str:
+        """Rendered farewell line for the full-screen host after TUI exit."""
+        if self._farewell is not None:
+            return self._farewell
+        state = "saved" if self._persistent else "memory-only"
+        return self._theme.notice(
+            f"Leaving the Observatory. Session {self._session_id} ({state}).",
+            tone="sage",
         )
+
+    # --- presentation sink (view or plain theme) -------------------------
+
+    def clear_view(self) -> None:
+        if self._view is not None:
+            self._view.clear()
+
+    def _emit_message(self, role: str, content: str) -> None:
+        if self._view is not None:
+            self._view.message(role, content)
+            return
+        if role == "assistant":
+            self._write(self._theme.sage_message(content))
+        else:
+            self._write(self._theme.transcript_entry(role, content))
+
+    def _emit_notice(self, text: str, *, tone: str = "muted") -> None:
+        if self._view is not None:
+            self._view.notice(text, tone)
+            return
+        self._write(self._theme.notice(text, tone=tone))
+
+    def _emit_panel(self, title: str, lines: list[str], *, tone: str = "gold") -> None:
+        if self._view is not None:
+            self._view.panel(title, lines, tone)
+            return
+        self._write(self._theme.panel(title, lines, tone=tone))
+
+    def _emit_error(self, title: str, text: str) -> None:
+        if self._view is not None:
+            self._view.error(title, text)
+            return
+        self._write(self._theme.error_card(title, text))
+
+    def _emit_working(self) -> None:
+        if self._view is not None:
+            self._view.working()
+            return
+        self._write(self._theme.working())
+
+    def _emit_progress(self, text: str) -> None:
+        if self._view is not None:
+            self._view.progress(text)
+            return
+        rendered = self._theme.progress_line(text)
+        if rendered:
+            self._write(rendered)
+
+    def _emit_result(self, result: DelegationResult) -> None:
+        if self._view is not None:
+            self._view.result(result)
+            return
+        self._write(self._theme.result_line(result))
+
+    def _emit_approval(self, pending: Any) -> str:
+        if self._view is not None:
+            return self._view.approval(pending)
+        self._write(self._theme.approval_card(pending))
+        return self._ask("  Approve this action? [y/N] ")
+
+    # ``DelegationHooks`` surface passed to ``run_delegation``.
+
+    def working(self) -> None:
+        self._emit_working()
+
+    def progress(self, text: str) -> None:
+        self._emit_progress(text)
+
+    def approval(self, pending: Any) -> str:
+        return self._emit_approval(pending)
+
+    def notice(self, text: str, tone: str = "muted") -> None:
+        self._emit_notice(text, tone=tone)
+
+    def request_cancel(self) -> None:
+        """Ask the active delegation (if any) to cancel on its next check."""
+        self._cancel_event.set()
 
     # --- I/O helpers -----------------------------------------------------
 
@@ -288,12 +369,10 @@ class CodeTerminal:
         self._persistent = False
         self._history_error = cleaned
         if announce:
-            self._write(
-                self._theme.notice(
-                    f"Local session history unavailable ({cleaned}); "
-                    "continuing in memory.",
-                    tone="warn",
-                )
+            self._emit_notice(
+                f"Local session history unavailable ({cleaned}); "
+                "continuing in memory.",
+                tone="warn",
             )
 
     def _store_call(self, operation: Callable[[CodeSessionStore], Any]) -> Any:
@@ -332,12 +411,10 @@ class CodeTerminal:
         try:
             self._store_call(operation)
         except CodeSessionError as exc:
-            self._write(
-                self._theme.notice(
-                    "Could not save session metadata: "
-                    + (safe_text(str(exc), 200) or "storage error"),
-                    tone="warn",
-                )
+            self._emit_notice(
+                "Could not save session metadata: "
+                + (safe_text(str(exc), 200) or "storage error"),
+                tone="warn",
             )
 
     def _append_message(self, role: str, content: str) -> None:
@@ -348,12 +425,10 @@ class CodeTerminal:
         try:
             self._store_call(operation)
         except CodeSessionError as exc:
-            self._write(
-                self._theme.notice(
-                    "Could not save transcript: "
-                    + (safe_text(str(exc), 200) or "storage error"),
-                    tone="warn",
-                )
+            self._emit_notice(
+                "Could not save transcript: "
+                + (safe_text(str(exc), 200) or "storage error"),
+                tone="warn",
             )
 
     def _restore_session(
@@ -410,7 +485,7 @@ class CodeTerminal:
         try:
             prompt = normalize_prompt(line)
         except CodeValidationError as exc:
-            self._write(self._theme.error_card("INPUT", str(exc)))
+            self._emit_error("INPUT", str(exc))
             return
         blocker = self._delegation_blocker()
         if blocker is not None:
@@ -419,9 +494,7 @@ class CodeTerminal:
                 if self._delegation_health().get("status") == "disabled"
                 else _READY_HINT
             )
-            self._write(
-                self._theme.error_card("DELEGATION NOT READY", f"{blocker}\n{guidance}")
-            )
+            self._emit_error("DELEGATION NOT READY", f"{blocker}\n{guidance}")
             return
 
         self._append_message("user", prompt)
@@ -434,6 +507,7 @@ class CodeTerminal:
             provider=self._provider,
             model=self._model,
         )
+        self._cancel_event.clear()
         try:
             result = run_delegation(
                 self._runtime,
@@ -441,27 +515,27 @@ class CodeTerminal:
                 theme=self._theme,
                 write=self._write,
                 ask=self._ask,
+                hooks=self,
+                cancel_event=self._cancel_event,
             )
         except DelegationValidationError as exc:
             message = safe_text(str(exc), 600) or "delegation rejected the request"
-            self._write(self._theme.error_card("DELEGATION BLOCKED", message))
+            self._emit_error("DELEGATION BLOCKED", message)
             self._append_message("notice", f"Blocked: {message}")
             return
         except DelegationUnavailableError as exc:
             message = safe_text(str(exc), 600) or "delegation is unavailable"
-            self._write(self._theme.error_card("DELEGATION UNAVAILABLE", message))
+            self._emit_error("DELEGATION UNAVAILABLE", message)
             self._append_message("notice", f"Unavailable: {message}")
             return
         except (ProviderUnavailableError, ProviderCapabilityError, SageError) as exc:
             message = safe_text(str(exc), 600) or "delegated task failed"
-            self._write(self._theme.error_card("DELEGATION FAILED", message))
+            self._emit_error("DELEGATION FAILED", message)
             self._append_message("notice", f"Failed: {message}")
             return
         except KeyboardInterrupt:
-            self._write(
-                self._theme.notice(
-                    "Cancelled. Your prompt is saved in this session.", tone="warn"
-                )
+            self._emit_notice(
+                "Cancelled. Your prompt is saved in this session.", tone="warn"
             )
             self._append_message("notice", "Cancelled by user.")
             return
@@ -472,32 +546,17 @@ class CodeTerminal:
                 message,
                 extra={"component": "code", "session_id": self._session_id},
             )
-            self._write(
-                self._theme.error_card("DELEGATION FAILED", message or "unknown error")
-            )
+            self._emit_error("DELEGATION FAILED", message or "unknown error")
             self._append_message("notice", f"Failed: {message or 'unknown error'}")
             return
 
         if result is None:
-            self._write(
-                self._theme.notice(
-                    "Cancelled. Your prompt is saved in this session.", tone="warn"
-                )
+            self._emit_notice(
+                "Cancelled. Your prompt is saved in this session.", tone="warn"
             )
             self._append_message("notice", "Cancelled by user.")
             return
         self._show_result(result)
-
-    def _write_message(self, role: str, content: str) -> None:
-        """Route a transcript message through the structured sink when present."""
-        sink = self._message_sink
-        if sink is not None:
-            sink(role, content)
-            return
-        if role == "assistant":
-            self._write(self._theme.sage_message(content))
-        else:
-            self._write(self._theme.transcript_entry(role, content))
 
     def _show_result(self, result: DelegationResult) -> None:
         if result.state is DelegationState.COMPLETED:
@@ -505,16 +564,14 @@ class CodeTerminal:
             if not summary:
                 summary = "(executor finished without a summary)"
             summary = safe_text(summary, 4000) or summary
-            self._write_message("assistant", summary)
-            self._write(self._theme.result_line(result))
+            self._emit_message("assistant", summary)
+            self._emit_result(result)
             self._append_message("assistant", summary)
             if result.diff_available and result.diff:
                 self._last_diff = result.diff
                 self._last_files_changed = result.files_changed
-                self._write(
-                    self._theme.notice(
-                        "Diff available — type /diff to review.", tone="muted"
-                    )
+                self._emit_notice(
+                    "Diff available — type /diff to review.", tone="muted"
                 )
             else:
                 self._last_diff = None
@@ -523,12 +580,10 @@ class CodeTerminal:
         error = result.error or result.reason or result.state.value
         message = safe_text(error, 800) or "delegated task did not complete"
         title = f"DELEGATION {result.state.value.upper()}"
-        self._write(self._theme.error_card(title, message))
-        self._write(
-            self._theme.notice(
-                f"state: {result.state.value} · reason: {result.reason or 'unknown'}",
-                tone="warn",
-            )
+        self._emit_error(title, message)
+        self._emit_notice(
+            f"state: {result.state.value} · reason: {result.reason or 'unknown'}",
+            tone="warn",
         )
         self._append_message("notice", f"{result.state.value}: {message}")
         self._last_diff = None
@@ -555,17 +610,20 @@ class CodeTerminal:
         }
         handler = handlers.get(command)
         if handler is None:
-            self._write(
-                self._theme.notice(
-                    f"Unknown command {command}; type /help for commands.",
-                    tone="warn",
-                )
+            self._emit_notice(
+                f"Unknown command {command}; type /help for commands.",
+                tone="warn",
             )
             return
         handler(argument)
 
     def _cmd_help(self, _argument: str) -> None:
-        self._write(self._theme.help_panel(_HELP_ENTRIES))
+        width = max(len(command) for command, _ in _HELP_ENTRIES)
+        lines = [
+            f"{command.ljust(width)}  {description}"
+            for command, description in _HELP_ENTRIES
+        ]
+        self._emit_panel("COMMAND PALETTE", lines, tone="gold")
 
     def _cmd_quit(self, _argument: str) -> None:
         self._closing = True
@@ -607,18 +665,15 @@ class CodeTerminal:
             "gates       standard security policy · critical denied · "
             "no standing approval",
         ]
-        self._write(self._theme.status_card(lines))
+        self._emit_panel("OBSERVATORY STATUS", lines, tone="sage")
 
     def _cmd_new(self, _argument: str) -> None:
         self._session_id = f"code_{uuid.uuid4().hex[:16]}"
         self._last_diff = None
         self._last_files_changed = 0
         self._persist_metadata()
-        self._write(
-            self._theme.notice(
-                f"Started new session {self._session_id}.", tone="sage"
-            )
-        )
+        self.clear_view()
+        self._emit_notice(f"Started new session {self._session_id}.", tone="sage")
 
     def _cmd_sessions(self, _argument: str) -> None:
         try:
@@ -626,11 +681,7 @@ class CodeTerminal:
                 lambda store: store.list_sessions(limit=20)
             )
         except CodeSessionError as exc:
-            self._write(
-                self._theme.error_card(
-                    "SESSIONS UNAVAILABLE", safe_text(str(exc), 300)
-                )
-            )
+            self._emit_error("SESSIONS UNAVAILABLE", safe_text(str(exc), 300))
             return
         lines: list[str] = []
         if not sessions:
@@ -646,7 +697,7 @@ class CodeTerminal:
             )
         if not self._persistent:
             lines.append("(history is in memory only for this run)")
-        self._write(self._theme.sessions_card(lines))
+        self._emit_panel("SAVED SESSIONS", lines, tone="sage")
 
     def _cmd_resume(self, argument: str) -> None:
         session_id = argument.strip()
@@ -656,26 +707,18 @@ class CodeTerminal:
                     lambda store: store.latest_session()
                 )
             except CodeSessionError as exc:
-                self._write(
-                    self._theme.error_card(
-                        "RESUME UNAVAILABLE", safe_text(str(exc), 300)
-                    )
-                )
+                self._emit_error("RESUME UNAVAILABLE", safe_text(str(exc), 300))
                 return
             if latest is None:
-                self._write(
-                    self._theme.notice("No saved sessions to resume.", tone="warn")
-                )
+                self._emit_notice("No saved sessions to resume.", tone="warn")
                 return
             session_id = latest.id
         try:
             self._restore_for_command(session_id)
         except CodeValidationError as exc:
-            self._write(self._theme.error_card("RESUME", str(exc)))
+            self._emit_error("RESUME", str(exc))
         except CodeSessionError as exc:
-            self._write(
-                self._theme.error_card("RESUME", safe_text(str(exc), 300))
-            )
+            self._emit_error("RESUME", safe_text(str(exc), 300))
 
     def _restore_for_command(self, session_id: str) -> None:
         sid = normalize_session_id(session_id)
@@ -717,19 +760,18 @@ class CodeTerminal:
             lambda store: store.load_messages(sid, limit=20)
         )
         self._persist_metadata()
-        self._write(
-            self._theme.notice(
-                f"Resumed {sid} · workspace {self._workspace} · provider "
-                f"{self._provider} · model {self._model or '(provider default)'}",
-                tone="sage",
-            )
+        self.clear_view()
+        self._emit_notice(
+            f"Resumed {sid} · workspace {self._workspace} · provider "
+            f"{self._provider} · model {self._model or '(provider default)'}",
+            tone="sage",
         )
         for warning in warnings:
-            self._write(self._theme.notice(warning, tone="warn"))
+            self._emit_notice(warning, tone="warn")
         if not messages:
-            self._write(self._theme.notice("(no messages in this session)"))
+            self._emit_notice("(no messages in this session)")
         for message in messages:
-            self._write_message(message.role, message.content)
+            self._emit_message(message.role, message.content)
 
     def _cmd_provider(self, argument: str) -> None:
         if not argument:
@@ -748,41 +790,35 @@ class CodeTerminal:
                     f"{marker} {name} · {state}"
                     + (f" · {detail}" if detail else "")
                 )
-            self._write(self._theme.panel("PROVIDERS", lines, tone="sage"))
+            self._emit_panel("PROVIDERS", lines, tone="sage")
             return
         try:
             name = normalize_provider_name(argument)
         except CodeValidationError as exc:
-            self._write(self._theme.notice(str(exc), tone="warn"))
+            self._emit_notice(str(exc), tone="warn")
             return
         entry = self._provider_entry(name)
         if entry is None:
-            self._write(
-                self._theme.notice(
-                    f"Provider {name!r} is not registered "
-                    f"(available: {', '.join(self._all_provider_names()) or 'none'}).",
-                    tone="warn",
-                )
+            self._emit_notice(
+                f"Provider {name!r} is not registered "
+                f"(available: {', '.join(self._all_provider_names()) or 'none'}).",
+                tone="warn",
             )
             return
         if not self._supports_delegation(entry):
-            self._write(
-                self._theme.notice(
-                    f"Provider {name!r} does not support delegation.", tone="warn"
-                )
+            self._emit_notice(
+                f"Provider {name!r} does not support delegation.", tone="warn"
             )
             return
         self._provider = name
         self._persist_metadata()
         state = self._provider_state_label(name)
-        self._write(
-            self._theme.notice(
-                f"Provider set to {name} · {state}. Applies to the next task.",
-                tone="sage",
-            )
+        self._emit_notice(
+            f"Provider set to {name} · {state}. Applies to the next task.",
+            tone="sage",
         )
         if state != "ready":
-            self._write(self._theme.notice(_READY_HINT, tone="warn"))
+            self._emit_notice(_READY_HINT, tone="warn")
 
     def _cmd_model(self, argument: str) -> None:
         if not argument:
@@ -799,7 +835,7 @@ class CodeTerminal:
                 "opencode/model-name#medium)"
             )
             lines.append("reset       /model default")
-            self._write(self._theme.panel("MODEL", lines, tone="sage"))
+            self._emit_panel("MODEL", lines, tone="sage")
             return
         if argument.strip().lower() in ("default", "reset", "-"):
             self._model = None
@@ -807,15 +843,13 @@ class CodeTerminal:
             try:
                 self._model = normalize_model_selector(argument)
             except CodeValidationError as exc:
-                self._write(self._theme.notice(str(exc), tone="warn"))
+                self._emit_notice(str(exc), tone="warn")
                 return
         self._persist_metadata()
-        self._write(
-            self._theme.notice(
-                f"Model set to {self._model or '(provider default)'}. "
-                "Applies to the next task.",
-                tone="sage",
-            )
+        self._emit_notice(
+            f"Model set to {self._model or '(provider default)'}. "
+            "Applies to the next task.",
+            tone="sage",
         )
 
     def _cmd_workspace(self, argument: str) -> None:
@@ -831,38 +865,32 @@ class CodeTerminal:
                 "Each task still passes Great Sage path policy; a workspace "
                 "outside approved roots asks for approval.",
             ]
-            self._write(self._theme.panel("WORKSPACE", lines, tone="sage"))
+            self._emit_panel("WORKSPACE", lines, tone="sage")
             return
         try:
             workspace = resolve_workspace(argument)
         except CodeValidationError as exc:
-            self._write(self._theme.notice(str(exc), tone="warn"))
+            self._emit_notice(str(exc), tone="warn")
             return
         self._workspace = workspace
         self._persist_metadata()
-        self._write(
-            self._theme.notice(
-                f"Workspace set to {workspace}. Path policy still applies "
-                "to every task.",
-                tone="sage",
-            )
+        self._emit_notice(
+            f"Workspace set to {workspace}. Path policy still applies "
+            "to every task.",
+            tone="sage",
         )
 
     def _cmd_diff(self, _argument: str) -> None:
         if not self._last_diff:
-            self._write(
-                self._theme.notice(
-                    "No diff available in this session yet.", tone="muted"
-                )
+            self._emit_notice(
+                "No diff available in this session yet.", tone="muted"
             )
             return
         text = safe_text(self._last_diff, 12000)
-        self._write(
-            self._theme.panel(
-                f"LAST DIFF · {self._last_files_changed} file(s) changed",
-                text.splitlines() or [text],
-                tone="sage",
-            )
+        self._emit_panel(
+            f"LAST DIFF · {self._last_files_changed} file(s) changed",
+            text.splitlines() or [text],
+            tone="sage",
         )
 
     # --- presentation status --------------------------------------------

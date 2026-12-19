@@ -106,32 +106,97 @@ def test_prompt_delegates_and_saves_transcript(tmp_path: Path) -> None:
             store.close()
 
 
-def test_message_sink_receives_assistant_and_resumed_messages(tmp_path: Path) -> None:
-    provider = ScriptedProvider(scripts=[[completed("All tests pass.")]])
-    with code_runtime(tmp_path, provider=provider) as (runtime, _primary, _bus):
-        first_sink: list[tuple[str, str]] = []
+def test_view_receives_structured_updates_and_resumes(tmp_path: Path) -> None:
+    class FakeView:
+        def __init__(self, *, answer: str = "y") -> None:
+            self.answer = answer
+            self.messages: list[tuple[str, str]] = []
+            self.panels: list[tuple[str, list[str], str]] = []
+            self.errors: list[tuple[str, str]] = []
+            self.notices: list[tuple[str, str]] = []
+            self.approvals: list[Any] = []
+            self.results: list[Any] = []
+            self.progress_lines: list[str] = []
+            self.working_calls = 0
+            self.clear_calls = 0
+
+        def message(self, role: str, content: str) -> None:
+            self.messages.append((role, content))
+
+        def clear(self) -> None:
+            self.clear_calls += 1
+
+        def notice(self, text: str, tone: str = "muted") -> None:
+            self.notices.append((text, tone))
+
+        def panel(self, title: str, lines: list[str], tone: str = "gold") -> None:
+            self.panels.append((title, list(lines), tone))
+
+        def error(self, title: str, text: str) -> None:
+            self.errors.append((title, text))
+
+        def working(self) -> None:
+            self.working_calls += 1
+
+        def progress(self, text: str) -> None:
+            self.progress_lines.append(text)
+
+        def approval(self, pending: Any) -> str:
+            self.approvals.append(pending)
+            return self.answer
+
+        def result(self, result: Any) -> None:
+            self.results.append(result)
+
+    provider = ScriptedProvider(
+        scripts=[
+            [
+                permission(
+                    action="bash",
+                    permission_id="perm-view",
+                    description="run the test suite",
+                ),
+                completed("All tests pass."),
+            ]
+        ]
+    )
+    with code_runtime(tmp_path, provider=provider) as (runtime, primary, _bus):
+        view = FakeView()
         code, out, _feeder, terminal = _run(
             runtime,
             ["fix the failing tests", "/quit"],
-            message_sink=lambda role, text: first_sink.append((role, text)),
+            view=view,
         )
         assert code == 0
-        assert first_sink == [("assistant", "All tests pass.")]
-        assert "▌ sage" not in out  # structured message bypasses theme block
+        assert out == ""  # structured view bypasses pre-rendered string output
+        assert view.messages == [("assistant", "All tests pass.")]
+        assert view.working_calls == 1
+        assert len(view.approvals) == 1
+        assert view.approvals[0].tool_id == "permission.bash"
+        assert view.approvals[0].risk_level == "high"
+        assert "permission.bash" in view.approvals[0].reason
+        assert "requires approval" in view.approvals[0].reason
+        assert view.results and view.results[0].state.value == "completed"
+        assert primary.responded == [("sess-opencode-1", "perm-view", True)]
+        assert view.errors == []
 
-        resumed: list[tuple[str, str]] = []
+        resumed_view = FakeView()
         code, resumed_out, _feeder, _terminal = _run(
             runtime,
             ["/quit"],
             resume=terminal._session_id,
-            compact_header=True,
-            message_sink=lambda role, text: resumed.append((role, text)),
+            view=resumed_view,
         )
         assert code == 0
-        assert resumed == [
+        assert resumed_out == ""
+        assert resumed_view.messages == [
             ("user", "fix the failing tests"),
             ("assistant", "All tests pass."),
         ]
+        assert any(
+            "Resumed" in text and tone == "sage"
+            for text, tone in resumed_view.notices
+        )
         assert "GREAT SAGE" not in resumed_out
         assert "Type a coding request" not in resumed_out
 

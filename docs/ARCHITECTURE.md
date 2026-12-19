@@ -103,7 +103,7 @@ verifies results before claiming success.
 | `security/` | Reserved (empty by design — Phase 9 ships as `tools/redaction.py` + policy tightening) | 9 (patch) |
 | `vision/` | Bounded multi-monitor capture (real GDI on Windows), local VLM grounding (Ollama, stub fallback), local Windows OCR (stub fallback), BMP change comparison, permissioned tools (`vision.ocr`, `vision.read`) | 8 |
 | `control/` | Loopback HTTP control plane: token-gated dashboard, tool-free local-history chat, pending approvals, bounded agent runs, explicit approved plan/task runs (presentation only) | 10 + trust |
-| `code/` | Interactive coding terminal: full-screen Observatory TUI, local saved sessions, inline approvals; every prompt is a controlled delegation to OpenCode (presentation only) | post-10 |
+| `code/` | Interactive coding terminal: full-screen Textual Observatory TUI (`--plain` line-oriented fallback), local saved sessions, modal one-shot approvals; every prompt is a controlled delegation to OpenCode (presentation only) | post-10 |
 | `integration/` | Reserved (empty — OpenCode wire lives in `intelligence/opencode.py` + `delegation/`) | 5 (via 5B) |
 | `mcp/` | Local stdio MCP transport exposing a configured tool allowlist to OpenCode/other clients through `ToolService` (no bypass) | post-10 |
 | `storage/` | Local filesystem layout, archive policy (Google Drive = external archive only) | 1 |
@@ -115,7 +115,7 @@ verifies results before claiming success.
 `core` → `intelligence`, `memory`, `tools` (subsystems)
 `core` → `vision`, `voice`, `scheduler`, `telegram`, `workspace`, `planning`, `task`, `skills` (subsystems)
 `control` → `agent`, `planning`, `task`, `interface`, `chat_history`, `intelligence` (presentation/control only; chat is tool-free via `IntelligenceService.generate`; never calls a tool directly)
-`code` → `delegation`, `agent.approval_broker`, `intelligence.provider`, `tools.redaction` (presentation only: builds `DelegationRequest` values, renders progress, and answers approvals; never calls a tool or the executor directly)
+`code` → `delegation`, `agent.approval_broker`, `intelligence.provider`, `tools.redaction` (presentation only: builds `DelegationRequest` values, renders progress, and answers approvals; never calls a tool or the executor directly). Its full-screen app shell uses the `textual` presentation library (justified in `docs/DEPENDENCY_POLICY.md` §5); Textual holds no authority and never talks to a provider or tool.
 `mcp` → `tools` (transport only; never executes a tool directly)
 `intelligence/opencode.py` (the OpenCode wire) depends on provider interfaces, never the reverse.
 
@@ -706,29 +706,55 @@ prompt → DelegationRequest → DelegationService.delegate → DelegationManage
   terminal and in `DelegationRequest`, then forwarded to the provider's
   `create_session(model=...)`. It changes which model the executor session
   uses; it does not change permissions.
-- Presentation: interactive terminals get a full-screen alternate-screen TUI
-  (`greatsage/code/tui.py` — centered content column; slim session header
-  with a workspace title and status chip; a centered welcome screen while the
-  session is empty; user messages as raised dark panels with a gold accent
-  bar; plain assistant text with comfortable spacing; a filled three-row
-  composer panel carrying an inline `Sage · provider · model` metadata row;
-  a muted key-hint footer; approval questions shown inside the composer with
-  an amber bar). On exit the normal terminal is restored, the last 200
-  transcript lines are returned to scrollback, and the farewell prints.
-  Non-TTY streams, `TERM=dumb`, and `--plain` keep the plain line-oriented
-  output. The TUI renders only; it adds no input parser, tool path, or
+- Presentation: interactive terminals get a full-screen native terminal app
+  built with Textual (`greatsage/code/app.py` + `widgets.py` + `view.py`).
+  A slim top bar shows the brand, workspace, provider health chip
+  (`● ready` / `◇ working Ns` / `◇ cancelling…`), and session id. While the
+  session is empty, a centered welcome screen renders the sage-to-gold block
+  wordmark (compact `✦ GREAT SAGE` on narrow terminals), the
+  `C O D E   O B S E R V A T O R Y` subtitle, a tagline, and clickable example
+  prompts (clicking fills the composer; it never submits). After the first
+  prompt a scrollable, selectable transcript displays raised dark user
+  message panels with a gold accent bar, assistant replies rendered as
+  Markdown (links are display-only and never auto-opened), status notices,
+  progress lines, bordered info panels (`/help`, `/status`, `/sessions`,
+  `/provider`, `/model`, `/workspace`, `/diff`), a result summary line, and
+  an animated working spinner with elapsed time. The filled composer carries
+  the prompt input (Up/Down history), an inline `Sage  provider · state
+  model …` metadata row, and a key-hint footer (`/help commands · Ctrl+P
+  palette · Enter send`; busy mode swaps to `Ctrl+C cancel`), with
+  `policy gates active` on the right. `Ctrl+P` opens Textual's command
+  palette with built-in actions plus `Code:` commands that simply submit the
+  existing slash commands. Approval gates are modal cards over a dimmed
+  screen: tool, risk, reason, redacted details preview, a one-shot warning,
+  and Reject / Approve once buttons with focus defaulting to Reject (`y`
+  approves once, `n`/Esc reject, Enter on the default button rejects,
+  Ctrl+C cancels the delegation). Textual restores the terminal on exit and
+  the farewell prints afterward.
+- Mode selection: non-TTY streams, `TERM=dumb`, `--plain`, `--no-color`, and
+  `NO_COLOR` use the line-oriented Observatory output (fixed sage/gold ANSI
+  when stdout is a TTY, plain text otherwise/both `--no-color` and
+  `NO_COLOR`). If Textual cannot be imported the CLI prints a warning on
+  stderr and falls back to the same line-oriented mode. The terminal logic
+  (`CodeTerminal`) is shared by both modes through the structured `CodeView`
+  protocol; the TUI renders only and adds no input parser, tool path, or
   authority. OpenCode's own TUI is a separate Bun/SolidJS app and is not
-  embedded — Great Sage borrows general layout conventions (filled surfaces,
-  accent bar, composer metadata) with its own sage/gold identity.
+  embedded — Great Sage keeps its own sage/gold identity and borrows only
+  general layout conventions (filled surfaces, accent bar, composer
+  metadata).
 - Session history is local-only: `core.data_dir/sage-code.db` (schema v1,
   `code_sessions`/`code_messages`, roles user/assistant/notice, redacted
   one-line titles). Rows are created with the first transcript entry; an
   empty launch is not saved. A newer schema is refused without touching the
   file, and a corrupt/unavailable database degrades the terminal to an
   in-memory store for that run. It is never read by memory or the agent loop.
-- The theme is stdlib-only ANSI (sage/gold), disabled for non-TTY output,
-  `NO_COLOR`, `TERM=dumb`, or `--no-color`; untrusted executor text and diffs
-  are control-character-stripped, secret-redacted, and bounded before render.
+- The line-oriented fallback mode uses a stdlib-only ANSI theme (sage/gold),
+  disabled for non-TTY output, `NO_COLOR`, `TERM=dumb`, or `--no-color`;
+  both modes route untrusted executor text and diffs through
+  control-character stripping, secret redaction, and display bounds before
+  render. Textual is a declared runtime dependency (`pyproject.toml`,
+  `docs/DEPENDENCY_POLICY.md` §5): MIT, local-only, no telemetry, and
+  presentation-only.
 
 ## 6. Event System
 

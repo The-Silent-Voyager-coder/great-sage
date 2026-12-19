@@ -653,20 +653,28 @@ Coverage:
   workspace forwarding to OpenCode `create_session(working_directory=...)` as
   `location.directory`, and chronological normalization of newest-first
   OpenCode timelines with final-assistant fallback summaries.
-- `tests/unit/code/test_tui.py`: ANSI-aware wrapping, alternate-screen
-  enter/leave and farewell restore, last-200-line scrollback hand-back,
-  centered welcome screen, session header, status/busy chip, filled composer
-  panel and metadata row, approval prompt and denied-approval echo, raised
-  user panels, assistant text, slash-command echo without a user panel,
-  latest-lines viewport clipping, context updates, color gating, and
-  TTY/`--plain`/`TERM=dumb` full-screen selection.
-- `tests/unit/code/test_terminal.py`: compact full-screen header (no
-  full-screen banner or inline hints), structured `message_sink` routing for
-  assistant and resumed transcript messages, `you ›` prompt, workspace
-  forwarding to session creation, and the unchanged plain-mode
-  banner/panels.
+- `tests/unit/code/test_tui.py`: Textual pilot/widgets coverage — full-screen
+  selection (`--plain`, `--no-color`, `NO_COLOR`, `TERM=dumb`, non-TTY),
+  logo gradient/compact form, welcome screen and clickable examples,
+  prompt delegation with Markdown reply/result/history Up-Down, slash-command
+  panels, `/new` reset to home, command palette `Code:` commands, modal
+  approval default focus and all decisions (`y`, Enter, `n`, Esc, buttons,
+  unknown key staying open), independent one-shot permissions, Ctrl+C on a
+  pending gate cancelling and recovering, notice/error panels, resumed
+  transcript rendering, idle Ctrl+C quitting, late view updates ignored after
+  quit, and `run_code_tui` farewell/error propagation.
+- `tests/unit/code/test_terminal.py`: shared terminal logic through the
+  structured `CodeView` hooks (messages, working/result, approval snapshots,
+  resumed transcript), plus the unchanged line-oriented banner/panel/slash
+  command coverage.
+- `tests/integration/test_cli_code.py`: TTY selection to `run_code_tui`,
+  `--plain`/`--no-color`/`NO_COLOR` staying line-oriented, missing-Textual
+  stderr warning + fallback, argument validation, and saved-session resume.
 - All code-terminal tests are offline: scripted providers, temp SQLite, no
   real OpenCode server, no network, and no screen/microphone access.
+- Full suite after the Textual TUI (December 2026): 2,131 collected (2,128
+  passed, 3 skipped); `ruff` + `mypy` clean at 186 source files; both shipped
+  configs validate.
 - `tests/unit/configuration/test_loader.py`: repo-root `.env` parsing
   (comments, quotes, `export`, invalid keys) and loading into the ambient
   environment without overriding existing process variables; explicit

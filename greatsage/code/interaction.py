@@ -18,6 +18,7 @@ from typing import Any
 from greatsage.agent.approval_broker import ApprovalBroker
 from greatsage.agent.cancellation import CancellationToken
 from greatsage.code.theme import ObservatoryTheme
+from greatsage.code.view import DelegationHooks
 from greatsage.delegation.models import DelegationRequest, DelegationResult
 from greatsage.events.models import DELEGATION_PROGRESS, Event
 from greatsage.exceptions import DelegationError
@@ -33,17 +34,13 @@ def _approval_wait_seconds(runtime: Any, override: float | None) -> float:
     return max(30.0, min(300.0, wall))
 
 
-def _drain_progress(
-    progress: queue.Queue[str], theme: ObservatoryTheme, write: Callable[[str], None]
-) -> None:
+def _drain_progress(progress: queue.Queue[str], emit: Callable[[str], None]) -> None:
     while True:
         try:
             text = progress.get_nowait()
         except queue.Empty:
             return
-        rendered = theme.progress_line(text)
-        if rendered:
-            write(rendered)
+        emit(text)
 
 
 def run_delegation(
@@ -54,12 +51,17 @@ def run_delegation(
     write: Callable[[str], None],
     ask: Callable[[str], str],
     wait_seconds: float | None = None,
+    hooks: DelegationHooks | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> DelegationResult | None:
     """Run one delegation, answering approvals inline.
 
-    Returns the terminal ``DelegationResult``, or ``None`` when the operator
-    cancelled with Ctrl+C. Exceptions from the delegation service propagate
-    to the caller after cleanup.
+    Returns the terminal ``DelegationResult``, or ``None`` when cancelled
+    (Ctrl+C, or ``cancel_event`` set by a presenter). When ``hooks`` is
+    provided, working/progress/approval/notice output is routed through it
+    instead of the line-oriented ``theme`` + ``write`` + ``ask`` path.
+    Exceptions from the delegation service propagate to the caller after
+    cleanup.
     """
     cancel_token = CancellationToken()
     broker = ApprovalBroker(
@@ -89,6 +91,32 @@ def run_delegation(
         if isinstance(text, str) and text.strip():
             progress.put(text)
 
+    def emit_working() -> None:
+        if hooks is not None:
+            hooks.working()
+        else:
+            write(theme.working())
+
+    def emit_progress(text: str) -> None:
+        if hooks is not None:
+            hooks.progress(text)
+            return
+        rendered = theme.progress_line(text)
+        if rendered:
+            write(rendered)
+
+    def emit_notice(text: str, tone: str = "muted") -> None:
+        if hooks is not None:
+            hooks.notice(text, tone)
+        else:
+            write(theme.notice(text, tone=tone))
+
+    def request_answer(pending: Any) -> str:
+        if hooks is not None:
+            return hooks.approval(pending)
+        write(theme.approval_card(pending))
+        return ask("  Approve this action? [y/N] ")
+
     subscription: Any = None
     try:
         subscription = runtime.bus.subscribe(on_event, DELEGATION_PROGRESS)
@@ -99,30 +127,32 @@ def run_delegation(
         target=worker, name="greatsage-code-delegation", daemon=True
     )
     thread.start()
-    write(theme.working())
+    emit_working()
     cancelled = False
     try:
         while thread.is_alive():
-            _drain_progress(progress, theme, write)
+            if cancel_event is not None and cancel_event.is_set():
+                cancelled = True
+                break
+            _drain_progress(progress, emit_progress)
             pending = broker.wait_for_pending(timeout=0.05)
             if pending is None:
                 continue
-            write(theme.approval_card(pending))
             try:
-                answer = ask("  Approve this action? [y/N] ")
+                answer = request_answer(pending)
             except EOFError:
                 broker.reject(pending.request_id)
-                write(theme.notice("no input for approval; denied", tone="warn"))
+                emit_notice("no input for approval; denied", tone="warn")
                 continue
             except KeyboardInterrupt:
                 cancelled = True
                 break
             if answer.strip().lower() in ("y", "yes"):
                 if not broker.approve(pending.request_id):
-                    write(theme.notice("(request already expired)", tone="warn"))
+                    emit_notice("(request already expired)", tone="warn")
             else:
                 if not broker.reject(pending.request_id):
-                    write(theme.notice("(request already expired)", tone="warn"))
+                    emit_notice("(request already expired)", tone="warn")
     except KeyboardInterrupt:
         cancelled = True
     finally:
@@ -138,7 +168,7 @@ def run_delegation(
             thread.join(timeout=5.0)
         else:
             thread.join(timeout=5.0)
-        _drain_progress(progress, theme, write)
+        _drain_progress(progress, emit_progress)
         if subscription is not None:
             try:
                 runtime.bus.unsubscribe(subscription)

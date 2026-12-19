@@ -242,12 +242,19 @@ not a second OpenCode integration:
 - Session history stays local (`sage-code.db`); it is never sent to OpenCode
   as context. Only the current prompt is delegated, and follow-up prompts in
   the same terminal session are independent delegation requests.
-- Interactive terminals use the full-screen alternate-screen Observatory TUI
-  (centered content column, session header, welcome screen, raised user
-  panels, filled composer with inline metadata, muted key hints); non-TTY
-  output, `TERM=dumb`, and `--plain` use the line-oriented Observatory
-  rendering. The TUI is presentation only: it restores the normal terminal
-  buffer, returns the last 200 transcript lines to scrollback, and prints the
-  farewell on exit. OpenCode's TUI is a Bun/SolidJS app and is not embedded;
-  Great Sage keeps its own stdlib ANSI renderer and borrows only general
-  layout conventions.
+- Interactive terminals get the full-screen native Textual app (slim top bar
+  with workspace/provider/session status, centered welcome screen with
+  gradient wordmark and clickable example prompts, scrollable selectable
+  transcript with raised user panels, Markdown replies, notices, progress,
+  bordered info panels, result lines, and an animated working spinner, plus a
+  filled composer with inline metadata and a key-hint footer). Approvals are
+  modal one-shot `PERMISSION GATE` cards (focus defaults to Reject; `y` or
+  Approve once approves, `n`/Esc/Enter reject, Ctrl+C cancels) — the terminal
+  never replies `always`. Non-TTY output, `TERM=dumb`, `--plain`,
+  `--no-color`, and `NO_COLOR` use the line-oriented Observatory output; if
+  Textual is unavailable the CLI falls back to it with a stderr warning. The
+  TUI is presentation only: Textual restores the terminal on exit, the
+  farewell prints afterward, and the app adds no parser, tool path, approval
+  authority, or persisted state. OpenCode's TUI is a Bun/SolidJS app and is
+  not embedded; Great Sage keeps its own sage/gold identity and borrows only
+  general layout conventions.
