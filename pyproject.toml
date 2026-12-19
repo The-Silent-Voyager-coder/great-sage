@@ -52,7 +52,7 @@ dependencies = [
 # GPU speech is optional: the backend auto-selects CUDA when the provider is
 # present and falls back to CPU otherwise. Tested stack: CUDA 12 + cuDNN 9.
 voice-gpu = [
-    "onnxruntime-gpu[cuda,cudnn]==1.22.0",
+    "onnxruntime-gpu[cuda,cudnn]==1.32.0",
 ]
 dev = [
     "pytest>=8.0",
