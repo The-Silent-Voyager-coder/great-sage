@@ -173,6 +173,7 @@ def test_view_receives_structured_updates_and_resumes(tmp_path: Path) -> None:
         assert view.working_calls == 1
         assert len(view.approvals) == 1
         assert view.approvals[0].tool_id == "permission.bash"
+        assert view.approvals[0].description == "run the test suite"
         assert view.approvals[0].risk_level == "high"
         assert "permission.bash" in view.approvals[0].reason
         assert "requires approval" in view.approvals[0].reason

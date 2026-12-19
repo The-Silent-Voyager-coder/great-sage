@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from types import SimpleNamespace
 
 from greatsage.agent.approval_broker import ApprovalBroker
 from greatsage.tools.models import ApprovalOutcome, ToolRequest
@@ -80,6 +81,34 @@ def test_broker_redacts_arguments_preview() -> None:
     assert "C:/tmp/x" in pending.arguments_preview
     broker.reject(pending.request_id)
     thread.join(timeout=5.0)
+
+
+def test_broker_exposes_redacted_bounded_action_description() -> None:
+    broker = ApprovalBroker(wait_seconds=5.0)
+    secret = "sk-" + "b" * 24
+    tool = SimpleNamespace(
+        name="delegated bash",
+        description=f"run tests\nwith {secret} " + "x" * 600,
+        risk_level="high",
+    )
+    outcomes: list[ApprovalOutcome] = []
+    thread = threading.Thread(
+        target=lambda: outcomes.append(
+            broker.request_approval(_request(), tool, "requires approval")
+        )
+    )
+    thread.start()
+    pending = broker.wait_for_pending(timeout=2.0)
+    assert pending is not None
+    assert pending.description.startswith("run tests with ")
+    assert secret not in pending.description
+    assert "\n" not in pending.description
+    assert pending.description.endswith("... [truncated]")
+    assert len(pending.description) <= 400 + len("... [truncated]")
+    assert pending.to_dict()["description"] == pending.description
+    broker.reject(pending.request_id)
+    thread.join(timeout=5.0)
+    assert outcomes == [ApprovalOutcome.DENIED]
 
 
 def test_decided_request_is_not_presented_again() -> None:

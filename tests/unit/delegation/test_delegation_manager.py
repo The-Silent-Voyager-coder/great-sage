@@ -218,6 +218,18 @@ class Recorder:
         self.events.append(event)
 
 
+class RecordingApproval:
+    def __init__(self, outcome: ApprovalOutcome = ApprovalOutcome.DENIED) -> None:
+        self.outcome = outcome
+        self.calls: list[tuple[Any, Any, str]] = []
+
+    def request_approval(
+        self, request: Any, tool: Any, reason: str
+    ) -> ApprovalOutcome:
+        self.calls.append((request, tool, reason))
+        return self.outcome
+
+
 def make_manager(
     tmp_path: Path,
     provider: FakeDelegationProvider,
@@ -475,6 +487,56 @@ def test_permission_approved_after_ask(tmp_path: Path) -> None:
     types = [event.type for event in recorder.events]
     assert TOOL_APPROVED in types
     assert TOOL_ALLOWED in types
+
+
+def test_permission_description_reaches_approval_redacted_and_not_audited(
+    tmp_path: Path,
+) -> None:
+    secret = "sk-" + "d" * 24
+    recorder = Recorder()
+    provider = FakeDelegationProvider(
+        events=[
+            DelegationEvent(
+                kind=DelegationEventKind.PERMISSION_REQUESTED,
+                metadata={"permission_id": "perm-1", "action": "bash", "path": None},
+                message=f"run pytest\nwith token {secret}",
+            ),
+            DelegationEvent(
+                kind=DelegationEventKind.PERMISSION_REQUESTED,
+                metadata={
+                    "permission_id": "perm-2",
+                    "action": "edit",
+                    "path": str(approved_wd(tmp_path) / "hi.py"),
+                },
+            ),
+            DelegationEvent(
+                kind=DelegationEventKind.COMPLETED,
+                message="done",
+            ),
+        ]
+    )
+    approval = RecordingApproval(ApprovalOutcome.DENIED)
+    manager, _ = make_manager(
+        tmp_path, provider, publisher=recorder, approval=approval
+    )
+    result = manager.delegate(
+        DelegationRequest(prompt="fix", working_directory=approved_wd(tmp_path))
+    )
+    assert result.state is DelegationState.COMPLETED
+    assert [tool.id for _request, tool, _reason in approval.calls] == [
+        "permission.bash",
+        "permission.edit",
+    ]
+    first_description = approval.calls[0][1].description
+    assert first_description.startswith("run pytest\nwith token")
+    assert secret not in first_description
+    assert "[REDACTED" in first_description
+    assert approval.calls[1][1].description == "delegated edit request"
+    serialized = json.dumps(
+        [(event.type, event.payload) for event in recorder.events], default=str
+    )
+    assert secret not in serialized
+    assert "run pytest" not in serialized
 
 
 def test_no_approval_provider_denies_unknown_permission(tmp_path: Path) -> None:

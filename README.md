@@ -80,7 +80,7 @@ human control surface around it:
 - Setup: `scripts/install-windows.ps1` / `.cmd` local installer (venv,
   editable install, config bootstrap, Desktop launchers) and read-only
   `greatsage doctor` diagnostics.
-- Full suite: **2,131 tests collected** (2,128 passed, 3 skipped); `ruff` and
+- Full suite: **2,138 tests collected** (2,135 passed, 3 skipped); `ruff` and
   `mypy` clean (186 source files). `textual>=8.0` is the declared dependency
   for the full-screen code-terminal app (see `docs/DEPENDENCY_POLICY.md` §5).
 
@@ -197,13 +197,16 @@ layer, designed for daily use in a real project folder:
   the terminal on exit and the farewell prints afterward; non-TTY output,
   `TERM=dumb`, `--no-color`, `NO_COLOR`, `--plain`, or a missing Textual
   import fall back to the full-featured line-oriented Observatory mode (with
-  a stderr warning when the dependency is unavailable).
+  a stderr warning when the dependency is unavailable). `Ctrl+C` copies
+  selected transcript or prompt text (with a brief notice) when something is
+  selected; otherwise it cancels a running delegation, or quits when idle.
 - **Inline approvals**: `ASK`-level executor permissions open a modal
-  `PERMISSION GATE` card (tool, risk, reason, redacted argument preview,
-  one-shot warning) with focus defaulting to Reject; only an explicit `y`,
-  `yes`, or Approve once approves that one request. Enter on the default
-  button, `n`, Esc, EOF, timeout, Ctrl+C, and every other answer deny; no
-  grant is remembered; `critical` stays denied.
+  `PERMISSION GATE` card (tool, bounded/redacted executor `request` summary,
+  risk, policy reason, redacted argument preview, one-shot warning) with focus
+  defaulting to Reject; only an explicit `y`, `yes`, or Approve once approves
+  that one request. Enter on the default button, `n`, Esc, EOF, timeout,
+  Ctrl+C, and every other answer deny; no grant is remembered; `critical` stays
+  denied.
 - **Own sage/gold identity**: OpenCode's TUI is a Bun/SolidJS app, so it is
   not embedded; Great Sage uses Textual for native widgets/Markdown/modals
   while keeping its own sage/gold styling and general layout conventions

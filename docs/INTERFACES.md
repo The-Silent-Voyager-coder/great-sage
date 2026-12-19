@@ -945,7 +945,9 @@ greatsage serve stop [--config PATH]
 - `POST /api/run/cancel` (alias `/api/agent/cancel`) — reject outstanding
   approvals and request cancellation of the active agent or task run.
 - `POST /api/approvals/<request_id>/approve|reject` — decide only a currently
-  pending request; stale ids return `404`.
+  pending request; stale ids return `404`. Pending approval entries returned
+  by `/api/state` include the broker's redacted/bounded `description` request
+  summary, which the dashboard renders with the rest of the approval card.
 - One execution at a time is enforced across agent and task runs; a second
   start returns `409`. Plan approval/run and task resume require explicit
   `{"approved": true}` in the body, and a plan must already be READY before it
@@ -1164,16 +1166,21 @@ greatsage code [--workspace PATH] [--provider NAME] [--model SELECTOR]
   stale saved values produce visible warnings and fall back safely.
 - The terminal is interactive: plain prompts become `DelegationRequest`
   values, `ASK`-level executor permissions open a modal `PERMISSION GATE`
-  card (tool, risk, reason, redacted details preview, one-shot warning) with
-  Reject / Approve once buttons and focus defaulting to Reject. Only an
-  explicit `y`/`yes` or the Approve once button approves that one request;
-  `n`/Esc, Enter on the default button, unknown keys leaving the gate open
-  until decided, EOF, timeout, and Ctrl+C deny. `critical` tools remain
-  denied and there is no standing approval. In the line-oriented fallback
-  the same gate is a stdin `[y/N]` prompt with the same answer rule.
+  card (tool, bounded/redacted executor `request` summary, risk, reason,
+  redacted details preview, one-shot warning) with Reject / Approve once
+  buttons and focus defaulting to Reject. Only an explicit `y`/`yes` or the
+  Approve once button approves that one request; `n`/Esc, Enter on the default
+  button, unknown keys leaving the gate open until decided, EOF, timeout, and
+  Ctrl+C deny. `critical` tools remain denied and there is no standing
+  approval. In the line-oriented fallback the same gate is a stdin `[y/N]`
+  prompt with the same answer rule.
 - Progress lines come from `DELEGATION_PROGRESS` events (ids/reasons only;
-  no prompts, model text, or secrets). Ctrl+C requests delegation
-  cancellation, rejects outstanding approvals, and returns to the prompt.
+  no prompts, model text, or secrets). Ctrl+C copies selected transcript or
+  prompt text to the clipboard (showing a short notice; the transcript
+  highlight clears afterward) when something is selected; otherwise it
+  requests delegation cancellation while busy, rejects outstanding approvals,
+  and returns to the prompt. On an open approval gate Ctrl+C cancels the
+  delegation.
 - Slash commands: `/help`, `/status`, `/new`, `/sessions`, `/resume [ID]`,
   `/provider [NAME]`, `/model [SELECTOR|default]`, `/workspace [PATH]`,
   `/diff`, `/quit` (alias `/exit`).

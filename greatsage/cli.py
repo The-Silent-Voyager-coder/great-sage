@@ -1948,9 +1948,15 @@ def _format_pending_approval(pending: PendingApproval) -> str:
         "Approval required",
         f"  tool       {pending.tool_id}",
         f"  name       {pending.tool_name}",
-        f"  risk       {pending.risk_level}",
-        f"  reason     {pending.reason or '-'}",
     ]
+    if pending.description:
+        lines.append(f"  request    {pending.description}")
+    lines.extend(
+        [
+            f"  risk       {pending.risk_level}",
+            f"  reason     {pending.reason or '-'}",
+        ]
+    )
     if pending.arguments_preview:
         lines.append(f"  arguments  {pending.arguments_preview}")
     return "\n".join(lines)

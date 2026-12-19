@@ -596,14 +596,16 @@ Textual app by default (slim top bar with workload/provider/session state, a
 centered welcome screen with gradient wordmark and clickable example prompts,
 scrollable selectable transcript with Markdown replies and bordered info
 panels, filled composer with inline provider/model metadata, `Ctrl+P` command
-palette, and modal one-shot permission gates); Textual restores the terminal
-on exit and the farewell prints afterward. Non-TTY output, `TERM=dumb`,
-`--plain`, `--no-color`, and `NO_COLOR` use the line-oriented Observatory
-output; if Textual cannot be imported the CLI warns on stderr and falls back
-to that mode. The terminal is interactive by design (prompts and slash
-commands); it is not a non-interactive batch command. Textual is a justified
-runtime dependency for this presentation layer (`docs/DEPENDENCY_POLICY.md`
-§5); it adds no config keys.
+palette, and modal one-shot permission gates showing the executor's bounded
+`request` summary); Textual restores the terminal on exit and the farewell
+prints afterward. `Ctrl+C` copies selected transcript or prompt text when
+there is a selection, otherwise cancels the active delegation or exits when
+idle. Non-TTY output, `TERM=dumb`, `--plain`, `--no-color`, and `NO_COLOR`
+use the line-oriented Observatory output; if Textual cannot be imported the
+CLI warns on stderr and falls back to that mode. The terminal is interactive
+by design (prompts and slash commands); it is not a non-interactive batch
+command. Textual is a justified runtime dependency for this presentation
+layer (`docs/DEPENDENCY_POLICY.md` §5); it adds no config keys.
 
 `delegation.enabled` must be true and a registered provider must advertise
 delegation (normally the `opencode` provider with `opencode serve` running);

@@ -927,6 +927,8 @@ class SageCodeApp(App[int]):
             self._terminal.request_cancel()
             screen.dismiss(False)
             return
+        if self._copy_selection(screen):
+            return
         if self._busy:
             self._cancelling = True
             self._terminal.request_cancel()
@@ -934,6 +936,32 @@ class SageCodeApp(App[int]):
             self._update_hint()
             return
         self._begin_quit()
+
+    def _copy_selection(self, screen: Screen) -> int:
+        """Copy selected transcript or prompt text; return characters copied."""
+        selected = ""
+        try:
+            selected = screen.get_selected_text() or ""
+        except Exception:
+            selected = ""
+        if selected:
+            # Clear the highlight so the next Ctrl+C cancels or quits.
+            try:
+                screen.clear_selection()
+            except Exception:
+                pass
+        else:
+            candidate = getattr(self.focused, "selected_text", None)
+            if isinstance(candidate, str):
+                selected = candidate
+        if not selected:
+            return 0
+        self.copy_to_clipboard(selected)
+        message = f"Copied {len(selected)} character(s)"
+        if self._busy:
+            message += " · Ctrl+C again to cancel"
+        self.notify(message, timeout=2, markup=False)
+        return len(selected)
 
     async def action_quit(self) -> None:
         self._begin_quit()

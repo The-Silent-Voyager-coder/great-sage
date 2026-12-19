@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -397,6 +398,7 @@ def test_approval_modal_y_approves_once_and_closes(tmp_path: Path) -> None:
                     )
                     assert "delegated bash" in card_text
                     assert "permission.bash" in card_text
+                    assert "run the test suite" in card_text
                     assert "high" in card_text
                     assert "requires approval" in card_text
                     warning_text = _render_text(
@@ -770,6 +772,178 @@ def test_ctrl_c_when_idle_quits_app(tmp_path: Path) -> None:
 
         asyncio.run(scenario())
         assert app.terminal_error is None
+
+
+def test_ctrl_c_copies_selected_text_then_next_ctrl_c_quits(tmp_path: Path) -> None:
+    provider = ScriptedProvider(scripts=[[completed("All good.")]])
+    with code_runtime(tmp_path, provider=provider) as (runtime, _primary, _bus):
+        app = SageCodeApp(runtime, workspace=str(Path(tmp_path) / "workspace"))
+
+        async def scenario() -> None:
+            try:
+                async with app.run_test(size=(120, 36)) as pilot:
+                    await _submit(pilot, app, "fix tests")
+                    await _wait_for(
+                        pilot,
+                        lambda: any(
+                            isinstance(child, ResultLine)
+                            for child in app.query_one("#transcript").children
+                        ),
+                    )
+                    await _wait_ready(pilot, app)
+                    user = app.query_one(UserMessage)
+                    app.screen._select_all_in_widget(user)
+                    assert app.screen.get_selected_text() == "fix tests"
+
+                    await pilot.press("ctrl+c")
+                    await pilot.pause(0.2)
+                    assert app.is_running is True
+                    assert app.clipboard == "fix tests"
+                    assert app.screen.selections == {}
+
+                    await pilot.press("ctrl+c")
+                    await _wait_for(pilot, lambda: not app.is_running, timeout=5.0)
+                    assert app.quitting is True
+            finally:
+                app.shutdown_worker()
+
+        asyncio.run(scenario())
+        assert app.terminal_error is None
+
+
+def test_ctrl_c_copies_selected_input_text_instead_of_quitting(
+    tmp_path: Path,
+) -> None:
+    provider = ScriptedProvider()
+    with code_runtime(tmp_path, provider=provider) as (runtime, _primary, _bus):
+        app = SageCodeApp(runtime, workspace=str(Path(tmp_path) / "workspace"))
+
+        async def scenario() -> None:
+            try:
+                async with app.run_test(size=(120, 36)) as pilot:
+                    await _wait_ready(pilot, app)
+                    prompt = app.query_one("#prompt", SageInput)
+                    prompt.value = "copy this prompt"
+                    prompt.selection = (0, 4)
+                    await pilot.pause(0.05)
+                    await pilot.press("ctrl+c")
+                    await pilot.pause(0.2)
+                    assert app.is_running is True
+                    assert app.clipboard == "copy"
+                    assert app.quitting is False
+                    prompt.selection = (4, 4)
+                    await _close_app(pilot, app)
+            finally:
+                app.shutdown_worker()
+
+        asyncio.run(scenario())
+
+
+def test_ctrl_c_copies_selection_while_busy_without_cancelling(
+    tmp_path: Path,
+) -> None:
+    provider = ScriptedProvider(scripts=[[completed("Done after release.")]])
+    with code_runtime(tmp_path, provider=provider) as (runtime, _primary, _bus):
+        original = runtime.delegation.delegate
+        started = threading.Event()
+        release = threading.Event()
+
+        def stalled_delegate(request: Any) -> Any:
+            started.set()
+            release.wait(5.0)
+            return original(request)
+
+        runtime.delegation.delegate = stalled_delegate  # type: ignore[method-assign]
+        app = SageCodeApp(runtime, workspace=str(Path(tmp_path) / "workspace"))
+
+        async def scenario() -> None:
+            try:
+                async with app.run_test(size=(120, 36)) as pilot:
+                    await _submit(pilot, app, "held task")
+                    await _wait_for(pilot, lambda: started.is_set() and app._busy)
+                    assert app.query_one("#prompt", SageInput).disabled is True
+                    user = app.query_one(UserMessage)
+                    app.screen._select_all_in_widget(user)
+
+                    await pilot.press("ctrl+c")
+                    await pilot.pause(0.2)
+                    assert app.is_running is True
+                    assert app._busy is True
+                    assert app._cancelling is False
+                    assert app.terminal._cancel_event.is_set() is False
+                    assert app.clipboard == "held task"
+                    assert app.screen.selections == {}
+
+                    release.set()
+                    await _wait_for(
+                        pilot,
+                        lambda: not app._busy
+                        and any(
+                            isinstance(child, ResultLine)
+                            for child in app.query_one("#transcript").children
+                        ),
+                    )
+                    await _wait_ready(pilot, app)
+                    await _close_app(pilot, app)
+            finally:
+                release.set()
+                app.shutdown_worker()
+
+        asyncio.run(scenario())
+
+
+def test_approval_modal_shows_redacted_request_description(tmp_path: Path) -> None:
+    secret = "sk-" + "e" * 24
+    provider = ScriptedProvider(
+        scripts=[
+            [
+                permission(
+                    action="bash",
+                    permission_id="perm-desc",
+                    description=f"run pytest\nwith token {secret}",
+                ),
+                completed("Denied."),
+            ]
+        ]
+    )
+    with code_runtime(tmp_path, provider=provider) as (runtime, primary, _bus):
+        app = SageCodeApp(runtime, workspace=str(Path(tmp_path) / "workspace"))
+
+        async def scenario() -> None:
+            try:
+                async with app.run_test(size=(120, 36)) as pilot:
+                    await _submit(pilot, app, "test")
+                    await _wait_for(
+                        pilot, lambda: isinstance(app.screen, ApprovalScreen)
+                    )
+                    await pilot.pause(0.05)
+                    modal = app.screen
+                    assert isinstance(modal, ApprovalScreen)
+                    card_text = "\n".join(
+                        _render_text(child)
+                        for child in modal.query(".approval-value")
+                    )
+                    assert "run pytest with token" in card_text
+                    assert secret not in card_text
+                    assert "\nwith token" not in card_text
+                    await pilot.press("n")
+                    await _wait_for(
+                        pilot,
+                        lambda: not isinstance(app.screen, ApprovalScreen)
+                        and any(
+                            isinstance(child, ResultLine)
+                            for child in app.query_one("#transcript").children
+                        ),
+                    )
+                    await _wait_ready(pilot, app)
+                    assert primary.responded == [
+                        ("sess-opencode-1", "perm-desc", False)
+                    ]
+                    await _close_app(pilot, app)
+            finally:
+                app.shutdown_worker()
+
+        asyncio.run(scenario())
 
 
 def test_late_view_updates_are_ignored_after_quit(tmp_path: Path) -> None:

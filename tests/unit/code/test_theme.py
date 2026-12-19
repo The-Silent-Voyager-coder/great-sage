@@ -30,6 +30,7 @@ def test_plain_theme_uses_no_ansi_codes() -> None:
                 SimpleNamespace(
                     tool_name="delegated edit",
                     tool_id="permission.edit",
+                    description="edit C:/work/a.py",
                     risk_level="medium",
                     reason="requires approval",
                     arguments_preview='{"path": "C:/work/a.py"}',
@@ -46,6 +47,7 @@ def test_plain_theme_uses_no_ansi_codes() -> None:
     assert "opencode/muse#high" in banner
     assert "PERMISSION GATE" in text
     assert "delegated edit" in text
+    assert "request  edit C:/work/a.py" in text
     assert "COMMAND PALETTE" in text
 
 

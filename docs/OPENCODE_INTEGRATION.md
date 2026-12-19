@@ -236,6 +236,10 @@ not a second OpenCode integration:
   a normal Great Sage `ApprovalOutcome`: `y`/`yes` → `respond_permission(...,
   approved=True)`, everything else → denied. The terminal never replies
   `always`, and OpenCode's granular permissions remain the enforcement layer.
+  OpenCode's permission event message (its description of the requested
+  action, e.g. "run pytest") is redacted and bounded, carried as the
+  approval's `request` summary, and displayed in the card alongside the Great
+  Sage policy reason; it is untrusted display text and never enters events.
 - Progress text is the redacted `DELEGATION_PROGRESS` payload; prompts,
   assistant text, diffs, and secrets are never published in events. Ctrl+C
   requests manager cancellation and aborts the executor session.
@@ -248,13 +252,16 @@ not a second OpenCode integration:
   transcript with raised user panels, Markdown replies, notices, progress,
   bordered info panels, result lines, and an animated working spinner, plus a
   filled composer with inline metadata and a key-hint footer). Approvals are
-  modal one-shot `PERMISSION GATE` cards (focus defaults to Reject; `y` or
+  modal one-shot `PERMISSION GATE` cards (tool, executor `request` summary,
+  risk, policy reason, redacted details; focus defaults to Reject; `y` or
   Approve once approves, `n`/Esc/Enter reject, Ctrl+C cancels) — the terminal
-  never replies `always`. Non-TTY output, `TERM=dumb`, `--plain`,
-  `--no-color`, and `NO_COLOR` use the line-oriented Observatory output; if
-  Textual is unavailable the CLI falls back to it with a stderr warning. The
-  TUI is presentation only: Textual restores the terminal on exit, the
-  farewell prints afterward, and the app adds no parser, tool path, approval
-  authority, or persisted state. OpenCode's TUI is a Bun/SolidJS app and is
-  not embedded; Great Sage keeps its own sage/gold identity and borrows only
-  general layout conventions.
+  never replies `always`. Ctrl+C copies selected transcript or prompt text
+  (with a brief notice) when something is selected; otherwise it cancels the
+  running delegation or exits when idle. Non-TTY output, `TERM=dumb`,
+  `--plain`, `--no-color`, and `NO_COLOR` use the line-oriented Observatory
+  output; if Textual is unavailable the CLI falls back to it with a stderr
+  warning. The TUI is presentation only: Textual restores the terminal on
+  exit, the farewell prints afterward, and the app adds no parser, tool path,
+  approval authority, or persisted state. OpenCode's TUI is a Bun/SolidJS app
+  and is not embedded; Great Sage keeps its own sage/gold identity and borrows
+  only general layout conventions.

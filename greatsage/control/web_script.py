@@ -1889,6 +1889,9 @@ SCRIPT = r"""    const token = document.querySelector('meta[name="greatsage-toke
           head.appendChild(title);
           head.appendChild(text("span", item.risk_level, "risk"));
           card.appendChild(head);
+          if (item.description) {
+            card.appendChild(text("div", item.description, "muted"));
+          }
           card.appendChild(
             text("div", "Risk: " + (item.risk_level || "unknown") + " · " +
               (item.reason || "approval required"), "muted")

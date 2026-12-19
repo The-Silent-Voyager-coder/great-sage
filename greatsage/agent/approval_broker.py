@@ -28,6 +28,7 @@ from greatsage.tools.models import ApprovalOutcome, Tool, ToolRequest
 from greatsage.tools.redaction import redact_secrets
 
 _ARGUMENTS_PREVIEW_LIMIT = 2000
+_DESCRIPTION_LIMIT = 400
 
 
 @dataclass(frozen=True)
@@ -43,12 +44,14 @@ class PendingApproval:
     task_id: str | None = None
     session_id: str | None = None
     created_at: float = 0.0
+    description: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "request_id": self.request_id,
             "tool_id": self.tool_id,
             "tool_name": self.tool_name,
+            "description": self.description,
             "risk_level": self.risk_level,
             "reason": self.reason,
             "arguments_preview": self.arguments_preview,
@@ -151,6 +154,7 @@ def _pending_from_request(
         request_id=request.request_id,
         tool_id=request.tool_id,
         tool_name=str(getattr(tool, "name", request.tool_id)),
+        description=_description_text(getattr(tool, "description", "")),
         risk_level=risk_level,
         reason=str(reason or ""),
         arguments_preview=_arguments_preview(request.arguments),
@@ -158,6 +162,15 @@ def _pending_from_request(
         session_id=request.session_id,
         created_at=time.time(),
     )
+
+
+def _description_text(description: Any) -> str:
+    """Redact and bound an operator-facing action summary for display."""
+    raw = redact_secrets(str(description or "")) or ""
+    raw = " ".join(raw.split())
+    if len(raw) > _DESCRIPTION_LIMIT:
+        return raw[:_DESCRIPTION_LIMIT] + "... [truncated]"
+    return raw
 
 
 def _arguments_preview(arguments: dict[str, Any]) -> str:

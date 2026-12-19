@@ -106,6 +106,11 @@ def test_dashboard_renders_subsystem_health_and_pending_badge() -> None:
     assert "approvalsBadge.hidden = pending === 0" in INDEX_HTML
 
 
+def test_dashboard_approval_cards_show_request_description() -> None:
+    assert "if (item.description) {" in INDEX_HTML
+    assert 'card.appendChild(text("div", item.description, "muted"));' in INDEX_HTML
+
+
 def test_dashboard_errors_are_transient_and_do_not_stick() -> None:
     assert "function showError(message)" in INDEX_HTML
     assert "clearTimeout(errorTimer)" in INDEX_HTML

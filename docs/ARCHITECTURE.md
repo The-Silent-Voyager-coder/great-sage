@@ -725,12 +725,15 @@ prompt → DelegationRequest → DelegationService.delegate → DelegationManage
   palette · Enter send`; busy mode swaps to `Ctrl+C cancel`), with
   `policy gates active` on the right. `Ctrl+P` opens Textual's command
   palette with built-in actions plus `Code:` commands that simply submit the
-  existing slash commands. Approval gates are modal cards over a dimmed
-  screen: tool, risk, reason, redacted details preview, a one-shot warning,
-  and Reject / Approve once buttons with focus defaulting to Reject (`y`
-  approves once, `n`/Esc reject, Enter on the default button rejects,
-  Ctrl+C cancels the delegation). Textual restores the terminal on exit and
-  the farewell prints afterward.
+  existing slash commands. Ctrl+C copies selected transcript or prompt text
+  to the terminal clipboard (clearing the transcript highlight and showing a
+  brief notice); with nothing selected it cancels a running delegation, or
+  quits when idle. Approval gates are modal cards over a dimmed screen: tool,
+  executor `request` summary, risk, reason, redacted details preview, a
+  one-shot warning, and Reject / Approve once buttons with focus defaulting to
+  Reject (`y` approves once, `n`/Esc reject, Enter on the default button
+  rejects, Ctrl+C cancels the delegation). Textual restores the terminal on
+  exit and the farewell prints afterward.
 - Mode selection: non-TTY streams, `TERM=dumb`, `--plain`, `--no-color`, and
   `NO_COLOR` use the line-oriented Observatory output (fixed sage/gold ANSI
   when stdout is a TTY, plain text otherwise/both `--no-color` and

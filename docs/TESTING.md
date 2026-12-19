@@ -660,9 +660,17 @@ Coverage:
   panels, `/new` reset to home, command palette `Code:` commands, modal
   approval default focus and all decisions (`y`, Enter, `n`, Esc, buttons,
   unknown key staying open), independent one-shot permissions, Ctrl+C on a
-  pending gate cancelling and recovering, notice/error panels, resumed
-  transcript rendering, idle Ctrl+C quitting, late view updates ignored after
-  quit, and `run_code_tui` farewell/error propagation.
+  pending gate cancelling and recovering, redacted/bounded executor request
+  descriptions in the approval card, Ctrl+C copying selected transcript text
+  or prompt text (then cancelling or quitting on the next press), Ctrl+C
+  copying a selection while busy without cancelling, notice/error panels,
+  resumed transcript rendering, idle Ctrl+C quitting, late view updates
+  ignored after quit, and `run_code_tui` farewell/error propagation.
+- Request summaries: `tests/unit/delegation/test_delegation_manager.py` proves
+  executor permission messages reach the approval provider redacted and
+  bounded with a fallback when absent (and never enter events), while
+  `tests/unit/agent/test_agent_approval_broker.py` covers broker re-redaction,
+  whitespace collapse, the 400-character bound, and `to_dict()` exposure.
 - `tests/unit/code/test_terminal.py`: shared terminal logic through the
   structured `CodeView` hooks (messages, working/result, approval snapshots,
   resumed transcript), plus the unchanged line-oriented banner/panel/slash
@@ -672,7 +680,7 @@ Coverage:
   stderr warning + fallback, argument validation, and saved-session resume.
 - All code-terminal tests are offline: scripted providers, temp SQLite, no
   real OpenCode server, no network, and no screen/microphone access.
-- Full suite after the Textual TUI (December 2026): 2,131 collected (2,128
+- Full suite after the Textual TUI (December 2026): 2,138 collected (2,135
   passed, 3 skipped); `ruff` + `mypy` clean at 186 source files; both shipped
   configs validate.
 - `tests/unit/configuration/test_loader.py`: repo-root `.env` parsing

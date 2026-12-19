@@ -320,6 +320,9 @@ class ApprovalScreen(ModalScreen[bool]):
         high_risk = "risk-high" if risk in ("high", "critical") else "risk-normal"
         tool_name = clean_terminal_text(pending.tool_name) or pending.tool_id
         tool_id = clean_terminal_text(pending.tool_id)
+        description = clean_terminal_text(
+            getattr(pending, "description", "") or ""
+        )
         reason = clean_terminal_text(pending.reason) or "(policy requires approval)"
         preview = clean_terminal_text(pending.arguments_preview)
         with VerticalScroll(id="approval-card", classes=high_risk):
@@ -340,6 +343,18 @@ class ApprovalScreen(ModalScreen[bool]):
                 action = Text(tool_name, style=f"bold {TEXT}")
                 action.append(f"  ({tool_id})", style=MUTED)
                 yield Static(action, classes="approval-value", markup=False)
+            if description:
+                with Horizontal(classes="approval-row"):
+                    yield Static(
+                        Text("request", style=FAINT),
+                        classes="approval-label",
+                        markup=False,
+                    )
+                    yield Static(
+                        Text(description, style=TEXT),
+                        classes="approval-value",
+                        markup=False,
+                    )
             with Horizontal(classes="approval-row"):
                 yield Static(Text("risk", style=FAINT), classes="approval-label", markup=False)
                 yield Static(

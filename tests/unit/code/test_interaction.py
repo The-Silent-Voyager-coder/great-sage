@@ -142,6 +142,7 @@ def test_inline_approval_yes_approves_once(tmp_path: Path) -> None:
         assert primary.responded == [("sess-opencode-1", "perm-yes", True)]
         assert "PERMISSION GATE" in text
         assert "delegated bash" in text
+        assert "request  run tests" in text
         assert "requires approval" in text
         assert "Approve this action?" in asks[0]
 

@@ -283,9 +283,16 @@ class ObservatoryTheme:
         lines = [
             f"action   {clean_terminal_text(pending.tool_name)} "
             f"({clean_terminal_text(pending.tool_id)})",
-            f"risk     {clean_terminal_text(pending.risk_level)}",
-            f"reason   {clean_terminal_text(pending.reason) or '(policy requires approval)'}",
         ]
+        description = clean_terminal_text(getattr(pending, "description", "") or "")
+        if description:
+            lines.append(f"request  {description}")
+        lines.extend(
+            [
+                f"risk     {clean_terminal_text(pending.risk_level)}",
+                f"reason   {clean_terminal_text(pending.reason) or '(policy requires approval)'}",
+            ]
+        )
         if pending.arguments_preview:
             lines.append(
                 f"details  {clean_terminal_text(pending.arguments_preview)}"

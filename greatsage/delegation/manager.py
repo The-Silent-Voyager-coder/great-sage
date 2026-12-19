@@ -688,7 +688,10 @@ class DelegationManager:
             # Phase 9: executor messages can echo secrets; audit keeps the
             # redacted form. `path` stays verbatim — approvers need the exact
             # target to decide.
-            description=redact_secrets((event.message or "")[:_PROGRESS_EVENT_MAX]) or None,
+            description=(
+                redact_secrets(event.message or "") or ""
+            )[:_PROGRESS_EVENT_MAX]
+            or None,
         )
         category, risk = _classify_permission(permission.action)
         arguments: dict[str, Any] = {}
@@ -697,7 +700,9 @@ class DelegationManager:
         tool = _SyntheticTool(
             id=f"permission.{permission.action}",
             name=f"delegated {permission.action}",
-            description="executor permission translated to Great Sage policy",
+            description=(
+                permission.description or f"delegated {permission.action} request"
+            ),
             version="1.0.0",
             risk_level=risk,
             category=category,

@@ -148,11 +148,12 @@ with `source="voice"` and `VoiceApprovalProvider`:
 - No approval provider + `ASK` decision → denied (fail-closed).
 - The CLI `--interactive` path uses `ApprovalBroker`
   (`greatsage/agent/approval_broker.py`): the agent runs in a worker thread,
-  the CLI presents each pending request (tool, risk, reason, redacted argument
-  preview), and `y`/`yes` approves while anything else denies. EOF and the
-  bounded wait deny; Ctrl+C rejects outstanding requests and cancels the run.
-  The broker exposes `pending()`/`approve()`/`reject()` for a future UI without
-  changing the tool pipeline or granting it any new authority.
+  the CLI presents each pending request (tool, redacted request summary,
+  risk, reason, redacted argument preview), and `y`/`yes` approves while
+  anything else denies. EOF and the bounded wait deny; Ctrl+C rejects
+  outstanding requests and cancels the run. The broker exposes
+  `pending()`/`approve()`/`reject()` for a future UI without changing the
+  tool pipeline or granting it any new authority.
 - The local control plane (`greatsage serve`) uses that same broker for its
   approve/reject buttons and starts agent runs through `AgentService.run`.
   Plan/task runs go through `TaskService.run`/`resume` with an explicit

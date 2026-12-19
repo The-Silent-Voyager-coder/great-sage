@@ -297,9 +297,10 @@ The agent loop never weakens the tool security pipeline:
 - **Interactive approvals are scoped to pending requests.** The CLI
   `--interactive` path uses `ApprovalBroker`; it only accepts decisions for
   request ids currently in its pending queue, exposes a redacted/bounded
-  argument preview, and consumes each decision once. EOF/timeout denies;
-  cancellation rejects outstanding requests. The broker grants no authority
-  of its own — the tool still runs only through `ToolService.execute`.
+  request summary and argument preview, and consumes each decision once.
+  EOF/timeout denies; cancellation rejects outstanding requests. The broker
+  grants no authority of its own — the tool still runs only through
+  `ToolService.execute`.
 - **Bounded by construction.** Step count, tool-call count, wall-clock,
   per-tool repeat count, cumulative output bytes, and loop detection are
   enforced with hard ceilings; runaway or repetitive behavior ends the run
@@ -486,13 +487,19 @@ The code terminal is a presentation front end, not a new authority:
   `DelegationManager` → `SecurityPolicy` → executor. The terminal never calls
   `ToolService`, MCP, or an executor tool itself.
 - **Approvals stay one-shot.** `ASK`-level executor permissions open a modal
-  `PERMISSION GATE` card (tool, risk, reason, redacted details preview) with
-  focus defaulting to Reject. Only an explicit `y`/`yes` or the Approve once
-  button approves that single pending request; `n`, Esc, Enter on the default
-  Reject button, and every other answer deny. Unknown keys leave the gate
-  open, EOF/timeout deny, and Ctrl+C dismisses it as denied and requests
-  delegation cancellation. There is no "always allow", no remembered grant,
-  and `critical` tools never reach approval.
+  `PERMISSION GATE` card (tool, executor `request` summary, risk, reason,
+  redacted details preview) with focus defaulting to Reject. Only an explicit
+  `y`/`yes` or the Approve once button approves that single pending request;
+  `n`, Esc, Enter on the default Reject button, and every other answer deny.
+  Unknown keys leave the gate open, EOF/timeout deny, and Ctrl+C dismisses it
+  as denied and requests delegation cancellation. There is no "always allow",
+  no remembered grant, and `critical` tools never reach approval.
+- **Executor descriptions are display text, not authority.** The permission
+  event's message is redacted and bounded (200 characters) when it becomes
+  the approval's `request` summary; the broker re-redacts, collapses
+  whitespace, and bounds it to 400 characters for presenters. It is shown on
+  the approval card and in the plain/CLI approval output only — it is never
+  published in events or logs and cannot alter the policy decision.
 - **Multiple permissions are independent.** Each delegated permission gets a
   distinct approval request id, so a second permission in the same task is a
   fresh decision rather than a stale/decided id; a denial is still fed back
@@ -517,6 +524,9 @@ The code terminal is a presentation front end, not a new authority:
   existing `CodeTerminal`, structured view events arrive on the UI thread,
   and widgets render already-redacted/bounded text, selectable Markdown
   (links are display-only and never auto-opened), and modal approval buttons.
+  Ctrl+C copies only the operator's current selection to the local terminal
+  clipboard (OSC 52 via Textual), clears the transcript highlight, and shows
+  a character-count notice; with no selection it cancels or quits as before.
   Textual restores the terminal on exit; the app adds no parser, tool path,
   approval authority, or persisted state. The line-oriented fallback uses the
   same logic and security pipeline.
