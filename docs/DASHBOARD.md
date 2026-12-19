@@ -33,7 +33,7 @@ dashboard URL alone is not authority.
 | **Agent** | bounded agent run form, live timeline, grouped approvals, run history and filters | start a run, cancel, approve/reject |
 | **Plans** | deterministic draft plans, steps, risk, redacted argument previews | create a draft, approve, run |
 | **Tasks** | task history, merged step timeline (status, duration, redacted errors) | cancel, resume with explicit approval |
-| **Approvals** | only currently pending tool calls, with risk and redacted preview | approve or reject once |
+| **Approvals** | only currently pending tool calls, with risk, redacted request summary, and redacted preview | approve or reject once |
 | **Memory** | metadata-only list/search with type filter and semantic toggle | reveal, edit, add deliberately, delete with confirmation |
 | **System** | component/subsystem health, hardware, providers/models, tools, effective configuration, workspaces | refresh, scan a workspace |
 
@@ -90,8 +90,9 @@ is no daemon. Delegation can be cancelled but not started from the dashboard.
   dashboard cannot call a tool directly, and Chat is tool-free by contract
   (`AIRequest.tools=None`, no ToolService/MCP/approval path). Agent runs and
   Chat are separate: tool use requires the Agent view or an MCP client.
-- **Approvals are pending-only.** Stale request ids are rejected, argument
-  previews are redacted and bounded, and critical tools remain denied.
+- **Approvals are pending-only.** Stale request ids are rejected, request
+  summaries and argument previews are redacted and bounded, and critical tools
+  remain denied.
 - **Sensors stay explicit.** The dashboard never opens the microphone and
   never captures the screen. Vision capture remains an ASK-gated CLI/agent
   action.

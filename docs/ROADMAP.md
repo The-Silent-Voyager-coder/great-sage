@@ -57,6 +57,7 @@
    tool-calling through the full security pipeline).
 4. **Recall gating** — memory decides for itself what to surface.
 5. **30-day stability** — nightly green, zero silent fallbacks.
+   ◐ day 1/30 logged 2026-12-19 (nightly green; daily 03:00 local check registered).
 
 ## Progress log
 
@@ -92,3 +93,4 @@
 | 2026-12-16 | **Trace and token accounting**: agent history schema v3 records provider-reported token counts and ordered `tool_ids`; `greatsage traces summary|suggest` reports deterministic outcome/latency/token aggregates ($0.00 zero-cost pricing note) and advisory routing/skill suggestions that never change config or routing. **Document ingestion**: `greatsage memory ingest PATH` chunks allowed-root text/code documents into provenance-tagged semantic memories with hash idempotence, soft-delete `--replace`, and no content in events | This PR |
 | 2026-12-16 | **Perception breadth + setup**: multi-monitor capture (`monitor` = primary/all/N, screen-offset region centers), larger bounded captures (1600x1000, 6 MiB), and local Windows OCR via `vision.ocr` (stored BMP, SAFE) and `vision.read` (capture+OCR, ASK-gated) with secret redaction and no pixels/text in events; `greatsage doctor` read-only diagnostics and a `scripts/install-windows.ps1`/`.cmd` local installer (venv, editable install, config bootstrap, Desktop launchers) | This PR |
 | 2026-12-17 | **Maturity sweep**: voice engine/model names validated at config load; example YAML matches built-in defaults exactly (`tasks.*` marked legacy); control dashboard shows run token usage and ordered tool ids, memory embedding status with confirm-gated reindex, and the `skills` config summary; HUD reports embedding status; `nightly.py` logs to configured `core.data_dir`, counts consecutive calendar days, and rejects invalid input early; installer checks existing `.venv` Python >= 3.11; CI permissions/triggers and package metadata tightened | This PR |
+| 2026-12-19 | **Native code terminal + stability gate start**: `greatsage code` runs as a full-screen Textual app (themed chrome, selectable transcript/Markdown, slash commands, one-shot modal permission cards) while keeping the line-oriented fallback; approval cards show the executor's redacted, bounded request summary, and Ctrl+C copies selected transcript/prompt text before cancelling or quitting. `nightly.py` logged a green run (1/30 consecutive green days; daily 03:00 local check registered) | `598e5ee`, `94c934e` |

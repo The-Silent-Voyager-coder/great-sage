@@ -1,9 +1,8 @@
 # Dashboard UI Plan & Progress
 
 > Working plan for the browser control plane (`greatsage serve`).
-> Branch: `feat/glass-observatory` · Phases 1–7 merged (PR #37–#47) ·
-> Phase 8 implemented on the branch (pending final merge to `main`).
-> Last updated: 2026-12-17.
+> Branch: `feat/glass-observatory` · Phases 1–8 merged (PR #37–#49).
+> Last updated: 2026-12-19.
 
 Legend: `[x]` done · `[~]` in progress · `[ ]` not started · `[!]` needs a decision.
 
@@ -215,7 +214,7 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` not started · `[!]` needs a de
 - [x] Full suite green (1,484 passed, 3 skipped); ruff, mypy, and pip check
       clean.
 
-## Phase 8 — Observatory redesign (implemented, pending merge)
+## Phase 8 — Observatory redesign (merged)
 
 Visual direction: “Sage’s Observatory” — near-black green/teal atmosphere,
 sage and old-gold accents, serif display type, layered glass, and an
@@ -245,9 +244,9 @@ assets, build step, or new execution path.
       - Memory: stats, ledger list, and deliberate-save form kept intact.
       - System: component grid, scrollable tools/configuration, shared panels.
 - [ ] Add screenshot-based visual regression checks for both themes.
-- [ ] Final visual review, then merge to `main`.
+- [x] Final visual review and merge to `main` (PR #49, 2026-12-11).
 
-### Phase 8 verification (current)
+### Phase 8 verification
 
 - [x] Full suite green (1,519 passed, 3 skipped).
 - [x] `ruff check greatsage tests`, `mypy greatsage`, `pip check` clean.
