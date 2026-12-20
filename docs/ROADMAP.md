@@ -44,9 +44,11 @@
 
 1. **Eyes** — local VLM grounding: screenshot → coordinates, verified
    live (the CoC loop plays a full session on vision alone).
-   ✅ demonstrated live 2026-10-17 (real GDI capture → local `moondream`
-   grounding through the bounded vision pipeline, coordinates extracted;
-   the full CoC-session criterion stays open until the game loop runs).
+   ◐ capture + guarded click loop verified 2026-12-20 on a real Clash of
+   Clans window (17 pipeline tool calls, 8 verified clicks, clean close),
+   but local `moondream` grounding is too slow for play (30 s at 640×400;
+   1600×1000 timed out) and returned one out-of-frame region center — full
+   vision-only session gate stays open.
 2. **Always-on voice** — mic loop with wake-word + barge-in.
    ✅ built 2026-10-17 (`chat --always-on`: wake-gated loop with barge-in,
    `greatsage/voice/always_on.py`, offline-verified state machine/bounds);
@@ -58,7 +60,7 @@
    tool-calling through the full security pipeline).
 4. **Recall gating** — memory decides for itself what to surface.
 5. **30-day stability** — nightly green, zero silent fallbacks.
-   ◐ day 1/30 logged 2026-12-19 (nightly green; daily 03:00 local check registered).
+   ◐ day 2/30 logged 2026-12-20 (nightly green; daily 03:00 local check registered).
 
 ## Progress log
 
@@ -96,3 +98,4 @@
 | 2026-12-17 | **Maturity sweep**: voice engine/model names validated at config load; example YAML matches built-in defaults exactly (`tasks.*` marked legacy); control dashboard shows run token usage and ordered tool ids, memory embedding status with confirm-gated reindex, and the `skills` config summary; HUD reports embedding status; `nightly.py` logs to configured `core.data_dir`, counts consecutive calendar days, and rejects invalid input early; installer checks existing `.venv` Python >= 3.11; CI permissions/triggers and package metadata tightened | This PR |
 | 2026-12-19 | **Native code terminal + stability gate start**: `greatsage code` runs as a full-screen Textual app (themed chrome, selectable transcript/Markdown, slash commands, one-shot modal permission cards) while keeping the line-oriented fallback; approval cards show the executor's redacted, bounded request summary, and Ctrl+C copies selected transcript/prompt text before cancelling or quitting. `nightly.py` logged a green run (1/30 consecutive green days; daily 03:00 local check registered) | `598e5ee`, `94c934e` |
 | 2026-12-19 | **Operator microphone test passed**: live `greatsage chat --test-mic` on the default mic captured speech at peak RMS 852 (“Mic OK — levels look good”), closing the open operator item on the always-on voice gate | local run |
+| 2026-12-20 | **Nightly green (2/30) + live vision-control smoke**: `nightly.py` passed config, tests, lint, and types (day 2/30). A bounded real Clash of Clans session loaded and ran 17 pipeline tool calls (GDI captures, one local `moondream` locate, 8 guarded `gui.click` actions with screen-change verification, all completed) before closing cleanly; local grounding remains too slow (30 s at 640×400; 1600×1000 timed out) and returned an out-of-frame region center, so the full vision-only session gate stays open | local run |
