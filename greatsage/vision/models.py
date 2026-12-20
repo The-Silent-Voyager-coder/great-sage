@@ -8,6 +8,7 @@ real screen content.
 
 from __future__ import annotations
 
+import math
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -16,6 +17,8 @@ from pathlib import Path
 from typing import Any
 
 from greatsage.exceptions import VisionValidationError
+
+_UNIT_EPSILON = 1e-6
 
 
 class VisionBackend(StrEnum):
@@ -121,8 +124,16 @@ class VisionRegion:
             ("width", self.width),
             ("height", self.height),
         ):
-            if not 0.0 <= value <= 1.0:
+            if not math.isfinite(value) or not 0.0 <= value <= 1.0:
                 raise VisionValidationError(f"region {name} must be in 0..1, got {value}")
+        if self.x + self.width > 1.0 + _UNIT_EPSILON:
+            raise VisionValidationError(
+                f"region extends past right edge: x+width={self.x + self.width}"
+            )
+        if self.y + self.height > 1.0 + _UNIT_EPSILON:
+            raise VisionValidationError(
+                f"region extends past bottom edge: y+height={self.y + self.height}"
+            )
         if not 0.0 <= self.confidence <= 1.0:
             raise VisionValidationError(f"region confidence must be in 0..1, got {self.confidence}")
 

@@ -187,7 +187,7 @@ def test_ollama_describe_accepts_box_shapes(fake_server) -> None:
 def test_ollama_describe_accepts_top_level_region_array(fake_server) -> None:
     # moondream's most consistent shape on UI frames: a bare JSON array of
     # flat region objects, no summary wrapper.
-    content = '[{"label": "", "x": 0.12, "y": 0.73, "width": 1.0, "height": 0.86}]'
+    content = '[{"label": "", "x": 0.12, "y": 0.73, "width": 0.5, "height": 0.2}]'
     fake_server.route("POST", "/api/chat", 200, {"message": {"content": content}})
     grounding = OllamaGrounding(base_url=fake_server.url)
     desc = grounding.describe(new_capture_id(), 64, 40, image=encode_bmp(64, 40))
@@ -197,6 +197,42 @@ def test_ollama_describe_accepts_top_level_region_array(fake_server) -> None:
     assert (region.x, region.y) == (0.12, 0.73)
     # summary falls back to the raw (parseable-but-descriptionless) reply
     assert desc.summary.startswith("[ollama:moondream]")
+
+
+def test_ollama_describe_drops_region_extending_past_frame(fake_server) -> None:
+    # Regression: moondream once returned y=0.65, height=0.87 on a 640x400
+    # frame, producing center_y=434 past the bottom edge. Individual values
+    # are in 0..1, so the combined extent must be validated too.
+    content = '[{"label": "off-frame", "x": 0.12, "y": 0.65, "width": 0.86, "height": 0.87}]'
+    fake_server.route("POST", "/api/chat", 200, {"message": {"content": content}})
+    grounding = OllamaGrounding(base_url=fake_server.url)
+    desc = grounding.describe(new_capture_id(), 640, 400, image=encode_bmp(64, 40))
+    assert desc.regions == ()  # dropped, never clamped into a false coordinate
+
+
+def test_ollama_describe_drops_flat_region_with_overflowing_width(fake_server) -> None:
+    content = (
+        '{"summary": "screen", "regions": ['
+        '{"label": "too wide", "x": 0.6, "y": 0.1, "width": 0.5, "height": 0.2},'
+        '{"label": "fits", "x": 0.6, "y": 0.1, "width": 0.4, "height": 0.2}]}'
+    )
+    fake_server.route("POST", "/api/chat", 200, {"message": {"content": content}})
+    grounding = OllamaGrounding(base_url=fake_server.url)
+    desc = grounding.describe(new_capture_id(), 160, 100, image=encode_bmp(64, 40))
+    assert [region.label for region in desc.regions] == ["fits"]
+    assert 0 <= desc.regions[0].x + desc.regions[0].width / 2 <= 1
+    assert 0 <= desc.regions[0].y + desc.regions[0].height / 2 <= 1
+
+
+def test_ollama_describe_drops_box_region_extending_past_frame(fake_server) -> None:
+    content = (
+        '{"summary": "screen", "regions": ['
+        '{"label": "offset", "x": 0.9, "y": 0.1, "regions": [0.0, 0.1, 0.5, 0.2]}]}'
+    )
+    fake_server.route("POST", "/api/chat", 200, {"message": {"content": content}})
+    grounding = OllamaGrounding(base_url=fake_server.url)
+    desc = grounding.describe(new_capture_id(), 160, 100, image=encode_bmp(64, 40))
+    assert desc.regions == ()
 
 
 def test_ollama_describe_accepts_bare_region_object(fake_server) -> None:

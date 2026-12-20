@@ -77,8 +77,13 @@ def test_capture_from_dict_rejects_garbage() -> None:
 
 def test_region_bounds() -> None:
     VisionRegion(label="a", x=0.0, y=0.0, width=1.0, height=1.0, confidence=0.0).validate()
+    VisionRegion(label="edge", x=0.5, y=0.5, width=0.5, height=0.5, confidence=0.5).validate()
     with pytest.raises(VisionValidationError):
         VisionRegion(label="a", x=1.5, y=0.0, width=0.5, height=0.5, confidence=0.0).validate()
+    with pytest.raises(VisionValidationError):
+        VisionRegion(label="wide", x=0.6, y=0.0, width=0.5, height=0.5, confidence=0.0).validate()
+    with pytest.raises(VisionValidationError):
+        VisionRegion(label="tall", x=0.0, y=0.9, width=0.5, height=0.2, confidence=0.0).validate()
     with pytest.raises(VisionValidationError):
         VisionRegion(label="", x=0.0, y=0.0, width=0.5, height=0.5, confidence=0.0).validate()
 

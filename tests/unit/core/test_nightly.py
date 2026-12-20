@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import importlib.util
 import json
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import ModuleType
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -104,3 +105,62 @@ def test_run_suite_has_expected_checks(name: str, monkeypatch: pytest.MonkeyPatc
     assert result["passed"] is True
     assert [call[0] for call in calls] == ["config", "tests", "lint", "types"]
     assert any(name == "config" for name, _ in calls)
+
+
+def test_consecutive_greens_use_local_calendar_days(tmp_path: Path) -> None:
+    nightly = _load_nightly()
+    tz = ZoneInfo("Asia/Kolkata")
+    log = tmp_path / "stability.jsonl"
+    _write_log(
+        log,
+        [
+            # 2026-12-20 11:27 IST
+            {"timestamp": "2026-12-20T05:57:00+00:00", "passed": True},
+            # 2026-12-21 03:00 IST (the scheduled local 03:00 slot)
+            {"timestamp": "2026-12-20T21:30:00+00:00", "passed": True},
+        ],
+    )
+    assert nightly.count_consecutive_greens(log, today=date(2026, 12, 21), tz=tz) == 2
+    assert nightly.day_is_green(log, today=date(2026, 12, 21), tz=tz)
+    # The same log under UTC puts both runs on 2026-12-20, so no Dec 21 green.
+    assert nightly.count_consecutive_greens(log, today=date(2026, 12, 21)) == 0
+    assert not nightly.day_is_green(log, today=date(2026, 12, 21))
+
+
+def test_day_is_green_requires_all_runs_passed(tmp_path: Path) -> None:
+    nightly = _load_nightly()
+    tz = ZoneInfo("Asia/Kolkata")
+    log = tmp_path / "stability.jsonl"
+    _write_log(
+        log,
+        [
+            {"timestamp": "2026-12-20T05:57:00+00:00", "passed": True},
+            {"timestamp": "2026-12-20T08:00:00+00:00", "passed": False},
+        ],
+    )
+    assert not nightly.day_is_green(log, today=date(2026, 12, 20), tz=tz)
+
+
+def test_if_needed_skips_when_today_already_green(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    nightly = _load_nightly()
+    data_dir = tmp_path / "sage-data"
+    config = tmp_path / "nightly.yaml"
+    config.write_text(
+        f'core:\n  data_dir: "{data_dir.as_posix()}"\n', encoding="utf-8"
+    )
+    tz = ZoneInfo("Asia/Kolkata")
+    log = data_dir / "stability-log.jsonl"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    _write_log(
+        log,
+        [{"timestamp": datetime.now(UTC).isoformat(), "passed": True}],
+    )
+    called: list[bool] = []
+    monkeypatch.setattr(
+        nightly, "run_suite", lambda *args, **kwargs: called.append(True) or {}
+    )
+    assert nightly.main(["--config", str(config), "--if-needed"]) == 0
+    assert called == []
+    assert nightly.day_is_green(log, tz=tz)

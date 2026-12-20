@@ -69,6 +69,8 @@ def test_windows_ocr_recognize_normalizes_and_redacts(monkeypatch) -> None:
             },
             {"text": "", "x": 0, "y": 0, "width": 10, "height": 10},
             {"text": "bad box", "x": 0, "y": 0, "width": 0, "height": 10},
+            {"text": "past right edge", "x": 180, "y": 0, "width": 50, "height": 10},
+            {"text": "past bottom edge", "x": 0, "y": 90, "width": 50, "height": 30},
         ],
     }
 

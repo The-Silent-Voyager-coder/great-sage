@@ -137,6 +137,14 @@ class OcrLine:
                 raise VisionValidationError(f"OCR line {name} must be in 0..1, got {value}")
         if self.width <= 0.0 or self.height <= 0.0:
             raise VisionValidationError("OCR line width/height must be positive")
+        if self.x + self.width > 1.0 + 1e-6:
+            raise VisionValidationError(
+                f"OCR line extends past right edge: x+width={self.x + self.width}"
+            )
+        if self.y + self.height > 1.0 + 1e-6:
+            raise VisionValidationError(
+                f"OCR line extends past bottom edge: y+height={self.y + self.height}"
+            )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -358,7 +366,10 @@ class WindowsOcr(OcrBackend):
             )
             if line.width <= 0.0 or line.height <= 0.0:
                 continue
-            line.validate()
+            try:
+                line.validate()
+            except VisionValidationError:
+                continue
             separator = 1 if parts else 0
             if used + separator + len(text) > char_cap:
                 truncated = True

@@ -17,10 +17,10 @@ Trigger — ALL of these hold on a clean run:
 1. **Eyes**: local VLM grounding — screenshot → coordinates verified live
    (the CoC loop plays a full session start-to-finish on vision alone).
    ◐ GDI capture + guarded click loop verified 2026-12-20 on a real Clash
-   of Clans window (17 pipeline tool calls, 8 verified clicks, clean close);
-   local `moondream` grounding remains too slow for play (30 s at 640×400;
-   1600×1000 timed out) and returned one out-of-frame region center — full
-   session gate open.
+   of Clans window (17 pipeline tool calls, 8 verified clicks, clean close).
+   Out-of-frame region/OCR bounds dropped with regression tests and Ollama
+   moved to CUDA (was CPU-only since Dec 8): live `moondream` ~1.7 s at
+   640×400, ~4.9 s at 1536×960 — full session gate open pending replay.
 2. **Always-on voice**: mic loop with wake-word + barge-in on this machine
    (loop and launchers built; operator microphone test passed 2026-12-19 —
    peak RMS 852 on the default mic).
@@ -31,8 +31,9 @@ Trigger — ALL of these hold on a clean run:
 4. **Recall gating**: coverage-gated memory retrieval decides what to surface
    (shipped in `MemoryService.recall` for chat/agent context).
 5. **30-day stability**: nightly suite green for 30 consecutive days,
-   zero silent fallbacks added (`nightly.py` logs calendar-day runs;
-   day 2/30 green on 2026-12-20).
+   zero silent fallbacks added (`nightly.py` logs local calendar-day runs
+   via `core.timezone`; day 2/30 green on 2026-12-20; scheduled task has
+   03:00 wake + midday/evening/logon `--if-needed` catch-ups).
 
 On promotion: persona shifts from report-style to counsel — Raphael
 *advises*, including telling the operator "no".

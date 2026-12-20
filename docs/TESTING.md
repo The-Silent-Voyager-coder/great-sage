@@ -687,3 +687,23 @@ Coverage:
   (comments, quotes, `export`, invalid keys) and loading into the ambient
   environment without overriding existing process variables; explicit
   `environ` mappings stay hermetic.
+
+## 6w. Vision bounds + local-day stability baseline
+
+- `tests/unit/vision/test_vision_models.py`: regions must fit inside the
+  frame (`x+width <= 1`, `y+height <= 1`) and stay finite.
+- `tests/unit/vision/test_grounding.py`: flat and box regions extending past
+  the right/bottom edge are dropped, never clamped (including the observed
+  `moondream` `y=0.65, height=0.87` case); `test_ocr.py` drops out-of-frame
+  OCR lines from Windows OCR output.
+- `tests/unit/core/test_nightly.py`: streak days are counted in the
+  configured `core.timezone` (03:00 IST runs stay on their local date),
+  every run for a day must pass, and `--if-needed` exits 0 without invoking
+  the suite when today's local day is already green.
+- `tzdata` is a declared runtime dependency so stdlib `zoneinfo` resolves
+  `core.timezone` on Windows; scheduled task `Great Sage Nightly` now has
+  03:00 (WakeToRun), 12:30, 20:00, and AtLogon triggers with `--if-needed`;
+  a manual `Start-ScheduledTask` run returned 0.
+- Live local grounding after restarting Ollama onto CUDA: synthetic 640×400
+  and 1536×960 frames grounded in ~1.7 s / ~4.9 s (`size_vram` ~1.2 GB),
+  versus ~30 s / timeout on the previous CPU-only server.

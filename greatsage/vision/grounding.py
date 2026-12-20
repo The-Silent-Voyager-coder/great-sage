@@ -6,9 +6,9 @@ Two grounds, both local-first and zero-cost:
   `[stub-no-ocr]`; no OCR engine, no model inference, no network.
 - `OllamaGrounding` — real grounding through a local Ollama vision model
   (default `moondream`): the capture is converted to PNG (stdlib) and sent
-  with a bounded JSON prompt; returned regions are validated and clamped,
-  and a malformed reply degrades to a summary-only description (never
-  fabricated coordinates).
+  with a bounded JSON prompt; returned regions are validated and any box
+  extending past the frame is dropped, and a malformed reply degrades to a
+  summary-only description (never fabricated coordinates).
 
 `build_grounding()` picks the real ground when the model is locally
 present, otherwise the stub; `GREATSAGE_VISION_GROUNDING`
@@ -25,6 +25,7 @@ import os
 import struct
 import zlib
 
+from greatsage.exceptions import VisionValidationError
 from greatsage.intelligence import transport
 from greatsage.vision.limits import VisionLimits, default_limits
 from greatsage.vision.models import VisionBackend, VisionDescription, VisionRegion
@@ -272,6 +273,8 @@ def _region_box(item: dict) -> tuple[float, float, float, float] | None:
     width = _coerce_unit(item.get("width"))
     height = _coerce_unit(item.get("height"))
     if x is not None and y is not None and width is not None and height is not None:
+        if x + width > 1.0 + 1e-6 or y + height > 1.0 + 1e-6:
+            return None
         return (x, y, width, height)
     for key in ("regions", "bbox", "box"):
         candidate = item.get(key)
@@ -289,12 +292,15 @@ def _region_box(item: dict) -> tuple[float, float, float, float] | None:
                 and x2 > x1
                 and y2 > y1
             ):
-                return (
+                box = (
                     x1 if x is None else x,
                     y1 if y is None else y,
                     round(x2 - x1, 4),
                     round(y2 - y1, 4),
                 )
+                if box[0] + box[2] > 1.0 + 1e-6 or box[1] + box[3] > 1.0 + 1e-6:
+                    return None
+                return box
     return None
 
 
@@ -426,7 +432,14 @@ class OllamaGrounding:
                     height=box[3],
                     confidence=confidence if confidence is not None else 0.5,
                 )
-                region.validate()
+                try:
+                    region.validate()
+                except VisionValidationError:
+                    log.debug(
+                        "dropped invalid grounding region",
+                        extra={"component": "vision", "capture_id": capture_id},
+                    )
+                    continue
                 regions.append(region)
         if not summary_text:
             summary_text = raw_text.strip() or "(model returned no description)"

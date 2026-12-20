@@ -46,6 +46,9 @@ dependencies = [
     # (scrollable transcript, selectable text, Markdown, modals). Pure
     # presentation; no network, no telemetry, no authority.
     "textual>=8.0",
+    # IANA timezone database for stdlib `zoneinfo` on Windows (core.timezone
+    # in nightly calendar-day accounting and scheduler quiet hours).
+    "tzdata>=2024.1",
 ]
 
 [project.optional-dependencies]
