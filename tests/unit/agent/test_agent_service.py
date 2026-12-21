@@ -488,7 +488,10 @@ def test_prompts_cover_epistemic_honesty_and_intentions() -> None:
     assert "I don't know yet" in _AGENT_SYSTEM_NOTE
     assert "never act silently" in _AGENT_SYSTEM_NOTE
     assert "Separate what you observed" in SYSTEM_PROMPT
-    assert "I'd need to check" in SYSTEM_PROMPT
+    assert "You have no tools in this conversation" in SYSTEM_PROMPT
+    assert "cannot browse the web" in SYSTEM_PROMPT
+    assert "Never say you are checking" in SYSTEM_PROMPT
+    assert "I'd need to check" not in SYSTEM_PROMPT
     assert "Before acting" in VOICE_ACTION_NOTE
     assert "what you are about to do" in VOICE_ACTION_NOTE
 

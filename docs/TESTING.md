@@ -707,3 +707,15 @@ Coverage:
 - Live local grounding after restarting Ollama onto CUDA: synthetic 640×400
   and 1536×960 frames grounded in ~1.7 s / ~4.9 s (`size_vram` ~1.2 GB),
   versus ~30 s / timeout on the previous CPU-only server.
+
+## 6x. Tool-free chat honesty baseline
+
+- `tests/unit/chat/test_chat.py` and `tests/unit/agent/
+  test_agent_service.py` assert the chat system prompt states chat has no
+  tools, cannot browse or check live weather/news/prices/schedules, never
+  says it is checking, and never invents live facts; the earlier
+  "I'd need to check" example was removed because a live dashboard chat
+  echoed it and then claimed to check weather with fabricated values.
+- `tests/unit/control/test_control_chat.py` continues to assert dashboard
+  chat sends `AIRequest.tools=None` with `metadata.source="chat"`, so the
+  enforced boundary remains tool-free even if a model ignores the prompt.

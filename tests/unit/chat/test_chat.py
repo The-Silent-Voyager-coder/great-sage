@@ -137,6 +137,14 @@ class TestChatSessionInit:
         assert len(session._history) == 1
         assert session._history[0].role.value == "system"
         assert session._history[0].content == SYSTEM_PROMPT
+        # Regression: the old prompt offered "I'd need to check" as a fine
+        # answer, and a live model echoed it then claimed to check live
+        # weather with no tools. Chat must refuse live checks plainly.
+        assert "You have no tools in this conversation" in SYSTEM_PROMPT
+        assert "never invent live facts" in SYSTEM_PROMPT
+        assert "I'd need to check" not in SYSTEM_PROMPT
+        # The spoken note is only an extra system note for voice requests.
+        assert SPOKEN_STYLE_PROMPT not in SYSTEM_PROMPT
 
 
 class TestRMS:

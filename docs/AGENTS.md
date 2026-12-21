@@ -215,10 +215,17 @@ The chat, action-mode, and agent system notes ask the model to:
 
 - separate what it observed or was told from what it inferred or recommends,
   and say when something is a guess;
-- treat "I don't know yet" / "I'd need to check" as a real answer instead of
-  inventing facts;
 - flag risk plainly as a warning; and
 - state in one short sentence what it is about to do before calling a tool.
+
+Chat is explicitly tool-free in its system prompt: it has no tools, cannot
+browse, read files, run commands, or check live weather/news/prices/schedules,
+must not say it is checking or invent live facts, and should plainly direct
+computer actions to an agent run with permissioned tools. Agent system notes
+may still treat "I don't know yet" / "I'd need to check" as a real answer
+before deciding whether to call a tool. Chat prompt adherence is
+model-dependent; the tool-free `AIRequest.tools=None` contract is the
+enforced boundary (tested by chat regression tests).
 
 Intention records are written before execution: the orchestrator logs
 `agent.intention.planned` (per-step tool ids) and `agent.intention.tool_call`
