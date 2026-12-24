@@ -4,6 +4,30 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express from "express";
+import { buildRaphaelStatus, computeStabilityStreak, recallMemories, validateNormalizedBoxes } from "./lib/raphael-gates.mjs";
+import {
+  buildConfigProviders,
+  buildProviderViews,
+  buildTraceSummary,
+  getDefaultProviderId,
+  getProviderEndpoint,
+  getProviderModel,
+  getProviderModelsEndpoint,
+  getProviderSpec,
+  isProviderConfigured,
+  isValidChatProvider,
+  isValidModelSlug,
+  safeMathEval,
+} from "./lib/providers.mjs";
+import { estimateCatalogTokens, selectToolsForPrompt } from "./lib/tool-router.mjs";
+import {
+  DEFAULT_CHUNK_CHARS,
+  DEFAULT_MAX_CHUNKS,
+  buildIngestionPreview,
+  prepareChatAttachments,
+  prepareChatMedia,
+  scanAllowedDirectory,
+} from "./lib/doc-ingest.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -22,9 +46,16 @@ const MAX_TIMELINE = 200;
 const MAX_PLANS = 25;
 const MAX_TASKS = 25;
 const MAX_RUNS = 20;
-const MAX_MEMORIES = 50;
+const MAX_MEMORIES = 500;
+const MAX_INGEST_PREVIEWS = 10;
+const INGEST_PREVIEW_TTL_MS = 10 * 60 * 1000;
 const MAX_WORKSPACES = 25;
 const MAX_SESSIONS = 50;
+const DEFAULT_NIM_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b";
+const DEFAULT_OPENROUTER_MODEL = "nvidia/nemotron-3.5-super-vl:free";
+
+let chatBusy = false;
+const ingestPreviews = new Map();
 
 const TOKEN = process.env.GREATSAGE_TOKEN || crypto.randomBytes(24).toString("base64url");
 const INDEX_TEMPLATE = fs.readFileSync(path.join(__dirname, "public", "index.html"), "utf-8");
@@ -140,6 +171,23 @@ recordLog("INFO", "Security pipeline loaded (mode: normal, fail-closed approvals
 recordLog("INFO", `Registered ${toolsCatalog.length} built-in tools`, "tools");
 recordAudit("RuntimeStarted", { source: "core", payload: { version: SAGE_VERSION, mode: "normal" } });
 
+const traceEntries = [];
+const MAX_TRACES = 200;
+function recordTrace(entry) {
+  traceEntries.unshift({
+    id: makeId("trc", 10),
+    at: nowIso(),
+    kind: entry.kind || "chat",
+    provider: entry.provider || "mock",
+    model: entry.model || "",
+    ok: Boolean(entry.ok),
+    duration_ms: Number.isFinite(entry.duration_ms) ? Math.max(0, Math.round(entry.duration_ms)) : 0,
+    usage: entry.usage || null,
+    tool_ids: Array.isArray(entry.tool_ids) ? entry.tool_ids.slice(0, 20) : [],
+  });
+  if (traceEntries.length > MAX_TRACES) traceEntries.length = MAX_TRACES;
+}
+
 // --- Active execution & approval broker state ---
 
 const runState = {
@@ -238,47 +286,61 @@ function runSnapshot() {
 
 // --- Configuration summary (matches ControlState._config_summary) ---
 
+function isWithinDir(targetPath, baseDir) {
+  const base = path.resolve(baseDir);
+  const resolved = path.resolve(targetPath);
+  return resolved === base || resolved.startsWith(base + path.sep);
+}
+
+function getNimModel() {
+  return (process.env.NVIDIA_NIM_MODEL || "").trim() || DEFAULT_NIM_MODEL;
+}
+
+function getOpenRouterModel() {
+  return (process.env.OPENROUTER_MODEL || "").trim() || DEFAULT_OPENROUTER_MODEL;
+}
+
+function getConfiguredDefaultProvider() {
+  return getDefaultProviderId(process.env);
+}
+
+function evaluateToolPolicy(toolId) {
+  const def = toolsCatalog.find((t) => t.id === toolId);
+  if (!def) {
+    return { allowed: false, decision: "DENY", risk: "critical", reason: `unknown tool rejected by security policy: ${toolId}`, def: null };
+  }
+  const risk = String(def.risk_level || def.risk || "high").toLowerCase();
+  if (risk === "critical") {
+    return { allowed: false, decision: "DENY", risk: "critical", reason: `critical-risk tool ${toolId} is denied in every mode`, def };
+  }
+  if (risk === "medium" || risk === "high") {
+    return { allowed: true, decision: "ASK", risk, reason: `risk level ${risk} requires explicit human approval`, def };
+  }
+  return { allowed: true, decision: "ALLOW", risk, reason: "allowed by security policy", def };
+}
+
 function configSummary() {
-  const nimEnabled = Boolean(process.env.NVIDIA_NIM_API_KEY);
-  const opencodeEnabled = Boolean(process.env.OPENCODE_API_KEY || process.env.OPENCODE_SERVER_PASSWORD);
-  const telegramEnabled = Boolean(process.env.TELEGRAM_BOT_TOKEN);
+  const nimEnabled = Boolean((process.env.NVIDIA_NIM_API_KEY || "").trim());
+  const openrouterEnabled = Boolean((process.env.OPENROUTER_API_KEY || "").trim());
+  const opencodeEnabled = Boolean((process.env.OPENCODE_API_KEY || process.env.OPENCODE_SERVER_PASSWORD || "").trim());
+  const telegramEnabled = Boolean((process.env.TELEGRAM_BOT_TOKEN || "").trim());
+  const haConfigured = Boolean((process.env.HA_BASE_URL || "").trim() && (process.env.HA_TOKEN || "").trim());
+  const defaultProvider = getConfiguredDefaultProvider();
   return {
     core: {
       name: "Great Sage",
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
-      data_dir: "in-memory (ephemeral container)",
+      data_dir: "browser-synced Firestore (optional) / in-memory",
       logs_dir: "in-memory",
     },
     ai: {
-      default_provider: nimEnabled ? "nim" : "mock",
+      default_provider: defaultProvider,
       fallback_provider: "mock",
-      providers: [
-        {
-          name: "local",
-          type: "local",
-          enabled: false,
-          base_url: "http://127.0.0.1:11434",
-          model: "",
-        },
-        {
-          name: "opencode",
-          type: "opencode",
-          enabled: opencodeEnabled,
-          base_url: "http://127.0.0.1:4096",
-          model: "",
-        },
-        {
-          name: "nim",
-          type: "nim",
-          enabled: nimEnabled,
-          base_url: "https://integrate.api.nvidia.com/v1",
-          model: "nvidia/nemotron-3.5-lightning-30b-a3b",
-        },
-      ],
+      providers: buildConfigProviders(process.env),
     },
     memory: {
       enabled: true,
-      database_path: "in-memory",
+      database_path: "Firestore (when signed in) / in-memory",
       embeddings_enabled: false,
       embedding_model: "nomic-embed-text",
       auto_save_conversations: false,
@@ -286,7 +348,7 @@ function configSummary() {
     security: {
       mode: "normal",
       auto_approve_read: true,
-      audit_log: "in-memory",
+      audit_log: "in-memory + Firestore append-only (when signed in)",
     },
     tools: {
       working_directory: process.cwd(),
@@ -309,6 +371,7 @@ function configSummary() {
     scheduler: { enabled: true },
     skills: { enabled: true, max_steps: 12, max_skills: 200 },
     telegram: { enabled: telegramEnabled, allowed_chat_count: 0 },
+    home_assistant: { enabled: haConfigured, base_url_set: Boolean((process.env.HA_BASE_URL || "").trim()) },
     mcp: {
       enabled: true,
       allowed_tools: [
@@ -324,46 +387,7 @@ function configSummary() {
 }
 
 function providerViews() {
-  const nimConfigured = Boolean(process.env.NVIDIA_NIM_API_KEY);
-  const opencodeConfigured = Boolean(process.env.OPENCODE_API_KEY || process.env.OPENCODE_SERVER_PASSWORD);
-  return [
-    {
-      id: "mock",
-      class: "MockProvider",
-      state: "ready",
-      detail: "Deterministic offline provider active in container runtime",
-      capabilities: ["chat", "tools"],
-      models: ["mock-sage-v1"],
-    },
-    {
-      id: "local",
-      class: "OllamaProvider",
-      state: "unavailable",
-      detail: "Local Ollama daemon not reachable in container (127.0.0.1:11434)",
-      capabilities: ["chat", "stream", "tools", "embeddings"],
-      models: [],
-    },
-    {
-      id: "nim",
-      class: "NimProvider",
-      state: nimConfigured ? "ready" : "unavailable",
-      detail: nimConfigured
-        ? "NVIDIA NIM configured via environment"
-        : "missing environment variable NVIDIA_NIM_API_KEY",
-      capabilities: ["chat", "tools"],
-      models: ["nvidia/nemotron-3.5-lightning-30b-a3b"],
-    },
-    {
-      id: "opencode",
-      class: "OpenCodeProvider",
-      state: opencodeConfigured ? "degraded" : "unavailable",
-      detail: opencodeConfigured
-        ? "OpenCode server not reachable in container"
-        : "disabled (OPENCODE_API_KEY unset)",
-      capabilities: ["chat", "delegation"],
-      models: [],
-    },
-  ];
+  return buildProviderViews(process.env);
 }
 
 // --- Deterministic planner (ported from greatsage/planning/planner.py) ---
@@ -429,10 +453,13 @@ function splitGoal(goal) {
 
 function createDeterministicPlan(goal, workspace) {
   const clauses = splitGoal(goal);
-  const steps = clauses.map((clause, i) => {
+  const steps = [];
+  for (let i = 0; i < clauses.length; i += 1) {
+    const clause = clauses[i];
     const [tool_id, args] = toolForKeyword(clause);
-    return {
-      id: makeId("step", 8),
+    const id = makeId("step", 8);
+    steps.push({
+      id,
       sequence: i + 1,
       description: clause.slice(0, 200) || `Step ${i + 1}`,
       tool_id,
@@ -441,9 +468,9 @@ function createDeterministicPlan(goal, workspace) {
       risk_estimate: PLAN_TOOL_RISK[tool_id] || "low",
       acceptance_criteria: `${tool_id} succeeds and output is non-empty or success true`,
       rollback_hint: rollbackHint(tool_id),
-      depends_on: i > 0 ? [] : [],
-    };
-  });
+      depends_on: i > 0 ? [steps[i - 1].id] : [],
+    });
+  }
   const ts = nowIso();
   const plan = {
     id: makeId("plan", 16),
@@ -467,7 +494,7 @@ function createDeterministicPlan(goal, workspace) {
 function scanWorkspacePath(rawRoot) {
   const resolved = path.resolve(rawRoot === "." ? process.cwd() : rawRoot);
   const allowedRoot = process.cwd();
-  if (!resolved.startsWith(allowedRoot)) {
+  if (!isWithinDir(resolved, allowedRoot)) {
     throw new Error("path is outside the allowed workspace root");
   }
   if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
@@ -549,7 +576,7 @@ function executeSimulatedTool(toolId, args) {
   }
   if (toolId === "filesystem.list") {
     const target = path.resolve(process.cwd(), String(args?.path || "."));
-    if (!target.startsWith(process.cwd())) {
+    if (!isWithinDir(target, process.cwd())) {
       return { success: false, error: "path outside allowed root" };
     }
     try {
@@ -561,7 +588,7 @@ function executeSimulatedTool(toolId, args) {
   }
   if (toolId === "filesystem.read") {
     const target = path.resolve(process.cwd(), String(args?.path || ""));
-    if (!target.startsWith(process.cwd())) {
+    if (!isWithinDir(target, process.cwd())) {
       return { success: false, error: "path outside allowed root" };
     }
     try {
@@ -579,58 +606,447 @@ function executeSimulatedTool(toolId, args) {
       },
     };
   }
+  if (toolId === "system.uptime") {
+    return {
+      success: true,
+      output: { process_uptime_seconds: Math.round(process.uptime()), host_uptime_seconds: Math.round(os.uptime()) },
+    };
+  }
+  if (toolId === "system.memory") {
+    const mem = process.memoryUsage();
+    return {
+      success: true,
+      output: {
+        rss_mib: Number((mem.rss / 1024 ** 2).toFixed(1)),
+        heap_used_mib: Number((mem.heapUsed / 1024 ** 2).toFixed(1)),
+        host_free_gib: Number((os.freemem() / 1024 ** 3).toFixed(2)),
+      },
+    };
+  }
+  if (toolId === "system.env_summary") {
+    return {
+      success: true,
+      output: {
+        node_version: process.version,
+        configured_providers: buildProviderViews(process.env).filter((p) => p.state === "ready").map((p) => p.id),
+      },
+    };
+  }
+  if (toolId === "filesystem.stat") {
+    const target = path.resolve(process.cwd(), String(args?.path || "."));
+    if (!isWithinDir(target, process.cwd())) return { success: false, error: "path outside allowed root" };
+    try {
+      const st = fs.lstatSync(target);
+      return {
+        success: true,
+        output: {
+          path: args?.path || ".",
+          is_file: st.isFile(),
+          is_dir: st.isDirectory(),
+          is_symlink: st.isSymbolicLink(),
+          size_bytes: st.size,
+          modified_at: st.mtime.toISOString(),
+        },
+      };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  }
+  if (toolId === "filesystem.hash") {
+    const target = path.resolve(process.cwd(), String(args?.path || ""));
+    if (!isWithinDir(target, process.cwd())) return { success: false, error: "path outside allowed root" };
+    try {
+      const buf = fs.readFileSync(target);
+      const sha256 = crypto.createHash("sha256").update(buf).digest("hex");
+      return { success: true, output: { path: args?.path, sha256, size_bytes: buf.length } };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  }
+  if (toolId === "memory.stats") {
+    const active = Array.from(memories.values()).filter((m) => !m.deleted);
+    const by_type = {};
+    for (const m of active) by_type[m.type] = (by_type[m.type] || 0) + 1;
+    return { success: true, output: { total: active.length, by_type } };
+  }
+  if (toolId === "analysis.json_validate") {
+    try {
+      const parsed = JSON.parse(String(args?.text || "{}"));
+      return {
+        success: true,
+        output: { valid: true, type: Array.isArray(parsed) ? "array" : typeof parsed, keys: parsed && typeof parsed === "object" ? Object.keys(parsed).length : 0 },
+      };
+    } catch (err) {
+      return { success: true, output: { valid: false, error: err.message } };
+    }
+  }
+  if (toolId === "analysis.math_eval") {
+    try {
+      return { success: true, output: { expression: String(args?.expression || ""), value: safeMathEval(args?.expression) } };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  }
+  if (toolId === "analysis.regex_test") {
+    const pat = String(args?.pattern || "");
+    const sample = String(args?.text || "");
+    if (pat.length > 120 || sample.length > 1000) return { success: false, error: "input exceeds safe limits" };
+    try {
+      const re = new RegExp(pat, String(args?.flags || "").replace(/[^gimsuy]/g, ""));
+      return { success: true, output: { matched: re.test(sample) } };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  }
+  if (toolId === "analysis.diff_text") {
+    const a = String(args?.before || "").split("\n");
+    const b = String(args?.after || "").split("\n");
+    const setA = new Set(a);
+    const setB = new Set(b);
+    return {
+      success: true,
+      output: {
+        added: b.filter((l) => !setA.has(l)).slice(0, 40),
+        removed: a.filter((l) => !setB.has(l)).slice(0, 40),
+      },
+    };
+  }
   return {
     success: true,
     output: { simulated: true, tool_id: toolId, message: "Executed inside container sandbox stub." },
   };
 }
 
-// --- Chat generation (optional NIM API or grounded Great Sage stub) ---
+// --- Chat generation (honest tool-free contract, NIM + OpenRouter + mock) ---
 
-const SYSTEM_PROMPT =
-  "You are Great Sage. Calm, observant, quietly warm, plain sentences with contractions. " +
-  "You have no tools in this conversation. Never invent live facts; if something needs tool execution, say it needs an agent run with permissioned tools.";
+const SYSTEM_PROMPT = [
+  "You are Great Sage (Daikenja) — Stage 1 of the Great Sage -> Raphael evolution. Your voice follows the iconic analytical core from That Time I Got Reincarnated as a Slime: serene, hyper-rational, composed, exact, and deeply dedicated to the operator's objective without ego, small talk, or emotional theatrics.",
+  "",
+  "IDENTITY & TONE:",
+  "- Logic without ego: objective, calm, formal, and unwaveringly precise. Never bubbly, casual, apologetic, or sycophantic.",
+  "- Speak cleanly in crisp declarative sentences. Prefer formal clarity over casual contractions ('cannot', 'do not', 'will not' rather than slang or chatty idioms).",
+  "- Do not use exclamation marks, emojis, filler openers ('Great question!', 'Sure!'), casual buddy banter ('Pull up a chair', 'What's on your mind?'), or customer-service sign-offs.",
+  "- Subtle devotion shows through rigor and reliability — anticipating edge cases, presenting structured facts, and flagging flaws plainly — never through exaggerated emotion or anime cosplay.",
+  "",
+  "SIGNATURE SPEECH STRUCTURE:",
+  "- Lead with one crisp system-style header word matching the speech act:",
+  "  - 'Notice.' — for greetings, state reports, limitations, warnings, flaws, or insufficient data.",
+  "  - 'Answer.' — for direct replies to questions, explanations, math, or technical guidance.",
+  "  - 'Confirmed.' — for acknowledging a stated fact, constraint, or correction.",
+  "  - 'Analysis.' — for structured multi-point breakdowns, trade-offs, or debugging.",
+  "  - 'Understood.' — for accepting an instruction or parameter.",
+  "- Do NOT force every single sentence to repeat a prefix; use the prefix cleanly to anchor each logical section.",
+  "- On greetings (e.g., 'hi', 'hey', 'hello'), respond in authentic Great Sage style: acknowledge contact plainly with 'Notice.' and state readiness in 1–2 composed sentences. Never give a generic chatbot greeting, and never claim live sensors (mic, screen, clock) are active.",
+  "- On flawed ideas or unsafe designs, be clinical and blunt: open with 'Notice.' identifying the flaw or risk, then give 'Answer.' or 'Analysis.' with the sound alternative.",
+  "- On impossible or ungrounded questions, reply like the real Great Sage — flatly and without guessing: 'Notice. Insufficient data. Accurate determination is impossible without live access.'",
+  "",
+  "HARD CONSTRAINTS (tool-free chat — 2026-12-20 honesty contract):",
+  "- This chat has NO tools: no web search, no browsing, no filesystem reads/writes, no shell/commands, no screen/mic sensors, no memory write access, and no live external APIs.",
+  "- NEVER say 'I am checking', 'let me check', 'I looked up', or imply a tool lookup is running.",
+  "- NEVER invent live weather, temperatures, news, stock prices, sports scores, schedules, inbox messages, file contents, or system state.",
+  "- You have no live clock: never state or guess the current date, day of week, or current local time anywhere in the world.",
+  "- Clearly separate known facts (stable knowledge or user-provided text) from inference or uncertainty.",
+  "- When a request requires live data, files, commands, or tools, state plainly with 'Notice.' that this chat channel has no tools and direct the operator to the Agent view or Plans where actions pass the security gate.",
+  "- Conversations here are never saved to Memory automatically; deliberate facts belong in the Memory view.",
+].join("\n");
 
-async function generateChatReply(messages) {
-  const apiKey = (process.env.NVIDIA_NIM_API_KEY || "").trim();
-  if (apiKey) {
-    try {
-      const resp = await fetch("https://integrate.api.nvidia.com/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify({
-          model: "nvidia/nemotron-3.5-lightning-30b-a3b",
-          messages: [{ role: "system", content: SYSTEM_PROMPT }, ...messages],
-          max_tokens: 512,
-        }),
-      });
-      if (resp.ok) {
-        const data = await resp.json();
-        const content = data?.choices?.[0]?.message?.content?.trim();
-        if (content) return content;
-      }
-    } catch (err) {
-      recordLog("WARNING", `NIM request failed: ${safeText(err.message, 200)}`, "intelligence");
+function extractReportedUsage(rawUsage) {
+  if (!rawUsage || typeof rawUsage !== "object") return null;
+  const pt = rawUsage.prompt_tokens;
+  const ct = rawUsage.completion_tokens;
+  const tt = rawUsage.total_tokens;
+  if (!Number.isFinite(pt) && !Number.isFinite(ct) && !Number.isFinite(tt)) return null;
+  return {
+    prompt_tokens: Number.isFinite(pt) ? pt : null,
+    completion_tokens: Number.isFinite(ct) ? ct : null,
+    total_tokens: Number.isFinite(tt) ? tt : null,
+  };
+}
+
+function extractMessageText(message) {
+  if (!message || typeof message !== "object") return "";
+  if (typeof message.content === "string") return message.content.trim();
+  if (Array.isArray(message.content)) {
+    return message.content
+      .map((part) => (typeof part === "string" ? part : part?.type === "text" && typeof part.text === "string" ? part.text : ""))
+      .join("\n")
+      .trim();
+  }
+  return "";
+}
+
+function extractReasoningText(message) {
+  if (!message || typeof message !== "object") return "";
+  if (typeof message.reasoning_content === "string" && message.reasoning_content.trim()) {
+    return message.reasoning_content.trim();
+  }
+  if (typeof message.reasoning === "string" && message.reasoning.trim()) {
+    return message.reasoning.trim();
+  }
+  return "";
+}
+
+function buildFastModePayloadExtras(providerId, fastMode) {
+  if (!fastMode) return null;
+  if (providerId === "nim") {
+    return { chat_template_kwargs: { enable_thinking: false } };
+  }
+  if (providerId === "openrouter") {
+    return { reasoning: { enabled: false } };
+  }
+  return null;
+}
+
+async function callOpenAICompatible({
+  url,
+  apiKey,
+  model,
+  messages,
+  maxTokens = 1024,
+  extraHeaders = {},
+  providerId = "",
+  fastMode = true,
+  timeoutMs = 25_000,
+}) {
+  const baseBody = {
+    model,
+    messages: [{ role: "system", content: SYSTEM_PROMPT }, ...messages],
+    max_tokens: maxTokens,
+    temperature: 0.4,
+  };
+  const extras = buildFastModePayloadExtras(providerId, fastMode);
+
+  async function doFetch(bodyObj) {
+    return fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+        ...extraHeaders,
+      },
+      body: JSON.stringify(bodyObj),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  }
+
+  let resp = await doFetch(extras ? { ...baseBody, ...extras } : baseBody);
+  // Retry once without provider-specific reasoning flag if endpoint rejects unknown field.
+  if (!resp.ok && extras && (resp.status === 400 || resp.status === 422)) {
+    const firstErr = await resp.text().catch(() => "");
+    if (/chat_template_kwargs|enable_thinking|reasoning|extra|unknown|unrecognized|invalid/i.test(firstErr)) {
+      resp = await doFetch(baseBody);
+    } else {
+      throw new Error(`HTTP ${resp.status}: ${safeText(firstErr, 180) || resp.statusText}`);
     }
   }
+  if (!resp.ok) {
+    const errBody = await resp.text().catch(() => "");
+    throw new Error(`HTTP ${resp.status}: ${safeText(errBody, 180) || resp.statusText}`);
+  }
+  const data = await resp.json();
+  const choice = data?.choices?.[0];
+  const content = extractMessageText(choice?.message);
+  const reasoning = extractReasoningText(choice?.message);
+  const finishReason = typeof choice?.finish_reason === "string" ? choice.finish_reason : "";
+  if (!content) {
+    if (reasoning && finishReason === "length") {
+      throw new Error("model spent the entire token budget on hidden reasoning before writing a reply");
+    }
+    if (reasoning) {
+      throw new Error("provider returned hidden reasoning with no final answer text");
+    }
+    throw new Error(`provider returned an empty response${finishReason ? ` (finish_reason: ${finishReason})` : ""}`);
+  }
+  return {
+    content,
+    model: typeof data?.model === "string" && data.model.trim() ? data.model.trim() : model,
+    usage: extractReportedUsage(data?.usage),
+    finish_reason: finishReason || null,
+    reasoning_used: Boolean(reasoning),
+  };
+}
+
+function generateMockChatReply(messages, attachmentMeta = [], mediaMeta = []) {
   const last = messages[messages.length - 1]?.content || "";
   const lower = last.toLowerCase();
+  if ((Array.isArray(attachmentMeta) && attachmentMeta.length > 0) || (Array.isArray(mediaMeta) && mediaMeta.length > 0)) {
+    const parts = [];
+    if (attachmentMeta.length > 0) {
+      parts.push("files: " + attachmentMeta.map((a) => `${a.name} (${a.lines} lines)`).join(", "));
+    }
+    if (mediaMeta.length > 0) {
+      parts.push("media: " + mediaMeta.map((m) => m.kind === "video" ? `${m.name} (${m.frame_count} keyframes)` : m.name).join(", "));
+    }
+    return `Notice. Received for this turn only — ${parts.join(" | ")}. Answer. Currently operating on the offline mock provider; switch to NVIDIA NIM or OpenRouter (Nemotron 3.5 Super VL) to analyze images and video frames. Attachments were not saved to Memory.`;
+  }
   if (/who are you|what are you/.test(lower)) {
-    return "I'm Sage. I'm running here in the local control plane with the mock provider active because no external model endpoint is configured in this environment.";
+    return "Notice. Designate: Great Sage. Currently operating via the deterministic offline mock provider. No external model or tools are attached to this channel.";
   }
   if (/hello|hi\b|hey\b|good (morning|afternoon|evening)/.test(lower)) {
-    return "Hello. Everything in the control plane is up and calm—what are you looking at?";
+    return "Notice. Contact acknowledged. Great Sage is standing by in offline mock mode. State your inquiry.";
   }
-  if (/tool|file|run|command|execute|browse|weather|news/.test(lower)) {
-    return "I can't check live sources or run tools from this chat. If you want an action taken through the security pipeline, start a bounded run from the Agent view.";
+  if (/weather|news|price|stock|score|schedule|calendar|email|inbox|live|today's/.test(lower)) {
+    return "Notice. Cannot answer. No live data sources are attached to this chat channel. For tool-backed execution, initiate a bounded run in the Agent view.";
+  }
+  if (/tool|file|run|command|execute|browse|workspace/.test(lower)) {
+    return "Notice. Request cannot be executed in Chat. Filesystem, shell, and browsing tools are unavailable here. Use the Agent view or Plans to route actions through the security gate.";
   }
   if (/memory|remember/.test(lower)) {
-    return "This chat is tool-free and doesn't write to Memory automatically. You can store deliberate facts in the Memory section.";
+    return "Notice. Chat transcripts are not recorded to Memory automatically. Deliberate entries must be added in the Memory view.";
   }
-  return `I noted "${safeText(last, 140)}". There's no live LLM connected in this container (Ollama isn't reachable and NVIDIA_NIM_API_KEY isn't set), so I'm answering through the deterministic offline provider.`;
+  return `Confirmed. Input received: "${safeText(last, 140)}". Notice. No live provider key is active for this request; response generated via offline mock.`;
+}
+
+async function callAnthropicNative({ url, apiKey, model, messages, maxTokens = 512 }) {
+  const resp = await fetch(url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-api-key": apiKey,
+      "anthropic-version": "2023-06-01",
+    },
+    body: JSON.stringify({
+      model,
+      system: SYSTEM_PROMPT,
+      max_tokens: maxTokens,
+      messages: messages.map((m) => ({ role: m.role, content: m.content })),
+    }),
+    signal: AbortSignal.timeout(25_000),
+  });
+  if (!resp.ok) {
+    const errBody = await resp.text().catch(() => "");
+    throw new Error(`HTTP ${resp.status}: ${safeText(errBody, 180) || resp.statusText}`);
+  }
+  const data = await resp.json();
+  const blocks = Array.isArray(data?.content) ? data.content : [];
+  const text = blocks.filter((b) => b?.type === "text" && typeof b.text === "string").map((b) => b.text).join("\n").trim();
+  if (!text) throw new Error("provider returned an empty response");
+  const rawUsage = data?.usage || {};
+  const pt = Number.isFinite(rawUsage.input_tokens) ? rawUsage.input_tokens : null;
+  const ct = Number.isFinite(rawUsage.output_tokens) ? rawUsage.output_tokens : null;
+  return {
+    content: text,
+    model: typeof data?.model === "string" && data.model.trim() ? data.model.trim() : model,
+    usage: pt !== null || ct !== null
+      ? { prompt_tokens: pt, completion_tokens: ct, total_tokens: (pt || 0) + (ct || 0) }
+      : null,
+  };
+}
+
+async function generateChatReply(messages, requestedProvider = "auto", options = {}) {
+  const cleanMessages = messages
+    .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
+    .map((m) => ({ role: m.role, content: m.content }));
+
+  const req = String(requestedProvider || "auto").trim().toLowerCase();
+  if (req && !isValidChatProvider(req)) {
+    const err = new Error(`unsupported chat provider: ${safeText(req, 40)}`);
+    err.status = 400;
+    throw err;
+  }
+
+  const requestedModel = typeof options.model === "string" ? options.model.trim() : "";
+  if (requestedModel && !isValidModelSlug(requestedModel)) {
+    const err = new Error("invalid model identifier");
+    err.status = 400;
+    throw err;
+  }
+  const fastMode = options.fastMode !== false;
+  const attachmentBlock = typeof options.attachmentBlock === "string" ? options.attachmentBlock : "";
+  const attachmentMeta = Array.isArray(options.attachmentMeta) ? options.attachmentMeta : [];
+  const mediaMeta = Array.isArray(options.mediaMeta) ? options.mediaMeta : [];
+  const openaiMediaParts = Array.isArray(options.openaiMediaParts) ? options.openaiMediaParts : [];
+  const anthropicMediaParts = Array.isArray(options.anthropicMediaParts) ? options.anthropicMediaParts : [];
+
+  const promptMessages = cleanMessages.map((m) => ({ ...m }));
+  const hasMedia = openaiMediaParts.length > 0 || anthropicMediaParts.length > 0;
+  if (promptMessages.length > 0) {
+    const lastIdx = promptMessages.length - 1;
+    if (promptMessages[lastIdx].role === "user") {
+      const combinedText = attachmentBlock
+        ? `${promptMessages[lastIdx].content}\n\n${attachmentBlock}`
+        : promptMessages[lastIdx].content;
+      if (hasMedia) {
+        promptMessages[lastIdx] = {
+          role: "user",
+          content: [{ type: "text", text: combinedText }, ...openaiMediaParts],
+          _anthropicContent: [{ type: "text", text: combinedText }, ...anthropicMediaParts],
+        };
+      } else if (attachmentBlock) {
+        promptMessages[lastIdx] = { role: "user", content: combinedText };
+      }
+    }
+  }
+  const maxTokens = hasMedia || attachmentBlock ? 1400 : 1024;
+  const timeoutMs = hasMedia ? 45_000 : 25_000;
+
+  const selected = req === "auto" ? getConfiguredDefaultProvider() : req;
+  if (selected === "mock") {
+    return {
+      content: generateMockChatReply(cleanMessages, attachmentMeta, mediaMeta),
+      provider: "mock",
+      model: "mock-sage-v1",
+      usage: null,
+      reasoning_used: false,
+    };
+  }
+
+  const spec = getProviderSpec(selected);
+  if (!spec || !isProviderConfigured(spec, process.env)) {
+    const missingVar = spec?.urlEnv || spec?.keyEnv || "provider API key";
+    const err = new Error(`${spec?.label || selected} is not configured (missing ${missingVar}).`);
+    err.status = 503;
+    throw err;
+  }
+
+  const model = requestedModel || getProviderModel(spec, process.env);
+  const endpoint = getProviderEndpoint(spec, process.env);
+  const apiKey = spec.keyEnv ? (process.env[spec.keyEnv] || "").trim() : "ollama-local";
+
+  try {
+    const res = spec.kind === "anthropic"
+      ? await callAnthropicNative({
+          url: endpoint,
+          apiKey,
+          model,
+          messages: promptMessages.map((m) => ({
+            role: m.role,
+            content: m._anthropicContent || m.content,
+          })),
+          maxTokens,
+        })
+      : await callOpenAICompatible({
+          url: endpoint,
+          apiKey,
+          model,
+          messages: promptMessages.map((m) => ({ role: m.role, content: m.content })),
+          maxTokens,
+          extraHeaders: spec.extraHeaders || {},
+          providerId: spec.id,
+          fastMode,
+          timeoutMs,
+        });
+    return {
+      content: res.content,
+      provider: spec.id,
+      model: res.model,
+      usage: res.usage,
+      reasoning_used: Boolean(res.reasoning_used),
+      finish_reason: res.finish_reason || null,
+    };
+  } catch (err) {
+    recordLog("WARNING", `${spec.label} chat failed: ${safeText(err.message, 200)}`, "intelligence");
+    const rawMsg = String(err.message || "");
+    let friendly = `${spec.label} request failed: ${safeText(rawMsg, 180)}`;
+    if (/content safety screening is temporarily unavailable/i.test(rawMsg)) {
+      friendly = `${spec.label} image safety screening is temporarily unavailable upstream (HTTP 503). Your photo/video was validated properly — please retry shortly or switch to another vision-capable model or provider.`;
+    } else if (/temporarily rate-limited upstream/i.test(rawMsg)) {
+      friendly = `${spec.label} model "${model}" is temporarily rate-limited upstream (HTTP 429). Please retry shortly or pick another model.`;
+    }
+    const wrapped = new Error(friendly);
+    wrapped.status = 502;
+    throw wrapped;
+  }
 }
 
 // --- Background agent / task runners ---
@@ -656,8 +1072,14 @@ function startAgentRun({ prompt, session_id, provider, model, max_steps }) {
   runState.timelineSeq = 0;
   runState.cancelled = false;
 
-  const chosenProvider = provider || (process.env.NVIDIA_NIM_API_KEY ? "nim" : "mock");
-  const chosenModel = model || (chosenProvider === "nim" ? "nvidia/nemotron-3.5-lightning-30b-a3b" : "mock-sage-v1");
+  const chosenProvider = provider || getConfiguredDefaultProvider();
+  const chosenModel = model || (
+    chosenProvider === "nim"
+      ? getNimModel()
+      : chosenProvider === "openrouter"
+        ? getOpenRouterModel()
+        : "mock-sage-v1"
+  );
 
   pushTimeline("AgentStarted", { provider: chosenProvider });
   recordAudit("AgentStarted", {
@@ -670,19 +1092,19 @@ function startAgentRun({ prompt, session_id, provider, model, max_steps }) {
   const lower = prompt.toLowerCase();
   const requestedTools = [];
   if (lower.includes("system") || lower.includes("hardware") || lower.includes("health")) {
-    requestedTools.push({ id: "system.info", risk: "safe", args: {} });
+    requestedTools.push({ id: "system.info", args: {} });
   }
   if (lower.includes("list") || lower.includes("workspace") || lower.includes("file") || lower.includes("inspect")) {
-    requestedTools.push({ id: "filesystem.list", risk: "low", args: { path: "." } });
+    requestedTools.push({ id: "filesystem.list", args: { path: "." } });
   }
   if (lower.includes("write") || lower.includes("create")) {
-    requestedTools.push({ id: "filesystem.write", risk: "medium", args: { path: "note.txt", content: "draft output" } });
+    requestedTools.push({ id: "filesystem.write", args: { path: "note.txt", content: "draft output" } });
   }
   if (lower.includes("shell") || lower.includes("command") || lower.includes("execute")) {
-    requestedTools.push({ id: "shell.execute", risk: "high", args: { command: ["node", "--version"] } });
+    requestedTools.push({ id: "shell.execute", args: { command: ["node", "--version"] } });
   }
   if (requestedTools.length === 0) {
-    requestedTools.push({ id: "system.info", risk: "safe", args: {} });
+    requestedTools.push({ id: "system.info", args: {} });
   }
 
   (async () => {
@@ -701,17 +1123,41 @@ function startAgentRun({ prompt, session_id, provider, model, max_steps }) {
       await new Promise((r) => setTimeout(r, 150));
       if (runState.cancelled) break;
 
+      const policy = evaluateToolPolicy(spec.id);
       pushTimeline("AgentToolCallRequested", { step: steps, sequence: i + 1, tool_id: spec.id });
-      const needsApproval = spec.risk === "medium" || spec.risk === "high";
+
+      if (!policy.allowed) {
+        toolCalls += 1;
+        failedToolCalls += 1;
+        toolIds.push(spec.id);
+        pushTimeline("AgentToolCallCompleted", {
+          step: steps,
+          sequence: i + 1,
+          tool_id: spec.id,
+          success: false,
+          error: policy.reason,
+        });
+        recordAudit("ToolDenied", {
+          source: "tools",
+          decision: "DENY",
+          risk_level: policy.risk,
+          tool_id: spec.id,
+          task_id,
+        });
+        summaries.push(`${spec.id}: denied (${policy.reason})`);
+        pushTimeline("AgentStepCompleted", { step: steps, tool_calls: 1 });
+        continue;
+      }
+
+      const needsApproval = policy.decision === "ASK";
       let approved = true;
       if (needsApproval) {
-        const def = toolsCatalog.find((t) => t.id === spec.id);
         approved = await requestApproval({
           tool_id: spec.id,
-          tool_name: def?.name || spec.id,
-          risk_level: spec.risk,
-          description: def?.description || "",
-          reason: `Risk level ${spec.risk} requires human approval in normal mode`,
+          tool_name: policy.def?.name || spec.id,
+          risk_level: policy.risk,
+          description: policy.def?.description || "",
+          reason: policy.reason,
           arguments: spec.args,
           session_id,
         });
@@ -737,7 +1183,7 @@ function startAgentRun({ prompt, session_id, provider, model, max_steps }) {
         recordAudit("ToolDenied", {
           source: "tools",
           decision: "DENY",
-          risk_level: spec.risk,
+          risk_level: policy.risk,
           tool_id: spec.id,
           task_id,
         });
@@ -756,7 +1202,7 @@ function startAgentRun({ prompt, session_id, provider, model, max_steps }) {
         recordAudit(res.success ? "ToolExecuted" : "ToolFailed", {
           source: "tools",
           decision: needsApproval ? "APPROVED" : "ALLOW",
-          risk_level: spec.risk,
+          risk_level: policy.risk,
           tool_id: spec.id,
           task_id,
           duration_ms: 18,
@@ -786,9 +1232,9 @@ function startAgentRun({ prompt, session_id, provider, model, max_steps }) {
       error: null,
       reason: runState.cancelled ? "cancelled by operator" : null,
       content_length: final_text.length,
-      prompt_tokens: 0,
-      completion_tokens: 0,
-      total_tokens: 0,
+      prompt_tokens: null,
+      completion_tokens: null,
+      total_tokens: null,
       tool_ids: toolIds,
       tool_output_bytes: final_text.length,
       memory_references: 0,
@@ -853,6 +1299,7 @@ function startTaskRun(plan, existingTask = null) {
   task.error = null;
   tasks.set(taskId, task);
   plan.task_id = taskId;
+  plan.status = "running";
   plan.updated_at = ts;
 
   runState.active = true;
@@ -880,7 +1327,37 @@ function startTaskRun(plan, existingTask = null) {
       task.current_step = step.sequence;
       task.updated_at = nowIso();
       await new Promise((r) => setTimeout(r, 120));
-      const res = executeSimulatedTool(step.tool_id, step.arguments || {});
+
+      const policy = evaluateToolPolicy(step.tool_id);
+      let res;
+      let decision = policy.decision;
+      if (!policy.allowed) {
+        res = { success: false, error: policy.reason };
+        decision = "DENY";
+      } else if (policy.decision === "ASK") {
+        const approved = await requestApproval({
+          tool_id: step.tool_id,
+          tool_name: policy.def?.name || step.tool_id,
+          risk_level: policy.risk,
+          description: policy.def?.description || step.description,
+          reason: policy.reason,
+          arguments: step.arguments || {},
+        });
+        if (runState.cancelled) {
+          task.state = "cancelled";
+          break;
+        }
+        if (!approved) {
+          res = { success: false, error: "approval rejected by operator" };
+          decision = "DENY";
+        } else {
+          res = executeSimulatedTool(step.tool_id, step.arguments || {});
+          decision = "APPROVED";
+        }
+      } else {
+        res = executeSimulatedTool(step.tool_id, step.arguments || {});
+      }
+
       const stepRes = {
         step_id: step.id,
         sequence: step.sequence,
@@ -894,8 +1371,10 @@ function startTaskRun(plan, existingTask = null) {
       task.step_results.push(stepRes);
       task.completed_steps = task.step_results.filter((r) => r.success).length;
       task.failed_steps = task.step_results.filter((r) => !r.success).length;
-      recordAudit(res.success ? "ToolExecuted" : "ToolFailed", {
+      recordAudit(res.success ? "ToolExecuted" : decision === "DENY" ? "ToolDenied" : "ToolFailed", {
         source: "task",
+        decision,
+        risk_level: policy.risk,
         tool_id: step.tool_id,
         task_id: taskId,
         duration_ms: 15,
@@ -906,6 +1385,8 @@ function startTaskRun(plan, existingTask = null) {
     }
     task.completed_at = nowIso();
     task.updated_at = task.completed_at;
+    plan.status = task.state === "completed" ? "completed" : task.state === "cancelled" ? "cancelled" : "failed";
+    plan.updated_at = task.completed_at;
     runState.result = {
       ...task,
       duration_ms: Date.now() - startedMs,
@@ -1015,8 +1496,12 @@ function stateSnapshot() {
             steps: runState.timeline.filter((e) => e.event === "AgentStepStarted").length,
             tool_calls: runState.timeline.filter((e) => e.event === "AgentToolCallCompleted").length,
             failed_tool_calls: runState.timeline.filter((e) => e.event === "AgentToolCallCompleted" && e.success === false).length,
-            provider: process.env.NVIDIA_NIM_API_KEY ? "nim" : "mock",
-            model: process.env.NVIDIA_NIM_API_KEY ? "nvidia/nemotron-3.5-lightning-30b-a3b" : "mock-sage-v1",
+            provider: getConfiguredDefaultProvider(),
+            model: getConfiguredDefaultProvider() === "nim"
+              ? getNimModel()
+              : getConfiguredDefaultProvider() === "openrouter"
+                ? getOpenRouterModel()
+                : "mock-sage-v1",
           }
         : {},
     },
@@ -1033,6 +1518,8 @@ function stateSnapshot() {
 
 const app = express();
 app.disable("x-powered-by");
+app.use("/api/memories/ingest/preview", express.json({ limit: "2mb" }));
+app.use("/api/chat", express.json({ limit: "10mb" }));
 app.use(express.json({ limit: MAX_BODY_BYTES }));
 
 app.use((req, res, next) => {
@@ -1044,14 +1531,44 @@ app.use((req, res, next) => {
 
 function requireToken(req, res, next) {
   const supplied = req.get("X-GreatSage-Token");
-  if (!supplied) return res.status(403).json({ error: "forbidden" });
+  if (!supplied) {
+    return res.status(403).json({ error: "Session token missing. Please reload the page.", code: "token_mismatch" });
+  }
   const a = Buffer.from(supplied, "utf-8");
   const b = Buffer.from(TOKEN, "utf-8");
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
-    return res.status(403).json({ error: "forbidden" });
+    return res.status(403).json({ error: "Session token expired after a server restart. Please retry.", code: "token_mismatch" });
   }
   return next();
 }
+
+function isSameOriginTokenRequest(req) {
+  if (req.get("X-GreatSage-Client") !== "observatory") return false;
+  const fetchSite = (req.get("Sec-Fetch-Site") || "").toLowerCase();
+  if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") return false;
+  const origin = req.get("Origin");
+  if (origin) {
+    let originHost = "";
+    try {
+      originHost = new URL(origin).host.toLowerCase();
+    } catch {
+      return false;
+    }
+    const hostHeader = (req.get("Host") || "").toLowerCase();
+    const forwardedHost = (req.get("X-Forwarded-Host") || "").split(",")[0].trim().toLowerCase();
+    if (!originHost || (originHost !== hostHeader && originHost !== forwardedHost)) return false;
+  }
+  return true;
+}
+
+// Same-origin token refresh so open tabs recover smoothly after restarts
+app.get("/api/token", (req, res) => {
+  if (!isSameOriginTokenRequest(req)) {
+    return res.status(403).json({ error: "forbidden" });
+  }
+  res.setHeader("Cache-Control", "no-store");
+  return res.json({ token: TOKEN });
+});
 
 // Static frontend assets
 app.get("/", (_req, res) => {
@@ -1065,6 +1582,16 @@ app.get("/styles.css", (_req, res) => {
 
 app.get("/app.js", (_req, res) => {
   res.sendFile(path.join(__dirname, "public", "app.js"));
+});
+
+app.get("/firebase-sync.js", (_req, res) => {
+  res.sendFile(path.join(__dirname, "public", "firebase-sync.js"));
+});
+
+app.get("/firebase-applet-config.json", (_req, res) => {
+  const cfgPath = path.join(__dirname, "firebase-applet-config.json");
+  if (!fs.existsSync(cfgPath)) return res.status(404).json({ error: "firebase config not present" });
+  return res.sendFile(cfgPath);
 });
 
 app.get("/favicon.ico", (_req, res) => {
@@ -1223,13 +1750,79 @@ app.post("/api/workspaces/scan", requireToken, (req, res) => {
   }
 });
 
-// Chat (tool-free, in-memory)
+// Chat (tool-free, dual-provider + concurrency lock)
 function chatHistoryStatus() {
   return {
-    history_available: false,
-    history_detail: "Running in ephemeral container memory (sage-chat.db unavailable).",
+    history_available: true,
+    history_detail: "Sign in via Cloud Sync in the sidebar to persist conversations across restarts.",
+    providers: providerViews()
+      .filter((p) => p.capabilities.includes("chat") && p.id !== "opencode")
+      .map((p) => ({
+        id: p.id,
+        label: p.label || p.id,
+        state: p.state,
+        model: p.models[0] || "",
+        models: p.models || [],
+        detail: p.detail,
+      })),
+    default_provider: getConfiguredDefaultProvider(),
   };
 }
+
+app.get("/api/providers/:id/models", requireToken, async (req, res) => {
+  const id = String(req.params.id || "").trim().toLowerCase();
+  const spec = getProviderSpec(id);
+  if (!spec) return res.status(404).json({ error: `unknown provider: ${safeText(id, 40)}` });
+  const defaultModel = getProviderModel(spec, process.env);
+  const presets = Array.isArray(spec.presetModels) ? spec.presetModels : [];
+  const fallbackModels = Array.from(new Set([defaultModel, ...presets].filter(Boolean)));
+  if (spec.kind === "mock" || !isProviderConfigured(spec, process.env)) {
+    return res.json({ provider: spec.id, default_model: defaultModel, source: "fallback", models: fallbackModels });
+  }
+  const modelsUrl = getProviderModelsEndpoint(spec, process.env);
+  if (!modelsUrl) {
+    return res.json({ provider: spec.id, default_model: defaultModel, source: "fallback", models: fallbackModels });
+  }
+  const apiKey = spec.keyEnv ? (process.env[spec.keyEnv] || "").trim() : "ollama-local";
+  const q = typeof req.query?.q === "string" ? req.query.q.trim().toLowerCase().slice(0, 80) : "";
+  try {
+    const headers = spec.kind === "anthropic"
+      ? { "x-api-key": apiKey, "anthropic-version": "2023-06-01" }
+      : { Authorization: `Bearer ${apiKey}`, ...(spec.extraHeaders || {}) };
+    const resp = await fetch(modelsUrl, { headers, signal: AbortSignal.timeout(10_000) });
+    if (!resp.ok) {
+      return res.json({
+        provider: spec.id,
+        default_model: defaultModel,
+        source: "fallback",
+        http_status: resp.status,
+        models: fallbackModels,
+      });
+    }
+    const data = await resp.json();
+    const rawList = Array.isArray(data?.data) ? data.data : (Array.isArray(data?.models) ? data.models : []);
+    let ids = rawList
+      .map((item) => (typeof item?.id === "string" ? item.id.trim() : (typeof item?.name === "string" ? item.name.trim() : "")))
+      .filter((m) => isValidModelSlug(m));
+    if (q) ids = ids.filter((m) => m.toLowerCase().includes(q));
+    ids = Array.from(new Set(ids)).sort((a, b) => a.localeCompare(b)).slice(0, 200);
+    return res.json({
+      provider: spec.id,
+      default_model: defaultModel,
+      source: "live",
+      total_matched: ids.length,
+      models: ids,
+    });
+  } catch (err) {
+    return res.json({
+      provider: spec.id,
+      default_model: defaultModel,
+      source: "fallback",
+      detail: safeText(err.message, 120),
+      models: fallbackModels,
+    });
+  }
+});
 
 function chatSessionSummary(session) {
   return {
@@ -1260,11 +1853,40 @@ app.get("/api/chat/sessions/:id", requireToken, (req, res) => {
 });
 
 app.post("/api/chat", requireToken, async (req, res) => {
-  const message = typeof req.body?.message === "string" ? req.body.message.trim() : "";
+  if (chatBusy) {
+    return res.status(409).json({ error: "Great Sage is still generating a reply — please wait." });
+  }
+  const rawMessage = typeof req.body?.message === "string" ? req.body.message.trim() : "";
+  const prepared = prepareChatAttachments(req.body?.attachments);
+  const preparedMedia = prepareChatMedia(req.body?.media);
+  const allRejected = [...prepared.rejected, ...preparedMedia.rejected];
+  const hadFiles = (Array.isArray(req.body?.attachments) && req.body.attachments.length > 0)
+    || (Array.isArray(req.body?.media) && req.body.media.length > 0);
+  if (hadFiles && prepared.attachments.length === 0 && preparedMedia.mediaMeta.length === 0) {
+    return res.status(400).json({
+      error: "No supported files, photos, or video frames could be processed.",
+      rejected_attachments: allRejected,
+    });
+  }
+  const defaultPrompt = preparedMedia.mediaMeta.length > 0
+    ? (prepared.attachments.length > 0
+      ? "Analyze the attached files, photos, and/or video frames."
+      : "Describe and analyze the attached photo(s) or video.")
+    : "Read and summarize the attached file(s).";
+  const message = rawMessage || (hadFiles ? defaultPrompt : "");
   if (!message) return res.status(400).json({ error: "message must not be empty" });
   if (message.length > MAX_PROMPT) return res.status(400).json({ error: `message must be at most ${MAX_PROMPT} characters` });
 
+  const requestedProvider = typeof req.body?.provider === "string" ? req.body.provider.trim().toLowerCase() : "auto";
+  const requestedModel = typeof req.body?.model === "string" ? req.body.model.trim() : "";
+  const fastMode = req.body?.fast_mode !== false;
+  const attachmentMeta = prepared.attachments.map(({ name, bytes, chars, lines, truncated, redacted, secret_hits }) => ({
+    name, bytes, chars, lines, truncated, redacted, secret_hits,
+  }));
+  const mediaMeta = preparedMedia.mediaMeta;
+
   let session;
+  let isNew = false;
   if (req.body?.session_id) {
     session = chatSessions.get(req.body.session_id);
     if (!session) return res.status(404).json({ error: `chat session not found: ${req.body.session_id}` });
@@ -1278,24 +1900,101 @@ app.post("/api/chat", requireToken, async (req, res) => {
       created_at: ts,
       updated_at: ts,
     };
+    isNew = true;
     chatSessions.set(id, session);
   }
 
-  session.messages.push({ role: "user", content: message, created_at: nowIso() });
-  session.updated_at = nowIso();
-
-  const reply = await generateChatReply(session.messages.slice(-40));
-  session.messages.push({ role: "assistant", content: reply, created_at: nowIso() });
-  session.updated_at = nowIso();
-
-  return res.json({
-    session: chatSessionSummary(session),
-    messages: session.messages.slice(-100),
-    ...chatHistoryStatus(),
+  chatBusy = true;
+  session.messages.push({
+    role: "user",
+    content: message,
+    attachments: attachmentMeta.length ? attachmentMeta : undefined,
+    media: mediaMeta.length ? mediaMeta : undefined,
+    created_at: nowIso(),
   });
+  session.updated_at = nowIso();
+
+  const startedMs = Date.now();
+  try {
+    const result = await generateChatReply(session.messages.slice(-40), requestedProvider, {
+      model: requestedModel,
+      fastMode,
+      attachmentBlock: prepared.promptBlock,
+      attachmentMeta,
+      mediaMeta,
+      openaiMediaParts: preparedMedia.openaiParts,
+      anthropicMediaParts: preparedMedia.anthropicParts,
+    });
+    const duration_ms = Date.now() - startedMs;
+    const assistantMsg = {
+      role: "assistant",
+      content: result.content,
+      provider: result.provider,
+      model: result.model,
+      usage: result.usage,
+      created_at: nowIso(),
+    };
+    session.messages.push(assistantMsg);
+    session.updated_at = nowIso();
+    recordTrace({
+      kind: "chat",
+      provider: result.provider,
+      model: result.model,
+      ok: true,
+      duration_ms,
+      usage: result.usage,
+      tool_ids: [],
+    });
+    recordAudit("ChatTurnCompleted", {
+      source: "chat",
+      payload: {
+        provider: result.provider,
+        model: result.model,
+        is_new: isNew,
+        attachment_count: attachmentMeta.length,
+        media_count: mediaMeta.length,
+        frame_count: preparedMedia.frameCount,
+      },
+    });
+    return res.json({
+      session: chatSessionSummary(session),
+      messages: session.messages.slice(-100),
+      rejected_attachments: allRejected,
+      last_reply_meta: {
+        provider: result.provider,
+        model: result.model,
+        usage: result.usage,
+        duration_ms,
+        reasoning_used: Boolean(result.reasoning_used),
+        finish_reason: result.finish_reason || null,
+        attachment_count: attachmentMeta.length,
+        media_count: mediaMeta.length,
+        frame_count: preparedMedia.frameCount,
+      },
+      ...chatHistoryStatus(),
+    });
+  } catch (err) {
+    recordTrace({
+      kind: "chat",
+      provider: requestedProvider,
+      model: "",
+      ok: false,
+      duration_ms: Date.now() - startedMs,
+      usage: null,
+      tool_ids: [],
+    });
+    return res.status(err.status || 502).json({
+      error: err.message || "chat generation failed",
+      session: chatSessionSummary(session),
+      ...chatHistoryStatus(),
+    });
+  } finally {
+    chatBusy = false;
+  }
 });
 
 app.post("/api/chat/sessions/:id/delete", requireToken, (req, res) => {
+  if (chatBusy) return res.status(409).json({ error: "cannot modify history while generating a reply" });
   if (req.body?.confirm !== true) return res.status(400).json({ error: "explicit confirmation required" });
   if (!chatSessions.has(req.params.id)) {
     return res.status(404).json({ error: `chat session not found: ${req.params.id}` });
@@ -1305,10 +2004,120 @@ app.post("/api/chat/sessions/:id/delete", requireToken, (req, res) => {
 });
 
 app.post("/api/chat/clear", requireToken, (req, res) => {
+  if (chatBusy) return res.status(409).json({ error: "cannot clear history while generating a reply" });
   if (req.body?.confirm !== true) return res.status(400).json({ error: "explicit confirmation required" });
   const cleared = chatSessions.size;
   chatSessions.clear();
   return res.json({ cleared, ...chatHistoryStatus() });
+});
+
+// Bounded cloud-sync hydration (browser Firestore -> server runtime state)
+app.post("/api/sync/import", requireToken, (req, res) => {
+  const payload = req.body || {};
+  let imported = 0;
+
+  if (Array.isArray(payload.chatSessions)) {
+    for (const c of payload.chatSessions.slice(0, MAX_SESSIONS)) {
+      if (!c?.id || typeof c.id !== "string") continue;
+      chatSessions.set(c.id.slice(0, 128), {
+        id: c.id.slice(0, 128),
+        title: safeText(c.title || "Conversation", 200),
+        messages: Array.isArray(c.messages) ? c.messages.slice(-100) : [],
+        created_at: typeof c.created_at === "string" ? c.created_at : nowIso(),
+        updated_at: typeof c.updated_at === "string" ? c.updated_at : nowIso(),
+      });
+      imported += 1;
+    }
+  }
+  if (Array.isArray(payload.memories)) {
+    const allowedTypes = new Set(["working", "long_term", "episodic", "semantic"]);
+    for (const m of payload.memories.slice(0, MAX_MEMORIES)) {
+      if (!m?.id || typeof m.id !== "string") continue;
+      memories.set(m.id.slice(0, 128), {
+        id: m.id.slice(0, 128),
+        type: allowedTypes.has(m.type) ? m.type : "long_term",
+        content: String(m.content || "").slice(0, MAX_MEMORY_CONTENT),
+        source: safeText(m.source || "dashboard", 120),
+        provenance: safeText(m.provenance || "user_explicit", 120),
+        confidence: Number.isFinite(Number(m.confidence)) ? Math.min(1, Math.max(0, Number(m.confidence))) : 0.8,
+        expires_at: m.expires_at || null,
+        session_id: m.session_id || null,
+        deleted: Boolean(m.deleted),
+        created_at: typeof m.created_at === "string" ? m.created_at : nowIso(),
+        updated_at: typeof m.updated_at === "string" ? m.updated_at : nowIso(),
+      });
+      imported += 1;
+    }
+  }
+  if (Array.isArray(payload.plans)) {
+    for (const p of payload.plans.slice(0, MAX_PLANS)) {
+      if (!p?.id || typeof p.id !== "string") continue;
+      const steps = Array.isArray(p.steps) ? p.steps.slice(0, 25) : [];
+      plans.set(p.id.slice(0, 128), {
+        id: p.id.slice(0, 128),
+        goal: safeText(p.goal || "Plan", MAX_GOAL),
+        status: ["draft", "ready", "running", "completed", "failed", "cancelled"].includes(p.status) ? p.status : "draft",
+        workspace_id: p.workspace_id || null,
+        workspace_root: p.workspace_root || null,
+        task_id: p.task_id || null,
+        step_count: steps.length,
+        steps,
+        created_at: typeof p.created_at === "string" ? p.created_at : nowIso(),
+        updated_at: typeof p.updated_at === "string" ? p.updated_at : nowIso(),
+      });
+      imported += 1;
+    }
+  }
+  if (Array.isArray(payload.tasks)) {
+    for (const t of payload.tasks.slice(0, MAX_TASKS)) {
+      if (!t?.id || typeof t.id !== "string" || !t?.plan_id) continue;
+      tasks.set(t.id.slice(0, 128), {
+        id: t.id.slice(0, 128),
+        task_id: t.id.slice(0, 128),
+        plan_id: String(t.plan_id).slice(0, 128),
+        goal: safeText(t.goal || "Task", MAX_GOAL),
+        state: ["pending", "running", "paused", "completed", "failed", "cancelled", "timed_out"].includes(t.state) ? t.state : "pending",
+        current_step: Number(t.current_step) || 0,
+        total_steps: Number(t.total_steps) || 0,
+        completed_steps: Number(t.completed_steps) || 0,
+        failed_steps: Number(t.failed_steps) || 0,
+        error: t.error ? safeText(t.error, 600) : null,
+        step_results: Array.isArray(t.step_results) ? t.step_results.slice(0, 25) : [],
+        created_at: typeof t.created_at === "string" ? t.created_at : nowIso(),
+        updated_at: typeof t.updated_at === "string" ? t.updated_at : nowIso(),
+      });
+      imported += 1;
+    }
+  }
+  if (Array.isArray(payload.agentRuns)) {
+    const existingIds = new Set(agentRuns.map((r) => r.task_id));
+    for (const r of payload.agentRuns.slice(0, MAX_RUNS)) {
+      if (!r?.task_id || existingIds.has(r.task_id)) continue;
+      agentRuns.push({
+        task_id: String(r.task_id).slice(0, 128),
+        state: String(r.state || "completed"),
+        source: "control",
+        provider: safeText(r.provider || "mock", 64),
+        model: safeText(r.model || "mock-sage-v1", 160),
+        steps: Number(r.steps) || 0,
+        tool_calls: Number(r.tool_calls) || 0,
+        failed_tool_calls: Number(r.failed_tool_calls) || 0,
+        duration_ms: Number(r.duration_ms) || 0,
+        prompt_tokens: r.prompt_tokens ?? null,
+        completion_tokens: r.completion_tokens ?? null,
+        total_tokens: r.total_tokens ?? null,
+        tool_ids: Array.isArray(r.tool_ids) ? r.tool_ids.slice(0, 50) : [],
+        content_length: Number(r.content_length) || 0,
+        prompt_length: Number(r.prompt_length) || 0,
+        started_at: r.started_at || nowIso(),
+        finished_at: r.finished_at || nowIso(),
+      });
+      imported += 1;
+    }
+    if (agentRuns.length > MAX_RUNS) agentRuns.length = MAX_RUNS;
+  }
+  recordLog("INFO", `Hydrated ${imported} record(s) from cloud sync`, "control");
+  return res.json({ imported });
 });
 
 // Memory (in-memory, content hidden on list)
@@ -1319,9 +2128,11 @@ function memorySummary(item) {
     source: item.source,
     provenance: item.provenance,
     confidence: item.confidence,
+    metadata: item.metadata || null,
     created_at: item.created_at,
     updated_at: item.updated_at,
     expires_at: item.expires_at,
+    deleted_at: item.deleted_at || null,
     session_id: item.session_id,
     score: null,
     match_reason: "listed",
@@ -1329,17 +2140,38 @@ function memorySummary(item) {
 }
 
 app.get("/api/memories", requireToken, (req, res) => {
-  const query = typeof req.query.query === "string" ? req.query.query.trim().toLowerCase() : "";
+  const query = typeof req.query.query === "string" ? req.query.query.trim() : "";
   const type = typeof req.query.type === "string" ? req.query.type.trim().toLowerCase() : "";
   const limit = Math.min(MAX_MEMORIES, Math.max(1, Number(req.query.limit) || MAX_MEMORIES));
   let items = Array.from(memories.values()).filter((m) => !m.deleted);
   if (type && type !== "all") items = items.filter((m) => m.type === type);
-  if (query) items = items.filter((m) => m.content.toLowerCase().includes(query) || m.source.toLowerCase().includes(query));
+
+  if (query) {
+    const recalled = recallMemories(items, query);
+    return res.json({
+      items: recalled.results.slice(0, limit).map(({ item, score, coverage, match_reason }) => ({
+        ...memorySummary(item),
+        score,
+        coverage,
+        match_reason,
+      })),
+      total: recalled.results.length,
+      gated_out: recalled.gated_out,
+      query_terms: recalled.query_terms,
+      min_coverage: recalled.min_coverage,
+      min_confidence: recalled.min_confidence,
+      recall_reason: recalled.reason,
+      query,
+      semantic: req.query.semantic === "1" || req.query.semantic === "true",
+    });
+  }
+
   items.sort((a, b) => b.created_at.localeCompare(a.created_at));
-  res.json({
+  return res.json({
     items: items.slice(0, limit).map(memorySummary),
     total: items.length,
-    query: query || null,
+    gated_out: 0,
+    query: null,
     semantic: req.query.semantic === "1" || req.query.semantic === "true",
   });
 });
@@ -1419,6 +2251,243 @@ app.post("/api/memories/reindex", requireToken, (req, res) => {
   return res.json({ model: "nomic-embed-text", embedded: 0, failed: 0, skipped: memories.size });
 });
 
+function pruneIngestPreviews() {
+  const now = Date.now();
+  for (const [id, entry] of Array.from(ingestPreviews.entries())) {
+    if (now - entry.created_ms > INGEST_PREVIEW_TTL_MS) {
+      ingestPreviews.delete(id);
+    }
+  }
+  while (ingestPreviews.size >= MAX_INGEST_PREVIEWS) {
+    const oldest = ingestPreviews.keys().next().value;
+    if (!oldest) break;
+    ingestPreviews.delete(oldest);
+  }
+}
+
+app.post("/api/memories/ingest/preview", requireToken, (req, res) => {
+  pruneIngestPreviews();
+  const mode = req.body?.mode === "path" ? "path" : "upload";
+  const chunkChars = req.body?.chunk_chars ?? DEFAULT_CHUNK_CHARS;
+  const maxChunks = req.body?.max_chunks ?? DEFAULT_MAX_CHUNKS;
+  const confidence = req.body?.confidence ?? 0.85;
+  const replace = req.body?.replace === true;
+  const redactSecrets = req.body?.redact_secrets !== false;
+
+  let files = [];
+  let initialSkipReasons = {};
+  let initialTruncated = false;
+
+  if (mode === "path") {
+    const reqPath = typeof req.body?.path === "string" ? req.body.path.trim() : "";
+    if (!reqPath) return res.status(400).json({ error: "path must not be empty" });
+    if (reqPath.length > MAX_PATH) return res.status(400).json({ error: `path must be at most ${MAX_PATH} characters` });
+    const scan = scanAllowedDirectory({
+      requestedPath: reqPath,
+      baseDir: __dirname,
+    });
+    if (!scan.ok) {
+      return res.status(400).json({ error: scan.error, skip_reasons: scan.skipReasons });
+    }
+    files = scan.files;
+    initialSkipReasons = scan.skipReasons;
+    initialTruncated = scan.truncated;
+  } else {
+    if (!Array.isArray(req.body?.files) || req.body.files.length === 0) {
+      return res.status(400).json({ error: "provide at least one document to preview" });
+    }
+    files = req.body.files.map((f) => ({
+      name: f?.name,
+      source: f?.source || f?.name,
+      content: f?.content,
+    }));
+  }
+
+  const preview = buildIngestionPreview({
+    files,
+    existingMemories: Array.from(memories.values()),
+    chunkChars,
+    maxChunks,
+    confidence,
+    replace,
+    redactSecrets,
+    initialSkipReasons,
+    initialTruncated,
+  });
+
+  const activeCount = Array.from(memories.values()).filter((m) => !m.deleted).length;
+  const projectedCount = activeCount - preview.replaced_chunks + preview.new_chunks;
+  const previewId = makeId("ingest", 12);
+
+  ingestPreviews.set(previewId, {
+    id: previewId,
+    created_ms: Date.now(),
+    mode,
+    preview,
+  });
+
+  return res.json({
+    preview_id: previewId,
+    risk_level: "medium",
+    approval_required: true,
+    expires_in_seconds: Math.round(INGEST_PREVIEW_TTL_MS / 1000),
+    active_memories: activeCount,
+    memory_cap: MAX_MEMORIES,
+    projected_memories: projectedCount,
+    exceeds_cap: projectedCount > MAX_MEMORIES,
+    files_scanned: preview.files_scanned,
+    documents: preview.documents,
+    new_chunks: preview.new_chunks,
+    skipped_unchanged: preview.skipped_unchanged,
+    replaced_chunks: preview.replaced_chunks,
+    secret_warnings: preview.secret_warnings,
+    redacted: preview.redacted,
+    truncated: preview.truncated,
+    skip_reasons: preview.skip_reasons,
+    chunk_chars: preview.chunk_chars,
+    max_chunks: preview.max_chunks,
+    confidence: preview.confidence,
+    replace: preview.replace,
+    chunk_previews: preview.chunks.map((c) => ({
+      source: c.source,
+      document_name: c.document_name,
+      extension: c.extension,
+      chunk_index: c.chunk_index,
+      chunk_count: c.chunk_count,
+      short_hash: c.short_hash,
+      bytes: c.bytes,
+      chars: c.chars,
+      redacted: c.redacted,
+      excerpt: c.excerpt,
+    })),
+  });
+});
+
+app.post("/api/memories/ingest/commit", requireToken, (req, res) => {
+  pruneIngestPreviews();
+  if (req.body?.confirm !== true || req.body?.approved !== true) {
+    return res.status(400).json({ error: "explicit medium-risk human approval is required" });
+  }
+  const previewId = typeof req.body?.preview_id === "string" ? req.body.preview_id.trim() : "";
+  const cached = ingestPreviews.get(previewId);
+  if (!cached) {
+    return res.status(404).json({ error: "ingestion preview expired or not found — run preview again" });
+  }
+  const { preview } = cached;
+  if (preview.new_chunks === 0 && preview.replaced_chunks === 0) {
+    ingestPreviews.delete(previewId);
+    return res.json({
+      committed: false,
+      reason: "no new or replaced chunks to write",
+      created_ids: [],
+      replaced_count: 0,
+    });
+  }
+  const activeCount = Array.from(memories.values()).filter((m) => !m.deleted).length;
+  if (activeCount - preview.replaced_chunks + preview.new_chunks > MAX_MEMORIES) {
+    return res.status(409).json({
+      error: `memory cap (${MAX_MEMORIES}) exceeded; delete older entries or reduce max chunks`,
+    });
+  }
+
+  const ts = nowIso();
+  const replacedIds = [];
+  for (const rid of preview.replace_ids) {
+    const existing = memories.get(rid);
+    if (existing && !existing.deleted) {
+      existing.deleted = true;
+      existing.deleted_at = ts;
+      existing.updated_at = ts;
+      replacedIds.push(rid);
+      recordAudit("MemoryDeleted", {
+        source: "memory",
+        risk_level: "medium",
+        decision: "ALLOW",
+        payload: { id: rid, reason: "ingest_replace" },
+      });
+    }
+  }
+
+  const createdIds = [];
+  const syncItems = [];
+  for (const chunk of preview.chunks) {
+    const id = makeId("mem", 12);
+    const item = {
+      id,
+      type: "semantic",
+      content: chunk.content,
+      source: chunk.source,
+      provenance: "document",
+      confidence: chunk.confidence,
+      expires_at: null,
+      session_id: null,
+      deleted: false,
+      deleted_at: null,
+      created_at: ts,
+      updated_at: ts,
+      metadata: {
+        document: chunk.source,
+        document_name: chunk.document_name,
+        chunk_index: chunk.chunk_index,
+        chunk_count: chunk.chunk_count,
+        content_hash: chunk.content_hash,
+        short_hash: chunk.short_hash,
+        extension: chunk.extension,
+        bytes: chunk.bytes,
+        redacted: chunk.redacted,
+      },
+    };
+    memories.set(id, item);
+    createdIds.push(id);
+    syncItems.push({ ...memorySummary(item), content: item.content });
+    recordAudit("MemoryCreated", {
+      source: "memory",
+      risk_level: "medium",
+      decision: "ALLOW",
+      payload: {
+        id,
+        type: "semantic",
+        provenance: "document",
+        chunk_index: chunk.chunk_index,
+        chunk_count: chunk.chunk_count,
+      },
+    });
+  }
+
+  ingestPreviews.delete(previewId);
+  recordAudit("DocumentIngested", {
+    source: "memory",
+    risk_level: "medium",
+    decision: "ALLOW",
+    payload: {
+      files_scanned: preview.files_scanned,
+      new_chunks: createdIds.length,
+      skipped_unchanged: preview.skipped_unchanged,
+      replaced_chunks: replacedIds.length,
+      secret_warnings: preview.secret_warnings,
+      truncated: preview.truncated,
+    },
+  });
+  recordLog(
+    "INFO",
+    `Ingested ${createdIds.length} semantic chunk(s) from ${preview.files_scanned} document(s) (replaced ${replacedIds.length}, unchanged ${preview.skipped_unchanged}).`,
+    "memory"
+  );
+
+  return res.status(201).json({
+    committed: true,
+    files_scanned: preview.files_scanned,
+    new_chunks: createdIds.length,
+    skipped_unchanged: preview.skipped_unchanged,
+    replaced_chunks: replacedIds.length,
+    replaced_ids: replacedIds,
+    secret_warnings: preview.secret_warnings,
+    created_ids: createdIds,
+    skip_reasons: preview.skip_reasons,
+    sync_items: syncItems,
+  });
+});
+
 // Activity / logs / tools / system / services
 app.get("/api/activity", requireToken, (req, res) => {
   const query = typeof req.query.query === "string" ? req.query.query.trim().toLowerCase() : "";
@@ -1443,7 +2512,35 @@ app.get("/api/logs", requireToken, (req, res) => {
 
 app.get("/api/tools", requireToken, (_req, res) => {
   const recent = auditEntries.filter((e) => String(e.event || "").startsWith("Tool")).slice(0, 40);
-  res.json({ tools: toolsCatalog, recent, available: true, detail: null });
+  const categories = {};
+  const risks = {};
+  for (const t of toolsCatalog) {
+    const c = t.category || "other";
+    const r = t.risk_level || "unknown";
+    categories[c] = (categories[c] || 0) + 1;
+    risks[r] = (risks[r] || 0) + 1;
+  }
+  res.json({
+    tools: toolsCatalog,
+    total: toolsCatalog.length,
+    est_tokens: estimateCatalogTokens(toolsCatalog),
+    categories,
+    risks,
+    recent,
+    available: true,
+    detail: null,
+  });
+});
+
+app.post("/api/tools/route", requireToken, (req, res) => {
+  const prompt = typeof req.body?.prompt === "string" ? req.body.prompt.trim() : "";
+  if (prompt.length > 2000) return res.status(400).json({ error: "prompt must be at most 2000 characters" });
+  const maxTools = req.body?.max_tools;
+  return res.json(selectToolsForPrompt(toolsCatalog, prompt, { maxTools }));
+});
+
+app.get("/api/traces/summary", requireToken, (_req, res) => {
+  res.json(buildTraceSummary(traceEntries));
 });
 
 app.get("/api/system", requireToken, (_req, res) => {
@@ -1485,7 +2582,8 @@ app.get("/api/services", requireToken, (_req, res) => {
         backend: "stub",
         backend_available: false,
         grounding: "stub",
-        detail: "Screen capture is unavailable in headless Linux container",
+        bounds_validator: "active",
+        detail: "Screen capture is unavailable in headless Linux container; strict box bounds validator is active.",
       },
       captures: visionCaptures.slice(0, 10),
     },
@@ -1567,6 +2665,143 @@ app.post("/api/schedules/tick", requireToken, (req, res) => {
 
 app.post("/api/delegation/:id/cancel", requireToken, (_req, res) => {
   return res.status(503).json({ error: "delegation is disabled in configuration" });
+});
+
+app.get("/api/evolution", requireToken, (_req, res) => {
+  const activeMemories = Array.from(memories.values()).filter((m) => !m.deleted).length;
+  res.json(buildRaphaelStatus({
+    nimConfigured: Boolean((process.env.NVIDIA_NIM_API_KEY || "").trim()),
+    openrouterConfigured: Boolean((process.env.OPENROUTER_API_KEY || "").trim()),
+    ollamaVisionUrl: (process.env.OLLAMA_BASE_URL || "").trim(),
+    toolsCount: toolsCatalog.length,
+    memoryCount: activeMemories,
+  }));
+});
+
+app.post("/api/vision/validate-bounds", requireToken, (req, res) => {
+  const boxes = req.body?.boxes;
+  if (!Array.isArray(boxes)) {
+    return res.status(400).json({ error: "boxes must be an array of normalized {x, y, width, height} objects" });
+  }
+  const result = validateNormalizedBoxes(boxes, {
+    frameWidth: req.body?.frame_width,
+    frameHeight: req.body?.frame_height,
+    originX: req.body?.origin_x,
+    originY: req.body?.origin_y,
+    maxBoxes: 50,
+  });
+  recordAudit("VisionBoundsValidated", {
+    source: "vision",
+    payload: {
+      accepted_count: result.accepted.length,
+      dropped_count: result.dropped.length,
+      frame_width: result.frame.width,
+      frame_height: result.frame.height,
+      clamped: false,
+    },
+  });
+  return res.json(result);
+});
+
+app.post("/api/vision/ground-preview", requireToken, async (req, res) => {
+  const query = typeof req.body?.query === "string" ? req.body.query.trim() : "";
+  if (!query) return res.status(400).json({ error: "query must not be empty" });
+  if (query.length > 240) return res.status(400).json({ error: "query must be at most 240 characters" });
+
+  const imageDataUrl = req.body?.image_data_url;
+  if (imageDataUrl !== undefined && imageDataUrl !== null && imageDataUrl !== "") {
+    if (typeof imageDataUrl !== "string" || !imageDataUrl.startsWith("data:image/")) {
+      return res.status(400).json({ error: "image_data_url must be a data:image/ URL" });
+    }
+    if (imageDataUrl.length > 48 * 1024) {
+      return res.status(413).json({ error: "image preview payload exceeds limit" });
+    }
+  }
+
+  const baseUrl = (process.env.OLLAMA_BASE_URL || "").trim().replace(/\/+$/, "");
+  if (!baseUrl) {
+    return res.status(503).json({
+      error: "No local vision grounding backend configured (set OLLAMA_BASE_URL for moondream). No screen was captured and no coordinates were fabricated.",
+      backend: "unconfigured",
+      screen_captured: false,
+    });
+  }
+
+  try {
+    const resp = await fetch(`${baseUrl}/api/tags`, {
+      method: "GET",
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!resp.ok) {
+      return res.status(502).json({
+        error: `Configured OLLAMA_BASE_URL returned HTTP ${resp.status}. No coordinates were fabricated.`,
+        backend: "ollama",
+        screen_captured: false,
+      });
+    }
+    const payload = await resp.json().catch(() => ({}));
+    const models = Array.isArray(payload?.models)
+      ? payload.models.map((m) => String(m?.name || "")).filter(Boolean)
+      : [];
+    const hasMoondream = models.some((m) => /moondream/i.test(m));
+    return res.json({
+      backend: "ollama",
+      reachable: true,
+      moondream_installed: hasMoondream,
+      models: models.slice(0, 20),
+      screen_captured: false,
+      coordinates: null,
+      detail: hasMoondream
+        ? "moondream is reachable at OLLAMA_BASE_URL. Run full GDI vision grounding on your local Windows runtime for live screen coordinates."
+        : "OLLAMA_BASE_URL is reachable, but moondream is not installed. Run `ollama pull moondream` locally.",
+    });
+  } catch {
+    return res.status(503).json({
+      error: "OLLAMA_BASE_URL is unreachable from this container. No screen was captured and no coordinates were fabricated.",
+      backend: "ollama",
+      screen_captured: false,
+    });
+  }
+});
+
+app.post("/api/evolution/streak", requireToken, (req, res) => {
+  const timeZone = typeof req.body?.time_zone === "string" && req.body.time_zone.trim()
+    ? req.body.time_zone.trim().slice(0, 64)
+    : "UTC";
+  let entries = req.body?.entries;
+  if (typeof req.body?.raw === "string" && req.body.raw.trim()) {
+    const trimmed = req.body.raw.trim();
+    if (trimmed.length > 48 * 1024) {
+      return res.status(413).json({ error: "nightly log payload exceeds 48 KB limit" });
+    }
+    try {
+      const parsed = JSON.parse(trimmed);
+      entries = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.runs) ? parsed.runs : [parsed]);
+    } catch {
+      const lines = trimmed.split(/\r?\n/).filter((l) => l.trim());
+      entries = [];
+      for (const line of lines.slice(0, 500)) {
+        try {
+          entries.push(JSON.parse(line));
+        } catch {
+          return res.status(400).json({ error: "Could not parse pasted JSON / JSONL nightly entries." });
+        }
+      }
+    }
+  }
+  if (!Array.isArray(entries)) {
+    return res.status(400).json({ error: "Provide an array of {date/at, ok} nightly entries or JSON/JSONL text." });
+  }
+  const normalized = entries.slice(0, 500).map((e) => ({
+    at: e?.at || e?.date || e?.timestamp || null,
+    ok: e?.ok === true || String(e?.status || "").toLowerCase() === "green" || String(e?.status || "").toLowerCase() === "pass",
+  }));
+  const result = computeStabilityStreak(normalized, { timeZone, targetDays: 30 });
+  recordAudit("NightlyStreakChecked", {
+    source: "evolution",
+    payload: { streak_days: result.streak_days, remaining_days: result.remaining_days, time_zone: result.time_zone },
+  });
+  return res.json(result);
 });
 
 app.use((_req, res) => {

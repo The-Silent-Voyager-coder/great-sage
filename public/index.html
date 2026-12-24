@@ -27,6 +27,10 @@
       </div>
     </div>
     <div class="topbar-status">
+      <button id="cmd-open-btn" class="cmd-trigger" type="button"
+              aria-label="Open quick jump palette (Ctrl+K)" title="Quick jump (Ctrl+K)">
+        <span>Jump</span><kbd>Ctrl K</kbd>
+      </button>
       <span id="overall" class="badge unknown">checking</span>
       <button id="approvals-count" class="badge degraded" type="button" hidden>0 approvals</button>
       <button id="theme-toggle" class="icon-button" type="button"
@@ -49,9 +53,15 @@
           <div class="nav-label">Operate</div>
           <button class="nav-item" type="button" data-view="chat">Chat</button>
           <button class="nav-item" type="button" data-view="agent">Agent</button>
-          <button class="nav-item" type="button" data-view="plans">Plans</button>
-          <button class="nav-item" type="button" data-view="tasks">Tasks</button>
-          <button class="nav-item" type="button" data-view="approvals">Approvals</button>
+          <button class="nav-item" type="button" data-view="plans">
+            <span>Plans</span><span id="nav-badge-plans" class="nav-count" hidden></span>
+          </button>
+          <button class="nav-item" type="button" data-view="tasks">
+            <span>Tasks</span><span id="nav-badge-tasks" class="nav-count" hidden></span>
+          </button>
+          <button class="nav-item" type="button" data-view="approvals">
+            <span>Approvals</span><span id="nav-badge-approvals" class="nav-count warn" hidden></span>
+          </button>
         </div>
         <div class="nav-group">
           <div class="nav-label">Know</div>
@@ -66,8 +76,15 @@
         <span>&ldquo;</span>
         <p>The Sage does not hurry, yet everything is accomplished.</p>
       </div>
+      <div class="sidebar-sync" aria-live="polite">
+        <div id="sync-status" class="sub">Local session</div>
+        <div class="sync-actions">
+          <button id="sync-auth-btn" type="button" class="sync-btn">Sign in to sync</button>
+          <button id="sync-now-btn" type="button" class="sync-btn" hidden>Sync now</button>
+        </div>
+      </div>
       <div class="sidebar-note">
-        <div class="sub">Loopback only</div>
+        <div class="sub">Observatory plane</div>
         <div class="sub">Token-gated · audited</div>
       </div>
     </aside>
@@ -134,47 +151,73 @@
           </div>
         </section>
         <div class="overview-grid">
-          <article class="card stat">
+          <article class="card stat stat-link" data-goto="system" role="button" tabindex="0" aria-label="Open System health">
             <div class="stat-label">Overall health</div>
             <div id="ov-health" class="stat-value">—</div>
             <div id="ov-health-note" class="stat-note muted">Loading...</div>
           </article>
-          <article class="card stat">
+          <article class="card stat stat-link" data-goto="agent" role="button" tabindex="0" aria-label="Open Agent runs">
             <div class="stat-label">Current run</div>
             <div id="ov-run" class="stat-value">—</div>
             <div id="ov-run-note" class="stat-note muted">Loading...</div>
           </article>
-          <article class="card stat">
+          <article class="card stat stat-link" data-goto="approvals" role="button" tabindex="0" aria-label="Review pending approvals">
             <div class="stat-label">Pending approvals</div>
             <div id="ov-approvals" class="stat-value">0</div>
             <div id="ov-approvals-note" class="stat-note muted">Loading...</div>
           </article>
-          <article class="card stat">
+          <article class="card stat stat-link" data-goto="memory" role="button" tabindex="0" aria-label="Open Memory">
             <div class="stat-label">Memory</div>
             <div id="ov-memory" class="stat-value">—</div>
             <div id="ov-memory-note" class="stat-note muted">Loading...</div>
           </article>
-          <article class="card stat">
+          <article class="card stat stat-link" data-goto="system" role="button" tabindex="0" aria-label="Open Workspaces in System">
             <div class="stat-label">Workspace</div>
             <div id="ov-workspace" class="stat-value">—</div>
             <div id="ov-workspace-note" class="stat-note muted">Loading...</div>
           </article>
-          <article class="card stat">
+          <article class="card stat stat-link" data-goto="services" role="button" tabindex="0" aria-label="Open Services and delegation">
             <div class="stat-label">Delegation</div>
             <div id="ov-delegation" class="stat-value">—</div>
             <div id="ov-delegation-note" class="stat-note muted">Loading...</div>
           </article>
-          <article class="card stat">
+          <article class="card stat stat-link" data-goto="plans" role="button" tabindex="0" aria-label="Open Plans">
             <div class="stat-label">Plans</div>
             <div id="ov-plans" class="stat-value">—</div>
             <div id="ov-plans-note" class="stat-note muted">Loading...</div>
           </article>
-          <article class="card stat">
+          <article class="card stat stat-link" data-goto="tasks" role="button" tabindex="0" aria-label="Open Tasks">
             <div class="stat-label">Tasks</div>
             <div id="ov-tasks" class="stat-value">—</div>
             <div id="ov-tasks-note" class="stat-note muted">Loading...</div>
           </article>
         </div>
+        <section id="raphael-panel" class="panel raphael-panel">
+          <div class="panel-head">
+            <div>
+              <h2>Raphael readiness</h2>
+              <p id="raphael-summary" class="muted">Checking live gates...</p>
+            </div>
+            <button id="raphael-refresh" type="button">Refresh gates</button>
+          </div>
+          <div id="raphael-gates" class="raphael-gates">
+            <div class="empty">Loading gate status...</div>
+          </div>
+          <div class="streak-checker">
+            <h2 class="panel-subhead">Nightly streak checker</h2>
+            <p class="muted">Paste real <code>nightly.py</code> JSON or JSONL entries (<code>{"at": "...", "ok": true}</code>) to compute your consecutive local-calendar streak without fabricating missing days.</p>
+            <div class="streak-row">
+              <textarea id="streak-input" rows="3" spellcheck="false" placeholder='[{"date":"2026-12-19","ok":true},{"date":"2026-12-20","ok":true}]'></textarea>
+              <div class="streak-controls">
+                <label for="streak-tz" class="muted">Timezone</label>
+                <input id="streak-tz" type="text" value="UTC" placeholder="e.g. Asia/Kolkata">
+                <button id="streak-calc-btn" type="button" class="primary">Calculate streak</button>
+              </div>
+            </div>
+            <div id="streak-result" class="muted"></div>
+          </div>
+          <p id="raphael-honest-note" class="muted raphael-note"></p>
+        </section>
         <section class="panel overview-help">
           <h2>How this works</h2>
           <p class="muted">
@@ -282,6 +325,48 @@
               Screen capture is a sensor. Use the CLI or the ASK-gated vision tools;
               this dashboard never captures your screen.
             </div>
+            <div class="vision-inspector">
+              <h2 class="panel-subhead">Bounds &amp; grounding inspector</h2>
+              <label for="vision-file-input">Preview screenshot (local file, stays in browser)</label>
+              <input id="vision-file-input" type="file" accept="image/*">
+              <div id="vision-preview-wrap" class="vision-preview-wrap" hidden>
+                <img id="vision-preview-img" alt="Local screenshot preview">
+                <svg id="vision-preview-svg" class="vision-preview-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-label="Validated bounding box overlay"></svg>
+              </div>
+              <div class="vision-dims">
+                <label>Width (px)
+                  <input id="vision-frame-w" type="number" min="1" max="16384" value="1280">
+                </label>
+                <label>Height (px)
+                  <input id="vision-frame-h" type="number" min="1" max="16384" value="720">
+                </label>
+                <label>Origin X
+                  <input id="vision-origin-x" type="number" value="0">
+                </label>
+                <label>Origin Y
+                  <input id="vision-origin-y" type="number" value="0">
+                </label>
+              </div>
+              <label for="vision-boxes-input">Candidate normalized boxes JSON (0..1; out-of-frame boxes are dropped, never clamped)</label>
+              <textarea id="vision-boxes-input" rows="5" spellcheck="false">[
+  {"label": "Attack button", "x": 0.04, "y": 0.78, "width": 0.16, "height": 0.14, "confidence": 0.91},
+  {"label": "Gold counter", "x": 0.72, "y": 0.04, "width": 0.22, "height": 0.08, "confidence": 0.84},
+  {"label": "Offscreen hallucination", "x": 0.92, "y": 0.50, "width": 0.20, "height": 0.10, "confidence": 0.42}
+]</textarea>
+              <div class="actions">
+                <button id="vision-validate-btn" type="button" class="primary">Validate bounds</button>
+                <span id="vision-validate-note" class="muted"></span>
+              </div>
+              <div id="vision-bounds-result" class="empty scroll-list">Click Validate bounds to inspect accepted vs dropped boxes.</div>
+              <form id="vision-ground-form" class="vision-ground-form">
+                <label for="vision-ground-query">Probe grounding model (honest reachability check only)</label>
+                <input id="vision-ground-query" type="text" placeholder="e.g. find the Attack button" value="Attack button">
+                <div class="actions">
+                  <button id="vision-ground-btn" type="submit">Probe grounding model</button>
+                  <span id="vision-ground-note" class="muted"></span>
+                </div>
+              </form>
+            </div>
             <h2 class="panel-subhead">Recent captures</h2>
             <div id="vision-captures" class="empty scroll-list">No captures.</div>
           </section>
@@ -335,7 +420,7 @@
         <div class="chat-layout">
           <aside class="panel chat-sessions-panel" aria-label="Saved conversations">
             <h2>Conversations</h2>
-            <p class="panel-lede">Saved locally in sage-chat.db. Never memory.</p>
+            <p class="panel-lede">Session history — sign in to persist. Never memory.</p>
             <div id="chat-history-note" class="chat-history-note muted"></div>
             <div id="chat-sessions" class="empty chat-session-list">
               No saved conversations yet.
@@ -365,12 +450,46 @@
               </div>
             </div>
             <form id="chat-form" class="chat-form">
+              <div class="chat-provider-bar">
+                <label for="chat-provider" class="muted">Provider</label>
+                <select id="chat-provider" aria-label="Chat AI provider">
+                  <option value="auto">Auto (first configured)</option>
+                  <option value="nim">NVIDIA NIM</option>
+                  <option value="openrouter">OpenRouter (free)</option>
+                  <option value="mock">Offline Mock</option>
+                </select>
+                <label for="chat-model" class="muted">Model</label>
+                <select id="chat-model" aria-label="Chat AI model">
+                  <option value="">Provider default</option>
+                </select>
+                <span id="chat-provider-hint" class="muted"></span>
+              </div>
+              <div id="chat-drop-hint" class="file-drop-hint muted" hidden>Drop text, code, photos (PNG/JPG/WebP/GIF), or videos (MP4/WebM/MOV) for Great Sage</div>
+              <div id="chat-attachments" class="attachment-chips" hidden></div>
               <label for="chat-input" class="sr-only">Message Great Sage</label>
               <textarea id="chat-input" rows="2" maxlength="8000"
-                        placeholder="Message Great Sage (Enter to send)"></textarea>
+                        placeholder="Message Great Sage or drop files, photos, or videos here (Enter to send)"></textarea>
               <div class="chat-compose-actions">
-                <span id="chat-note" class="muted" role="status" aria-live="polite"></span>
-                <button id="chat-send" type="submit" class="primary">Send</button>
+                <div class="chat-attach-group">
+                  <input id="chat-file-input" type="file" multiple hidden
+                         accept=".md,.markdown,.txt,.rst,.json,.yaml,.yml,.toml,.csv,.tsv,.xml,.html,.htm,.css,.js,.mjs,.cjs,.ts,.tsx,.jsx,.py,.go,.rs,.java,.c,.h,.cpp,.hpp,.cs,.rb,.php,.sh,.ps1,.sql,.ini,.cfg,.conf,.log,.graphql,.proto,image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/quicktime,.png,.jpg,.jpeg,.webp,.gif,.mp4,.webm,.mov">
+                  <button id="chat-attach-btn" class="chat-attach-btn" type="button"
+                          title="Attach docs, code, photos (PNG/JPG/WebP/GIF), or videos (MP4/WebM/MOV)"
+                          aria-label="Attach files, photos, or videos">
+                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none"
+                         stroke="currentColor" stroke-width="1.9" stroke-linecap="round"
+                         stroke-linejoin="round" aria-hidden="true">
+                      <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
+                    </svg>
+                    <span>Attach</span>
+                    <span id="chat-attach-count" class="chat-attach-count tabular" hidden>0</span>
+                  </button>
+                  <span id="chat-note" class="muted" role="status" aria-live="polite"></span>
+                </div>
+                <div class="chat-send-group">
+                  <span id="chat-char-count" class="muted tabular" hidden></span>
+                  <button id="chat-send" type="submit" class="primary">Send</button>
+                </div>
               </div>
             </form>
           </section>
@@ -425,6 +544,10 @@
           <section class="panel agent-state">
             <h2>Run state</h2>
             <p class="panel-lede">The current or most recent run, updated live.</p>
+            <div id="agent-approval-banner" class="inline-banner warn" hidden>
+              <span id="agent-approval-banner-text">Waiting for your approval before continuing.</span>
+              <button id="agent-approval-jump" type="button" class="primary">Review approval</button>
+            </div>
             <div id="run-state" class="muted run-state" aria-live="polite">idle</div>
             <h2 class="panel-subhead">Live timeline</h2>
             <div id="timeline" class="timeline empty">No execution yet.</div>
@@ -470,8 +593,13 @@
           <form id="plan-form">
             <label for="plan-goal">Goal</label>
             <textarea id="plan-goal"
-                      placeholder="Inspect the workspace and list its files..."
+                      placeholder="Inspect the workspace and list its files... (Ctrl+Enter to create)"
                       required></textarea>
+            <div class="quick-prompts" aria-label="Example plan goals">
+              <button type="button" class="prompt-chip" data-plan-example="List files in the workspace and read README.md">List files &amp; read README</button>
+              <button type="button" class="prompt-chip" data-plan-example="Check system info and running processes">Check system &amp; processes</button>
+              <button type="button" class="prompt-chip" data-plan-example="Inspect workspace files and summarize project structure">Inspect project structure</button>
+            </div>
             <label for="plan-workspace">Workspace (optional)</label>
             <select id="plan-workspace">
               <option value="">No workspace</option>
@@ -486,12 +614,35 @@
           <section class="panel">
             <h2>Stored plans</h2>
             <p class="panel-lede">Draft, verify, then approve — nothing runs from this list.</p>
+            <div class="ledger-toolbar">
+              <input id="plan-search" type="search" aria-label="Search plans" placeholder="Search plans by goal or id...">
+              <div id="plan-status-tabs" class="segmented" role="tablist" aria-label="Filter plans by status">
+                <button type="button" class="seg-btn active" data-status="" role="tab" aria-selected="true">All</button>
+                <button type="button" class="seg-btn" data-status="draft" role="tab" aria-selected="false">Draft</button>
+                <button type="button" class="seg-btn" data-status="ready" role="tab" aria-selected="false">Ready</button>
+                <button type="button" class="seg-btn" data-status="running" role="tab" aria-selected="false">Running</button>
+                <button type="button" class="seg-btn" data-status="completed" role="tab" aria-selected="false">Done</button>
+                <button type="button" class="seg-btn" data-status="failed" role="tab" aria-selected="false">Failed</button>
+              </div>
+            </div>
+            <div id="plans-meta" class="muted tabular"></div>
             <div class="ledger-scroll">
               <div id="plans" class="empty">No plans.</div>
             </div>
+            <div id="plans-pager" class="pager" hidden>
+              <button id="plans-prev" type="button">Previous</button>
+              <span id="plans-page-info" class="muted tabular"></span>
+              <button id="plans-next" type="button">Next</button>
+            </div>
           </section>
           <section class="panel ledger-detail">
-            <h2>Plan detail</h2>
+            <div class="detail-head-row">
+              <h2>Plan detail</h2>
+              <div id="plan-view-toggle" class="segmented" role="group" aria-label="Plan step view mode">
+                <button type="button" class="seg-btn active" data-mode="graph">Graph</button>
+                <button type="button" class="seg-btn" data-mode="list">List</button>
+              </div>
+            </div>
             <div id="plan-detail" class="empty detail-placeholder">
               Select a plan to inspect its steps.
             </div>
@@ -511,8 +662,24 @@
           <section class="panel">
             <h2>Stored tasks</h2>
             <p class="panel-lede">Every step crosses the secure tool pipeline.</p>
+            <div class="ledger-toolbar">
+              <input id="task-search" type="search" aria-label="Search tasks" placeholder="Search tasks by goal, plan, or id...">
+              <div id="task-status-tabs" class="segmented" role="tablist" aria-label="Filter tasks by state">
+                <button type="button" class="seg-btn active" data-status="" role="tab" aria-selected="true">All</button>
+                <button type="button" class="seg-btn" data-status="running" role="tab" aria-selected="false">Running</button>
+                <button type="button" class="seg-btn" data-status="completed" role="tab" aria-selected="false">Done</button>
+                <button type="button" class="seg-btn" data-status="failed" role="tab" aria-selected="false">Failed</button>
+                <button type="button" class="seg-btn" data-status="cancelled" role="tab" aria-selected="false">Cancelled</button>
+              </div>
+            </div>
+            <div id="tasks-meta" class="muted tabular"></div>
             <div class="ledger-scroll">
               <div id="tasks" class="empty">No tasks.</div>
+            </div>
+            <div id="tasks-pager" class="pager" hidden>
+              <button id="tasks-prev" type="button">Previous</button>
+              <span id="tasks-page-info" class="muted tabular"></span>
+              <button id="tasks-next" type="button">Next</button>
             </div>
           </section>
           <section class="panel ledger-detail">
@@ -646,6 +813,75 @@
             shown only when you choose to reveal it.
           </p>
         </section>
+        <section class="panel" id="memory-ingest-panel">
+          <div class="panel-head">
+            <h2>Ingest documents</h2>
+            <span class="badge warn">MEDIUM RISK · APPROVAL GATE</span>
+          </div>
+          <p class="muted">
+            Drop text, markdown, or code files — or scan an allowed workspace folder.
+            Preview runs first with zero writes; committing requires explicit approval.
+            Binaries, hidden/vendor folders, and secret files are skipped automatically.
+          </p>
+          <div class="ingest-mode-tabs" role="tablist" aria-label="Document ingestion source">
+            <button id="ingest-tab-upload" type="button" class="ingest-tab active" role="tab" aria-selected="true">Drop / Paste files</button>
+            <button id="ingest-tab-path" type="button" class="ingest-tab" role="tab" aria-selected="false">Allowed workspace path</button>
+          </div>
+          <form id="memory-ingest-form">
+            <div id="ingest-upload-section">
+              <div id="ingest-drop-zone" class="drop-zone" tabindex="0" role="button" aria-label="Drop documents here or click to browse">
+                <strong>Drop documents here</strong>
+                <span class="muted">or click to choose files (md, txt, json, yaml, code · max 512 KiB each)</span>
+                <input id="ingest-file-input" type="file" multiple hidden
+                       accept=".md,.markdown,.txt,.rst,.json,.yaml,.yml,.toml,.csv,.tsv,.xml,.html,.htm,.css,.js,.mjs,.cjs,.ts,.tsx,.jsx,.py,.go,.rs,.java,.c,.h,.cpp,.hpp,.cs,.rb,.php,.sh,.ps1,.sql,.ini,.cfg,.conf,.log,.graphql,.proto">
+              </div>
+              <div id="ingest-queued-files" class="attachment-chips" hidden></div>
+              <div class="row ingest-paste-row">
+                <div>
+                  <label for="ingest-paste-name">Or paste text as filename (optional)</label>
+                  <input id="ingest-paste-name" type="text" placeholder="notes.md">
+                </div>
+              </div>
+              <label for="ingest-paste-text" class="sr-only">Pasted document text</label>
+              <textarea id="ingest-paste-text" rows="3"
+                        placeholder="Optional: paste markdown, specs, or code notes directly..."></textarea>
+            </div>
+            <div id="ingest-path-section" hidden>
+              <label for="ingest-path-input">Workspace path (relative to approved root)</label>
+              <input id="ingest-path-input" type="text" value="docs" placeholder="docs or docs/MEMORY.md">
+            </div>
+            <div class="row ingest-options-row">
+              <div>
+                <label for="ingest-chunk-chars">Chunk size (chars)</label>
+                <input id="ingest-chunk-chars" type="number" min="200" max="4000" step="100" value="1200">
+              </div>
+              <div>
+                <label for="ingest-max-chunks">Max new chunks</label>
+                <input id="ingest-max-chunks" type="number" min="1" max="200" step="1" value="50">
+              </div>
+              <div>
+                <label for="ingest-confidence">Confidence</label>
+                <input id="ingest-confidence" type="number" min="0" max="1" step="0.05" value="0.85">
+              </div>
+            </div>
+            <div class="ingest-checks">
+              <label class="inline-check">
+                <input id="ingest-replace" type="checkbox">
+                Replace existing chunks from the same document (soft-delete old chunks)
+              </label>
+              <label class="inline-check">
+                <input id="ingest-redact" type="checkbox" checked>
+                Automatically redact detected secrets before saving
+              </label>
+            </div>
+            <div class="actions">
+              <button id="ingest-preview-btn" type="submit" class="primary">Preview ingestion</button>
+              <button id="ingest-reset-btn" type="button">Clear</button>
+              <span id="ingest-note" class="muted" role="status" aria-live="polite"></span>
+            </div>
+          </form>
+          <div id="ingest-preview-box" class="ingest-preview-box" hidden></div>
+        </section>
       </section>
 
       <section id="view-system" class="view" data-view="system">
@@ -685,9 +921,10 @@
             <form id="workspace-scan-form">
               <label for="workspace-root">Scan a workspace root</label>
               <input id="workspace-root" type="text"
-                     placeholder="C:/GREATSAGE/workspaces/my-project" required>
+                     placeholder=". (current workspace folder)" required>
               <div class="actions">
                 <button id="workspace-scan" type="submit" class="primary">Scan</button>
+                <button id="workspace-use-current" type="button">Use current folder</button>
                 <span id="workspace-note" class="muted"></span>
               </div>
             </form>
@@ -703,11 +940,35 @@
           </section>
           <section class="panel">
             <h2>Tools</h2>
+            <div class="tools-filter-bar">
+              <input id="tools-search" type="text" aria-label="Filter tools" placeholder="Search 66 tools by name, id, or description...">
+              <select id="tools-category" aria-label="Filter tool category">
+                <option value="">All categories</option>
+              </select>
+            </div>
+            <div id="tools-summary" class="muted"></div>
+            <div class="tool-router-box">
+              <div class="muted">Context router: sends only relevant tools per prompt instead of all 66.</div>
+              <div class="tool-router-controls">
+                <input id="tool-router-prompt" type="text" aria-label="Test prompt for tool router" placeholder="Try: check git diff and test a regex">
+                <select id="tool-router-max" aria-label="Max routed tools">
+                  <option value="6">Max 6</option>
+                  <option value="8" selected>Max 8</option>
+                  <option value="12">Max 12</option>
+                </select>
+                <button id="tool-router-btn" type="button" class="primary">Route</button>
+              </div>
+              <div id="tool-router-result" class="muted"></div>
+            </div>
             <div class="ledger-scroll">
               <div id="tools-list" class="empty">Loading...</div>
             </div>
             <h2 class="panel-subhead">Recent tool activity</h2>
             <div id="tool-recent" class="empty scroll-list">No tool activity yet.</div>
+          </section>
+          <section class="panel">
+            <h2>Traces &amp; token accounting</h2>
+            <div id="traces-summary" class="empty">Loading...</div>
           </section>
           <section class="panel">
             <h2>Configuration</h2>
@@ -720,7 +981,34 @@
       </section>
     </main>
   </div>
-  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <div id="confirm-backdrop" class="modal-backdrop" hidden>
+    <div id="confirm-modal" class="modal-card" role="dialog" aria-modal="true"
+         aria-labelledby="confirm-title" aria-describedby="confirm-message">
+      <div class="eyebrow">CONFIRM ACTION</div>
+      <h2 id="confirm-title">Please confirm</h2>
+      <p id="confirm-message" class="muted"></p>
+      <div class="modal-actions">
+        <button id="confirm-cancel" type="button">Cancel</button>
+        <button id="confirm-ok" type="button" class="primary">Confirm</button>
+      </div>
+    </div>
+  </div>
+  <div id="palette-backdrop" class="modal-backdrop" hidden>
+    <div id="palette-modal" class="modal-card palette-card" role="dialog" aria-modal="true"
+         aria-label="Quick jump palette">
+      <div class="palette-search-row">
+        <input id="palette-input" type="text" role="combobox" aria-autocomplete="list" aria-expanded="true"
+               placeholder="Jump to a view, action, plan, or conversation..." autocomplete="off" spellcheck="false">
+        <button id="palette-close" type="button" class="palette-esc-btn" aria-label="Close quick jump palette">Esc</button>
+      </div>
+      <div id="palette-list" class="palette-list" role="listbox" aria-label="Quick jump results"></div>
+    </div>
+  </div>
+  <div id="toast" class="toast" role="status" aria-live="polite">
+    <span id="toast-msg"></span>
+    <button id="toast-close" type="button" class="toast-close" aria-label="Dismiss notification">&times;</button>
+  </div>
+  <script type="module" src="/firebase-sync.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>
