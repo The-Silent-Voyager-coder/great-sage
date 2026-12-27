@@ -32,8 +32,8 @@ Trigger — ALL of these hold on a clean run:
    (shipped in `MemoryService.recall` for chat/agent context).
 5. **30-day stability**: nightly suite green for 30 consecutive days,
    zero silent fallbacks added (`nightly.py` logs local calendar-day runs
-   via `core.timezone`; day 2/30 green on 2026-12-20; scheduled task has
-   03:00 wake + midday/evening/logon `--if-needed` catch-ups).
+   via `core.timezone`; 8/30 scheduled green days 2026-12-19–2026-12-26 IST;
+   scheduled task has 03:00 wake + midday/evening/logon `--if-needed` catch-ups).
 
 On promotion: persona shifts from report-style to counsel — Raphael
 *advises*, including telling the operator "no".

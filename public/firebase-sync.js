@@ -14,6 +14,7 @@ import {
   getDocFromServer,
   getDocs,
   getFirestore,
+  initializeFirestore,
   limit,
   query,
   serverTimestamp,
@@ -84,7 +85,8 @@ async function testConnection() {
   try {
     await getDocFromServer(doc(db, "test", "connection"));
   } catch (error) {
-    if (error instanceof Error && error.message.includes("the client is offline")) {
+    const msg = error instanceof Error ? error.message : String(error);
+    if (msg.includes("the client is offline") && (typeof navigator === "undefined" || navigator.onLine !== false)) {
       console.error("Please check your Firebase configuration.");
     }
   }
@@ -169,7 +171,15 @@ async function init(onAuthChange) {
       }
       app = initializeApp(cfg);
       auth = getAuth(app);
-      db = getFirestore(app, cfg.firestoreDatabaseId);
+      try {
+        db = initializeFirestore(
+          app,
+          { experimentalForceLongPolling: true },
+          cfg.firestoreDatabaseId
+        );
+      } catch (_err) {
+        db = getFirestore(app, cfg.firestoreDatabaseId);
+      }
       googleProvider = new GoogleAuthProvider();
       ready = true;
 

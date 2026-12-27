@@ -28,13 +28,27 @@ import {
   prepareChatMedia,
   scanAllowedDirectory,
 } from "./lib/doc-ingest.mjs";
+import {
+  buildMediaSummaryPreview,
+  buildMemoryRecallBlock,
+  buildVisionFallbackCandidates,
+  isTransientVisionError,
+} from "./lib/chat-upgrades.mjs";
+import {
+  TINY_HEALTHCHECK_PNG_DATA_URL,
+  buildPlanRiskSummary,
+  buildRecallPreview,
+  classifyModelCapabilities,
+  extractDeltaTextFromSsePayload,
+  parseSseBuffer,
+} from "./lib/polish-helpers.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = "0.0.0.0";
-const SAGE_VERSION = "0.3.0";
+const SAGE_VERSION = "0.8.0";
 
 const MAX_BODY_BYTES = 64 * 1024;
 const MAX_PROMPT = 8000;
@@ -49,6 +63,7 @@ const MAX_RUNS = 20;
 const MAX_MEMORIES = 500;
 const MAX_INGEST_PREVIEWS = 10;
 const INGEST_PREVIEW_TTL_MS = 10 * 60 * 1000;
+const MAX_MEDIA_SUMMARY_PREVIEWS = 12;
 const MAX_WORKSPACES = 25;
 const MAX_SESSIONS = 50;
 const DEFAULT_NIM_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b";
@@ -56,6 +71,7 @@ const DEFAULT_OPENROUTER_MODEL = "nvidia/nemotron-3.5-super-vl:free";
 
 let chatBusy = false;
 const ingestPreviews = new Map();
+const mediaSummaryPreviews = new Map();
 
 const TOKEN = process.env.GREATSAGE_TOKEN || crypto.randomBytes(24).toString("base64url");
 const INDEX_TEMPLATE = fs.readFileSync(path.join(__dirname, "public", "index.html"), "utf-8");
@@ -953,26 +969,29 @@ async function generateChatReply(messages, requestedProvider = "auto", options =
   }
   const fastMode = options.fastMode !== false;
   const attachmentBlock = typeof options.attachmentBlock === "string" ? options.attachmentBlock : "";
+  const memoryBlock = typeof options.memoryBlock === "string" ? options.memoryBlock : "";
   const attachmentMeta = Array.isArray(options.attachmentMeta) ? options.attachmentMeta : [];
   const mediaMeta = Array.isArray(options.mediaMeta) ? options.mediaMeta : [];
   const openaiMediaParts = Array.isArray(options.openaiMediaParts) ? options.openaiMediaParts : [];
   const anthropicMediaParts = Array.isArray(options.anthropicMediaParts) ? options.anthropicMediaParts : [];
+  const visionFallback = options.visionFallback !== false;
 
   const promptMessages = cleanMessages.map((m) => ({ ...m }));
   const hasMedia = openaiMediaParts.length > 0 || anthropicMediaParts.length > 0;
   if (promptMessages.length > 0) {
     const lastIdx = promptMessages.length - 1;
     if (promptMessages[lastIdx].role === "user") {
-      const combinedText = attachmentBlock
-        ? `${promptMessages[lastIdx].content}\n\n${attachmentBlock}`
-        : promptMessages[lastIdx].content;
+      const blocks = [promptMessages[lastIdx].content];
+      if (memoryBlock) blocks.push(memoryBlock);
+      if (attachmentBlock) blocks.push(attachmentBlock);
+      const combinedText = blocks.join("\n\n");
       if (hasMedia) {
         promptMessages[lastIdx] = {
           role: "user",
           content: [{ type: "text", text: combinedText }, ...openaiMediaParts],
           _anthropicContent: [{ type: "text", text: combinedText }, ...anthropicMediaParts],
         };
-      } else if (attachmentBlock) {
+      } else if (memoryBlock || attachmentBlock) {
         promptMessages[lastIdx] = { role: "user", content: combinedText };
       }
     }
@@ -988,44 +1007,322 @@ async function generateChatReply(messages, requestedProvider = "auto", options =
       model: "mock-sage-v1",
       usage: null,
       reasoning_used: false,
+      fallback_note: null,
+      attempts: [],
     };
   }
 
-  const spec = getProviderSpec(selected);
-  if (!spec || !isProviderConfigured(spec, process.env)) {
-    const missingVar = spec?.urlEnv || spec?.keyEnv || "provider API key";
-    const err = new Error(`${spec?.label || selected} is not configured (missing ${missingVar}).`);
+  const primarySpec = getProviderSpec(selected);
+  if (!primarySpec || !isProviderConfigured(primarySpec, process.env)) {
+    const missingVar = primarySpec?.urlEnv || primarySpec?.keyEnv || "provider API key";
+    const err = new Error(`${primarySpec?.label || selected} is not configured (missing ${missingVar}).`);
     err.status = 503;
     throw err;
+  }
+
+  const primaryModel = requestedModel || getProviderModel(primarySpec, process.env);
+  const candidates = hasMedia
+    ? buildVisionFallbackCandidates({
+        primaryProvider: selected,
+        primaryModel,
+        getSpec: getProviderSpec,
+        isConfigured: (s) => isProviderConfigured(s, process.env),
+        getModel: (s) => getProviderModel(s, process.env),
+        allowFallback: visionFallback,
+      })
+    : [{ provider: selected, model: primaryModel, label: primarySpec.label }];
+
+  const attempts = [];
+  let lastErr = null;
+  for (let i = 0; i < candidates.length; i += 1) {
+    const cand = candidates[i];
+    const spec = getProviderSpec(cand.provider);
+    if (!spec) continue;
+    const endpoint = getProviderEndpoint(spec, process.env);
+    const apiKey = spec.keyEnv ? (process.env[spec.keyEnv] || "").trim() : "ollama-local";
+    try {
+      const res = spec.kind === "anthropic"
+        ? await callAnthropicNative({
+            url: endpoint,
+            apiKey,
+            model: cand.model,
+            messages: promptMessages.map((m) => ({
+              role: m.role,
+              content: m._anthropicContent || m.content,
+            })),
+            maxTokens,
+          })
+        : await callOpenAICompatible({
+            url: endpoint,
+            apiKey,
+            model: cand.model,
+            messages: promptMessages.map((m) => ({ role: m.role, content: m.content })),
+            maxTokens,
+            extraHeaders: spec.extraHeaders || {},
+            providerId: spec.id,
+            fastMode,
+            timeoutMs,
+          });
+      const fallbackNote = i > 0 && attempts.length > 0
+        ? `Fallback: answered via ${spec.label} (${res.model}) after ${attempts.map((a) => `${a.label} ${a.status || "error"}`).join(", ")}.`
+        : null;
+      return {
+        content: res.content,
+        provider: spec.id,
+        model: res.model,
+        usage: res.usage,
+        reasoning_used: Boolean(res.reasoning_used),
+        finish_reason: res.finish_reason || null,
+        fallback_note: fallbackNote,
+        attempts,
+      };
+    } catch (err) {
+      const rawMsg = String(err.message || "");
+      const statusMatch = rawMsg.match(/HTTP\s+(\d{3})/i);
+      const statusCode = statusMatch ? Number(statusMatch[1]) : null;
+      let shortReason = statusCode ? `HTTP ${statusCode}` : (/timed? ?out|abort/i.test(rawMsg) ? "timeout" : "error");
+      if (/content safety screening is temporarily unavailable/i.test(rawMsg)) {
+        shortReason = "HTTP 503 (image screening unavailable)";
+      } else if (/temporarily rate-limited upstream/i.test(rawMsg)) {
+        shortReason = "HTTP 429 (rate-limited)";
+      }
+      attempts.push({
+        provider: spec.id,
+        label: spec.label,
+        model: cand.model,
+        status: shortReason,
+        error: safeText(rawMsg, 140),
+      });
+      lastErr = err;
+      recordLog("WARNING", `${spec.label} (${cand.model}) chat failed: ${safeText(rawMsg, 200)}`, "intelligence");
+      const canRetryNext = hasMedia && visionFallback && i + 1 < candidates.length && isTransientVisionError(rawMsg);
+      if (!canRetryNext) break;
+    }
+  }
+
+  const rawMsg = String(lastErr?.message || "request failed");
+  let friendly = `${primarySpec.label} request failed: ${safeText(rawMsg, 180)}`;
+  if (hasMedia && attempts.length > 1) {
+    friendly = `All live vision candidates failed (${attempts.map((a) => `${a.label} ${a.model}: ${a.status}`).join("; ")}). No mock fallback was used — retry shortly or switch provider/model.`;
+  } else if (/content safety screening is temporarily unavailable/i.test(rawMsg)) {
+    friendly = `${primarySpec.label} image safety screening is temporarily unavailable upstream (HTTP 503). Your photo/video was validated properly — please retry shortly or switch to another vision-capable model or provider.`;
+  } else if (/temporarily rate-limited upstream/i.test(rawMsg)) {
+    friendly = `${primarySpec.label} model "${primaryModel}" is temporarily rate-limited upstream (HTTP 429). Please retry shortly or pick another model.`;
+  }
+  const wrapped = new Error(friendly);
+  wrapped.status = 502;
+  wrapped.attempts = attempts;
+  throw wrapped;
+}
+
+async function callOpenAICompatibleStream({
+  url,
+  apiKey,
+  model,
+  messages,
+  maxTokens = 1024,
+  extraHeaders = {},
+  providerId = "",
+  fastMode = true,
+  timeoutMs = 35_000,
+  signal = null,
+  onDelta,
+}) {
+  const baseBody = {
+    model,
+    messages: [{ role: "system", content: SYSTEM_PROMPT }, ...messages],
+    max_tokens: maxTokens,
+    temperature: 0.4,
+    stream: true,
+    stream_options: { include_usage: true },
+  };
+  const extras = buildFastModePayloadExtras(providerId, fastMode);
+  const fetchSignal = signal
+    ? (typeof AbortSignal.any === "function" ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : signal)
+    : AbortSignal.timeout(timeoutMs);
+
+  async function doFetch(bodyObj) {
+    return fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "text/event-stream",
+        Authorization: `Bearer ${apiKey}`,
+        ...extraHeaders,
+      },
+      body: JSON.stringify(bodyObj),
+      signal: fetchSignal,
+    });
+  }
+
+  let resp = await doFetch(extras ? { ...baseBody, ...extras } : baseBody);
+  if (!resp.ok && (resp.status === 400 || resp.status === 422)) {
+    const firstErr = await resp.text().catch(() => "");
+    if (/stream_options|include_usage/i.test(firstErr)) {
+      const noOpts = { ...baseBody };
+      delete noOpts.stream_options;
+      resp = await doFetch(extras ? { ...noOpts, ...extras } : noOpts);
+    } else if (extras && /chat_template_kwargs|enable_thinking|reasoning|extra|unknown|unrecognized|invalid/i.test(firstErr)) {
+      resp = await doFetch(baseBody);
+    } else {
+      throw new Error(`HTTP ${resp.status}: ${safeText(firstErr, 180) || resp.statusText}`);
+    }
+  }
+  if (!resp.ok) {
+    const errBody = await resp.text().catch(() => "");
+    throw new Error(`HTTP ${resp.status}: ${safeText(errBody, 180) || resp.statusText}`);
+  }
+
+  const contentType = String(resp.headers.get("content-type") || "").toLowerCase();
+  if (!contentType.includes("text/event-stream") || !resp.body) {
+    const data = await resp.json();
+    const choice = data?.choices?.[0];
+    const content = extractMessageText(choice?.message);
+    if (!content) throw new Error("provider returned an empty response");
+    if (typeof onDelta === "function") onDelta(content);
+    return {
+      content,
+      model: typeof data?.model === "string" && data.model.trim() ? data.model.trim() : model,
+      usage: extractReportedUsage(data?.usage),
+      finish_reason: typeof choice?.finish_reason === "string" ? choice.finish_reason : null,
+      reasoning_used: Boolean(extractReasoningText(choice?.message)),
+      streamed: false,
+    };
+  }
+
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+  let accumulated = "";
+  let resolvedModel = model;
+  let usage = null;
+  let finishReason = null;
+  let reasoningUsed = false;
+
+  while (true) {
+    if (signal?.aborted) {
+      await reader.cancel().catch(() => {});
+      const abortErr = new Error("Generation stopped by operator.");
+      abortErr.name = "AbortError";
+      throw abortErr;
+    }
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const parsed = parseSseBuffer(buffer);
+    buffer = parsed.remainder;
+    for (const evt of parsed.events) {
+      if (!evt.data || evt.data === "[DONE]") continue;
+      let payload;
+      try {
+        payload = JSON.parse(evt.data);
+      } catch {
+        continue;
+      }
+      if (typeof payload?.model === "string" && payload.model.trim()) resolvedModel = payload.model.trim();
+      const maybeUsage = extractReportedUsage(payload?.usage);
+      if (maybeUsage) usage = maybeUsage;
+      const choice = payload?.choices?.[0];
+      if (typeof choice?.finish_reason === "string" && choice.finish_reason) finishReason = choice.finish_reason;
+      if (choice?.delta?.reasoning_content || choice?.delta?.reasoning) reasoningUsed = true;
+      const chunkText = extractDeltaTextFromSsePayload(payload);
+      if (chunkText) {
+        accumulated += chunkText;
+        if (typeof onDelta === "function") onDelta(chunkText);
+      }
+    }
+  }
+
+  const finalContent = accumulated.trim();
+  if (!finalContent) {
+    throw new Error(`provider returned an empty stream${finishReason ? ` (finish_reason: ${finishReason})` : ""}`);
+  }
+  return {
+    content: finalContent,
+    model: resolvedModel,
+    usage,
+    finish_reason: finishReason,
+    reasoning_used: reasoningUsed,
+    streamed: true,
+  };
+}
+
+async function generateChatReplyStream(messages, requestedProvider = "auto", options = {}, onDelta = null) {
+  const cleanMessages = messages
+    .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
+    .map((m) => ({ role: m.role, content: m.content }));
+
+  const req = String(requestedProvider || "auto").trim().toLowerCase();
+  if (req && !isValidChatProvider(req)) {
+    const err = new Error(`unsupported chat provider: ${safeText(req, 40)}`);
+    err.status = 400;
+    throw err;
+  }
+
+  const requestedModel = typeof options.model === "string" ? options.model.trim() : "";
+  if (requestedModel && !isValidModelSlug(requestedModel)) {
+    const err = new Error("invalid model identifier");
+    err.status = 400;
+    throw err;
+  }
+
+  const selected = req === "auto" ? getConfiguredDefaultProvider() : req;
+  const spec = getProviderSpec(selected);
+  const hasMedia = (Array.isArray(options.openaiMediaParts) && options.openaiMediaParts.length > 0)
+    || (Array.isArray(options.anthropicMediaParts) && options.anthropicMediaParts.length > 0);
+
+  // Fall back gracefully to non-streaming generator for mock, anthropic, or multimodal fallback chains.
+  if (selected === "mock" || !spec || spec.kind === "anthropic" || hasMedia) {
+    const res = await generateChatReply(messages, requestedProvider, options);
+    if (typeof onDelta === "function" && res.content) onDelta(res.content);
+    return { ...res, streamed: false };
+  }
+
+  if (!isProviderConfigured(spec, process.env)) {
+    const missingVar = spec.urlEnv || spec.keyEnv || "provider API key";
+    const err = new Error(`${spec.label || selected} is not configured (missing ${missingVar}).`);
+    err.status = 503;
+    throw err;
+  }
+
+  const fastMode = options.fastMode !== false;
+  const attachmentBlock = typeof options.attachmentBlock === "string" ? options.attachmentBlock : "";
+  const memoryBlock = typeof options.memoryBlock === "string" ? options.memoryBlock : "";
+  const promptMessages = cleanMessages.map((m) => ({ ...m }));
+  if (promptMessages.length > 0 && (memoryBlock || attachmentBlock)) {
+    const lastIdx = promptMessages.length - 1;
+    if (promptMessages[lastIdx].role === "user") {
+      const blocks = [promptMessages[lastIdx].content];
+      if (memoryBlock) blocks.push(memoryBlock);
+      if (attachmentBlock) blocks.push(attachmentBlock);
+      promptMessages[lastIdx] = { role: "user", content: blocks.join("\n\n") };
+    }
   }
 
   const model = requestedModel || getProviderModel(spec, process.env);
   const endpoint = getProviderEndpoint(spec, process.env);
   const apiKey = spec.keyEnv ? (process.env[spec.keyEnv] || "").trim() : "ollama-local";
+  const maxTokens = attachmentBlock ? 1400 : 1024;
+  let emittedAny = false;
 
   try {
-    const res = spec.kind === "anthropic"
-      ? await callAnthropicNative({
-          url: endpoint,
-          apiKey,
-          model,
-          messages: promptMessages.map((m) => ({
-            role: m.role,
-            content: m._anthropicContent || m.content,
-          })),
-          maxTokens,
-        })
-      : await callOpenAICompatible({
-          url: endpoint,
-          apiKey,
-          model,
-          messages: promptMessages.map((m) => ({ role: m.role, content: m.content })),
-          maxTokens,
-          extraHeaders: spec.extraHeaders || {},
-          providerId: spec.id,
-          fastMode,
-          timeoutMs,
-        });
+    const res = await callOpenAICompatibleStream({
+      url: endpoint,
+      apiKey,
+      model,
+      messages: promptMessages,
+      maxTokens,
+      extraHeaders: spec.extraHeaders || {},
+      providerId: spec.id,
+      fastMode,
+      timeoutMs: 35_000,
+      signal: options.signal || null,
+      onDelta: (chunk) => {
+        if (options.signal?.aborted) return;
+        emittedAny = true;
+        if (typeof onDelta === "function") onDelta(chunk);
+      },
+    });
     return {
       content: res.content,
       provider: spec.id,
@@ -1033,18 +1330,26 @@ async function generateChatReply(messages, requestedProvider = "auto", options =
       usage: res.usage,
       reasoning_used: Boolean(res.reasoning_used),
       finish_reason: res.finish_reason || null,
+      fallback_note: null,
+      attempts: [],
+      streamed: Boolean(res.streamed),
     };
   } catch (err) {
-    recordLog("WARNING", `${spec.label} chat failed: ${safeText(err.message, 200)}`, "intelligence");
-    const rawMsg = String(err.message || "");
-    let friendly = `${spec.label} request failed: ${safeText(rawMsg, 180)}`;
-    if (/content safety screening is temporarily unavailable/i.test(rawMsg)) {
-      friendly = `${spec.label} image safety screening is temporarily unavailable upstream (HTTP 503). Your photo/video was validated properly — please retry shortly or switch to another vision-capable model or provider.`;
-    } else if (/temporarily rate-limited upstream/i.test(rawMsg)) {
-      friendly = `${spec.label} model "${model}" is temporarily rate-limited upstream (HTTP 429). Please retry shortly or pick another model.`;
+    if (options.signal?.aborted || err?.name === "AbortError") {
+      const abortErr = new Error("Generation stopped by operator.");
+      abortErr.name = "AbortError";
+      abortErr.aborted = true;
+      throw abortErr;
     }
-    const wrapped = new Error(friendly);
+    // If nothing has been streamed yet, retry once via standard non-streaming path.
+    if (!emittedAny) {
+      const res = await generateChatReply(messages, requestedProvider, options);
+      if (typeof onDelta === "function" && res.content) onDelta(res.content);
+      return { ...res, streamed: false };
+    }
+    const wrapped = new Error(`${spec.label} stream interrupted: ${safeText(err.message, 180)}`);
     wrapped.status = 502;
+    wrapped.attempts = [{ provider: spec.id, label: spec.label, model, status: "stream_error", error: safeText(err.message, 140) }];
     throw wrapped;
   }
 }
@@ -1570,25 +1875,30 @@ app.get("/api/token", (req, res) => {
   return res.json({ token: TOKEN });
 });
 
-// Static frontend assets
+// Static frontend assets (no-store so theme and UI fixes apply immediately)
 app.get("/", (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   const page = INDEX_TEMPLATE.replace("__GREATSAGE_TOKEN__", escapeHtmlAttr(TOKEN));
   res.type("html").send(page);
 });
 
 app.get("/styles.css", (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   res.sendFile(path.join(__dirname, "public", "styles.css"));
 });
 
 app.get("/app.js", (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   res.sendFile(path.join(__dirname, "public", "app.js"));
 });
 
 app.get("/firebase-sync.js", (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   res.sendFile(path.join(__dirname, "public", "firebase-sync.js"));
 });
 
 app.get("/firebase-applet-config.json", (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   const cfgPath = path.join(__dirname, "firebase-applet-config.json");
   if (!fs.existsSync(cfgPath)) return res.status(404).json({ error: "firebase config not present" });
   return res.sendFile(cfgPath);
@@ -1603,14 +1913,19 @@ app.get("/api/state", requireToken, (_req, res) => {
   res.json(stateSnapshot());
 });
 
+function decoratePlan(plan) {
+  if (!plan || typeof plan !== "object") return plan;
+  return { ...plan, risk_summary: buildPlanRiskSummary(plan) };
+}
+
 app.get("/api/plans", requireToken, (_req, res) => {
-  res.json({ plans: Array.from(plans.values()).reverse().slice(0, MAX_PLANS) });
+  res.json({ plans: Array.from(plans.values()).reverse().slice(0, MAX_PLANS).map(decoratePlan) });
 });
 
 app.get("/api/plans/:id", requireToken, (req, res) => {
   const plan = plans.get(req.params.id);
   if (!plan) return res.status(404).json({ error: `plan not found: ${req.params.id}` });
-  return res.json({ plan });
+  return res.json({ plan: decoratePlan(plan) });
 });
 
 app.post("/api/plans", requireToken, (req, res) => {
@@ -1623,7 +1938,7 @@ app.post("/api/plans", requireToken, (req, res) => {
       ? workspaces.find((w) => w.root === req.body.workspace_root)
       : null;
   const plan = createDeterministicPlan(goal, ws || null);
-  return res.status(201).json({ plan });
+  return res.status(201).json({ plan: decoratePlan(plan) });
 });
 
 app.post("/api/plans/:id/approve", requireToken, (req, res) => {
@@ -1634,7 +1949,7 @@ app.post("/api/plans/:id/approve", requireToken, (req, res) => {
   plan.status = "ready";
   plan.updated_at = nowIso();
   recordAudit("PlanApproved", { source: "planning", decision: "APPROVED", payload: { plan_id: plan.id } });
-  return res.json({ plan });
+  return res.json({ plan: decoratePlan(plan) });
 });
 
 app.post("/api/plans/:id/run", requireToken, (req, res) => {
@@ -1769,59 +2084,212 @@ function chatHistoryStatus() {
   };
 }
 
-app.get("/api/providers/:id/models", requireToken, async (req, res) => {
-  const id = String(req.params.id || "").trim().toLowerCase();
-  const spec = getProviderSpec(id);
-  if (!spec) return res.status(404).json({ error: `unknown provider: ${safeText(id, 40)}` });
+const PROVIDER_MODELS_CACHE_TTL_MS = 5 * 60 * 1000;
+const providerModelsCache = new Map();
+
+function normalizeModelSlugForProvider(providerId, rawId) {
+  let slug = typeof rawId === "string" ? rawId.trim() : "";
+  if (providerId === "gemini" && slug.startsWith("models/")) {
+    slug = slug.slice("models/".length);
+  }
+  return slug;
+}
+
+async function fetchModelsForProvider(spec, options = {}) {
+  const q = typeof options.query === "string" ? options.query.trim().toLowerCase().slice(0, 80) : "";
+  const refresh = Boolean(options.refresh);
+  const ready = isProviderConfigured(spec, process.env);
   const defaultModel = getProviderModel(spec, process.env);
   const presets = Array.isArray(spec.presetModels) ? spec.presetModels : [];
   const fallbackModels = Array.from(new Set([defaultModel, ...presets].filter(Boolean)));
-  if (spec.kind === "mock" || !isProviderConfigured(spec, process.env)) {
-    return res.json({ provider: spec.id, default_model: defaultModel, source: "fallback", models: fallbackModels });
+
+  const applyFilterAndShape = (base) => {
+    let models = base.models.slice();
+    if (q) models = models.filter((m) => m.toLowerCase().includes(q));
+    const presetSet = new Set(fallbackModels);
+    const modelMeta = models.map((id) => {
+      const caps = classifyModelCapabilities(spec.id, id);
+      return {
+        id,
+        is_default: id === defaultModel,
+        is_preset: presetSet.has(id),
+        is_free: caps.is_free,
+        is_vision: caps.is_vision,
+      };
+    });
+    return {
+      provider: spec.id,
+      label: spec.label || spec.id,
+      state: ready ? "ready" : "unavailable",
+      default_model: defaultModel,
+      preset_models: fallbackModels,
+      source: base.source,
+      http_status: base.http_status ?? undefined,
+      detail: base.detail ?? undefined,
+      total_matched: models.length,
+      models,
+      model_meta: modelMeta,
+    };
+  };
+
+  if (spec.kind === "mock" || !ready) {
+    return applyFilterAndShape({ source: spec.kind === "mock" ? "builtin" : "fallback", models: fallbackModels });
   }
   const modelsUrl = getProviderModelsEndpoint(spec, process.env);
   if (!modelsUrl) {
-    return res.json({ provider: spec.id, default_model: defaultModel, source: "fallback", models: fallbackModels });
+    return applyFilterAndShape({ source: "fallback", models: fallbackModels });
   }
+
+  const cached = providerModelsCache.get(spec.id);
+  if (!refresh && cached && (Date.now() - cached.at) < PROVIDER_MODELS_CACHE_TTL_MS) {
+    return applyFilterAndShape(cached.data);
+  }
+
   const apiKey = spec.keyEnv ? (process.env[spec.keyEnv] || "").trim() : "ollama-local";
-  const q = typeof req.query?.q === "string" ? req.query.q.trim().toLowerCase().slice(0, 80) : "";
   try {
     const headers = spec.kind === "anthropic"
       ? { "x-api-key": apiKey, "anthropic-version": "2023-06-01" }
       : { Authorization: `Bearer ${apiKey}`, ...(spec.extraHeaders || {}) };
     const resp = await fetch(modelsUrl, { headers, signal: AbortSignal.timeout(10_000) });
     if (!resp.ok) {
-      return res.json({
-        provider: spec.id,
-        default_model: defaultModel,
-        source: "fallback",
-        http_status: resp.status,
-        models: fallbackModels,
-      });
+      const payload = { source: "fallback", http_status: resp.status, models: fallbackModels };
+      providerModelsCache.set(spec.id, { at: Date.now(), data: payload });
+      return applyFilterAndShape(payload);
     }
     const data = await resp.json();
     const rawList = Array.isArray(data?.data) ? data.data : (Array.isArray(data?.models) ? data.models : []);
-    let ids = rawList
-      .map((item) => (typeof item?.id === "string" ? item.id.trim() : (typeof item?.name === "string" ? item.name.trim() : "")))
+    const liveIds = rawList
+      .map((item) => normalizeModelSlugForProvider(
+        spec.id,
+        typeof item?.id === "string" ? item.id : (typeof item?.name === "string" ? item.name : "")
+      ))
       .filter((m) => isValidModelSlug(m));
-    if (q) ids = ids.filter((m) => m.toLowerCase().includes(q));
-    ids = Array.from(new Set(ids)).sort((a, b) => a.localeCompare(b)).slice(0, 200);
-    return res.json({
-      provider: spec.id,
-      default_model: defaultModel,
-      source: "live",
-      total_matched: ids.length,
-      models: ids,
-    });
+    const merged = Array.from(new Set([...fallbackModels, ...liveIds])).sort((a, b) => a.localeCompare(b)).slice(0, 2000);
+    const payload = { source: "live", models: merged };
+    providerModelsCache.set(spec.id, { at: Date.now(), data: payload });
+    return applyFilterAndShape(payload);
   } catch (err) {
-    return res.json({
-      provider: spec.id,
-      default_model: defaultModel,
-      source: "fallback",
-      detail: safeText(err.message, 120),
-      models: fallbackModels,
-    });
+    const payload = { source: "fallback", detail: safeText(err.message, 120), models: fallbackModels };
+    return applyFilterAndShape(payload);
   }
+}
+
+app.get("/api/providers/models", requireToken, async (req, res) => {
+  const refresh = req.query?.refresh === "1" || req.query?.refresh === "true";
+  const q = typeof req.query?.q === "string" ? req.query.q.trim() : "";
+  const chatIds = providerViews()
+    .filter((p) => p.capabilities.includes("chat") && p.id !== "opencode")
+    .map((p) => p.id);
+  const specs = chatIds.map((id) => getProviderSpec(id)).filter(Boolean);
+  const results = await Promise.all(specs.map((spec) => fetchModelsForProvider(spec, { query: q, refresh })));
+  const totalModels = results.reduce((sum, r) => sum + (Array.isArray(r.models) ? r.models.length : 0), 0);
+  const readyModels = results
+    .filter((r) => r.state === "ready")
+    .reduce((sum, r) => sum + (Array.isArray(r.models) ? r.models.length : 0), 0);
+  return res.json({
+    default_provider: getConfiguredDefaultProvider(),
+    total_models: totalModels,
+    ready_models: readyModels,
+    providers: results,
+    fetched_at: nowIso(),
+  });
+});
+
+app.get("/api/providers/:id/models", requireToken, async (req, res) => {
+  const id = String(req.params.id || "").trim().toLowerCase();
+  const spec = getProviderSpec(id);
+  if (!spec) return res.status(404).json({ error: `unknown provider: ${safeText(id, 40)}` });
+  const refresh = req.query?.refresh === "1" || req.query?.refresh === "true";
+  const q = typeof req.query?.q === "string" ? req.query.q.trim() : "";
+  const result = await fetchModelsForProvider(spec, { query: q, refresh });
+  return res.json(result);
+});
+
+app.post("/api/providers/vision-check", requireToken, async (req, res) => {
+  const candidates = buildVisionFallbackCandidates({
+    primaryProvider: getConfiguredDefaultProvider() === "mock" ? "nim" : getConfiguredDefaultProvider(),
+    primaryModel: "",
+    getSpec: getProviderSpec,
+    isConfigured: (s) => isProviderConfigured(s, process.env),
+    getModel: (s) => getProviderModel(s, process.env),
+    allowFallback: true,
+    maxAttempts: 5,
+  });
+  if (!candidates.length) {
+    return res.json({ checked_at: nowIso(), results: [], note: "No live vision providers are currently configured." });
+  }
+  const requestedPrompt = "Reply with OK if you see a solid gold square.";
+  const checks = await Promise.all(candidates.map(async (cand) => {
+    const spec = getProviderSpec(cand.provider);
+    if (!spec) {
+      return { provider: cand.provider, label: cand.label, model: cand.model, ok: false, status: "unknown_provider", latency_ms: 0, error: "Provider spec missing" };
+    }
+    const endpoint = getProviderEndpoint(spec, process.env);
+    const apiKey = spec.keyEnv ? (process.env[spec.keyEnv] || "").trim() : "ollama-local";
+    const started = Date.now();
+    try {
+      if (spec.kind === "anthropic") {
+        await callAnthropicNative({
+          url: endpoint,
+          apiKey,
+          model: cand.model,
+          messages: [{
+            role: "user",
+            content: [
+              { type: "text", text: requestedPrompt },
+              { type: "image", source: { type: "base64", media_type: "image/png", data: TINY_HEALTHCHECK_PNG_DATA_URL.split(",")[1] } },
+            ],
+          }],
+          maxTokens: 16,
+        });
+      } else {
+        await callOpenAICompatible({
+          url: endpoint,
+          apiKey,
+          model: cand.model,
+          messages: [{
+            role: "user",
+            content: [
+              { type: "text", text: requestedPrompt },
+              { type: "image_url", image_url: { url: TINY_HEALTHCHECK_PNG_DATA_URL } },
+            ],
+          }],
+          maxTokens: 16,
+          extraHeaders: spec.extraHeaders || {},
+          providerId: spec.id,
+          fastMode: true,
+          timeoutMs: 8_000,
+        });
+      }
+      return {
+        provider: spec.id,
+        label: spec.label,
+        model: cand.model,
+        ok: true,
+        status: "ready",
+        latency_ms: Date.now() - started,
+        error: null,
+      };
+    } catch (err) {
+      const rawMsg = String(err.message || "error");
+      const statusMatch = rawMsg.match(/HTTP\s+(\d{3})/i);
+      const statusLabel = statusMatch ? `HTTP ${statusMatch[1]}` : (/timed? ?out|abort/i.test(rawMsg) ? "timeout" : "error");
+      return {
+        provider: spec.id,
+        label: spec.label,
+        model: cand.model,
+        ok: false,
+        status: statusLabel,
+        latency_ms: Date.now() - started,
+        error: safeText(rawMsg, 140),
+      };
+    }
+  }));
+  recordAudit("VisionHealthChecked", {
+    source: "intelligence",
+    payload: { checked: checks.length, ready: checks.filter((c) => c.ok).length },
+  });
+  return res.json({ checked_at: nowIso(), results: checks });
 });
 
 function chatSessionSummary(session) {
@@ -1880,10 +2348,18 @@ app.post("/api/chat", requireToken, async (req, res) => {
   const requestedProvider = typeof req.body?.provider === "string" ? req.body.provider.trim().toLowerCase() : "auto";
   const requestedModel = typeof req.body?.model === "string" ? req.body.model.trim() : "";
   const fastMode = req.body?.fast_mode !== false;
+  const useMemory = req.body?.use_memory === true;
+  const visionFallback = req.body?.vision_fallback !== false;
   const attachmentMeta = prepared.attachments.map(({ name, bytes, chars, lines, truncated, redacted, secret_hits }) => ({
     name, bytes, chars, lines, truncated, redacted, secret_hits,
   }));
   const mediaMeta = preparedMedia.mediaMeta;
+  const memoryRecall = useMemory
+    ? buildMemoryRecallBlock(
+        Array.from(memories.values()).filter((m) => !m.deleted),
+        message
+      )
+    : { block: "", entries: [], gated_out: 0, reason: null };
 
   let session;
   let isNew = false;
@@ -1919,7 +2395,9 @@ app.post("/api/chat", requireToken, async (req, res) => {
     const result = await generateChatReply(session.messages.slice(-40), requestedProvider, {
       model: requestedModel,
       fastMode,
+      visionFallback,
       attachmentBlock: prepared.promptBlock,
+      memoryBlock: memoryRecall.block,
       attachmentMeta,
       mediaMeta,
       openaiMediaParts: preparedMedia.openaiParts,
@@ -1932,6 +2410,13 @@ app.post("/api/chat", requireToken, async (req, res) => {
       provider: result.provider,
       model: result.model,
       usage: result.usage,
+      recalled_memories: useMemory ? memoryRecall.entries : undefined,
+      memory_recall_used: useMemory ? true : undefined,
+      memory_recall_reason: useMemory && !memoryRecall.entries.length ? (memoryRecall.reason || "no_matches") : undefined,
+      fallback_note: result.fallback_note || undefined,
+      source_media: mediaMeta.length ? mediaMeta.map(({ kind, name, frame_count, duration_sec, width, height }) => ({
+        kind, name, frame_count, duration_sec: duration_sec ?? null, width: width ?? null, height: height ?? null,
+      })) : undefined,
       created_at: nowIso(),
     };
     session.messages.push(assistantMsg);
@@ -1954,6 +2439,9 @@ app.post("/api/chat", requireToken, async (req, res) => {
         attachment_count: attachmentMeta.length,
         media_count: mediaMeta.length,
         frame_count: preparedMedia.frameCount,
+        memory_recall_used: useMemory,
+        memory_recall_count: memoryRecall.entries.length,
+        vision_fallback_used: Boolean(result.fallback_note),
       },
     });
     return res.json({
@@ -1970,6 +2458,12 @@ app.post("/api/chat", requireToken, async (req, res) => {
         attachment_count: attachmentMeta.length,
         media_count: mediaMeta.length,
         frame_count: preparedMedia.frameCount,
+        memory_recall_used: useMemory,
+        memory_recall_count: memoryRecall.entries.length,
+        memory_gated_out: memoryRecall.gated_out,
+        memory_recall_reason: memoryRecall.reason,
+        fallback_note: result.fallback_note || null,
+        attempts: result.attempts || [],
       },
       ...chatHistoryStatus(),
     });
@@ -1985,12 +2479,264 @@ app.post("/api/chat", requireToken, async (req, res) => {
     });
     return res.status(err.status || 502).json({
       error: err.message || "chat generation failed",
+      attempts: Array.isArray(err.attempts) ? err.attempts : [],
       session: chatSessionSummary(session),
       ...chatHistoryStatus(),
     });
   } finally {
     chatBusy = false;
   }
+});
+
+app.post("/api/chat/stream", requireToken, async (req, res) => {
+  if (chatBusy) {
+    return res.status(409).json({ error: "Great Sage is still generating a reply — please wait." });
+  }
+  const rawMessage = typeof req.body?.message === "string" ? req.body.message.trim() : "";
+  const prepared = prepareChatAttachments(req.body?.attachments);
+  const preparedMedia = prepareChatMedia(req.body?.media);
+  const allRejected = [...prepared.rejected, ...preparedMedia.rejected];
+  const hadFiles = (Array.isArray(req.body?.attachments) && req.body.attachments.length > 0)
+    || (Array.isArray(req.body?.media) && req.body.media.length > 0);
+  if (hadFiles && prepared.attachments.length === 0 && preparedMedia.mediaMeta.length === 0) {
+    return res.status(400).json({
+      error: "No supported files, photos, or video frames could be processed.",
+      rejected_attachments: allRejected,
+    });
+  }
+  const defaultPrompt = preparedMedia.mediaMeta.length > 0
+    ? (prepared.attachments.length > 0
+      ? "Analyze the attached files, photos, and/or video frames."
+      : "Describe and analyze the attached photo(s) or video.")
+    : "Read and summarize the attached file(s).";
+  const message = rawMessage || (hadFiles ? defaultPrompt : "");
+  if (!message) return res.status(400).json({ error: "message must not be empty" });
+  if (message.length > MAX_PROMPT) return res.status(400).json({ error: `message must be at most ${MAX_PROMPT} characters` });
+
+  const requestedProvider = typeof req.body?.provider === "string" ? req.body.provider.trim().toLowerCase() : "auto";
+  const requestedModel = typeof req.body?.model === "string" ? req.body.model.trim() : "";
+  const fastMode = req.body?.fast_mode !== false;
+  const useMemory = req.body?.use_memory === true;
+  const visionFallback = req.body?.vision_fallback !== false;
+  const attachmentMeta = prepared.attachments.map(({ name, bytes, chars, lines, truncated, redacted, secret_hits }) => ({
+    name, bytes, chars, lines, truncated, redacted, secret_hits,
+  }));
+  const mediaMeta = preparedMedia.mediaMeta;
+  const memoryRecall = useMemory
+    ? buildMemoryRecallBlock(
+        Array.from(memories.values()).filter((m) => !m.deleted),
+        message
+      )
+    : { block: "", entries: [], gated_out: 0, reason: null };
+
+  let session;
+  let isNew = false;
+  if (req.body?.session_id) {
+    session = chatSessions.get(req.body.session_id);
+    if (!session) return res.status(404).json({ error: `chat session not found: ${req.body.session_id}` });
+  } else {
+    const id = makeId("chat", 12);
+    const ts = nowIso();
+    session = {
+      id,
+      title: safeText(message, 48),
+      messages: [],
+      created_at: ts,
+      updated_at: ts,
+    };
+    isNew = true;
+    chatSessions.set(id, session);
+  }
+
+  // Begin SSE stream response
+  res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+  if (typeof res.flushHeaders === "function") res.flushHeaders();
+
+  const sendEvent = (eventName, payload) => {
+    if (res.writableEnded || res.destroyed) return;
+    res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
+  };
+
+  const streamAbort = new AbortController();
+  let clientClosed = false;
+  let partialText = "";
+  const onClientClose = () => {
+    if (!res.writableEnded) {
+      clientClosed = true;
+      streamAbort.abort();
+    }
+  };
+  res.on("close", onClientClose);
+
+  chatBusy = true;
+  session.messages.push({
+    role: "user",
+    content: message,
+    attachments: attachmentMeta.length ? attachmentMeta : undefined,
+    media: mediaMeta.length ? mediaMeta : undefined,
+    created_at: nowIso(),
+  });
+  session.updated_at = nowIso();
+  sendEvent("start", { session: chatSessionSummary(session), is_new: isNew });
+
+  const startedMs = Date.now();
+  try {
+    const result = await generateChatReplyStream(
+      session.messages.slice(-40),
+      requestedProvider,
+      {
+        model: requestedModel,
+        fastMode,
+        visionFallback,
+        attachmentBlock: prepared.promptBlock,
+        memoryBlock: memoryRecall.block,
+        attachmentMeta,
+        mediaMeta,
+        openaiMediaParts: preparedMedia.openaiParts,
+        anthropicMediaParts: preparedMedia.anthropicParts,
+        signal: streamAbort.signal,
+      },
+      (chunk) => {
+        if (clientClosed || streamAbort.signal.aborted) return;
+        partialText += chunk;
+        sendEvent("delta", { text: chunk });
+      }
+    );
+    if (clientClosed || streamAbort.signal.aborted) {
+      if (partialText.trim()) {
+        session.messages.push({
+          role: "assistant",
+          content: partialText.trim(),
+          provider: requestedProvider,
+          model: requestedModel || undefined,
+          stopped: true,
+          created_at: nowIso(),
+        });
+        session.updated_at = nowIso();
+      }
+      return;
+    }
+    const duration_ms = Date.now() - startedMs;
+    const assistantMsg = {
+      role: "assistant",
+      content: result.content,
+      provider: result.provider,
+      model: result.model,
+      usage: result.usage,
+      recalled_memories: useMemory ? memoryRecall.entries : undefined,
+      memory_recall_used: useMemory ? true : undefined,
+      memory_recall_reason: useMemory && !memoryRecall.entries.length ? (memoryRecall.reason || "no_matches") : undefined,
+      fallback_note: result.fallback_note || undefined,
+      source_media: mediaMeta.length ? mediaMeta.map(({ kind, name, frame_count, duration_sec, width, height }) => ({
+        kind, name, frame_count, duration_sec: duration_sec ?? null, width: width ?? null, height: height ?? null,
+      })) : undefined,
+      created_at: nowIso(),
+    };
+    session.messages.push(assistantMsg);
+    session.updated_at = nowIso();
+    recordTrace({
+      kind: "chat",
+      provider: result.provider,
+      model: result.model,
+      ok: true,
+      duration_ms,
+      usage: result.usage,
+      tool_ids: [],
+    });
+    recordAudit("ChatTurnCompleted", {
+      source: "chat",
+      payload: {
+        provider: result.provider,
+        model: result.model,
+        is_new: isNew,
+        streamed: Boolean(result.streamed),
+        attachment_count: attachmentMeta.length,
+        media_count: mediaMeta.length,
+        frame_count: preparedMedia.frameCount,
+        memory_recall_used: useMemory,
+        memory_recall_count: memoryRecall.entries.length,
+        vision_fallback_used: Boolean(result.fallback_note),
+      },
+    });
+    sendEvent("done", {
+      session: chatSessionSummary(session),
+      messages: session.messages.slice(-100),
+      rejected_attachments: allRejected,
+      last_reply_meta: {
+        provider: result.provider,
+        model: result.model,
+        usage: result.usage,
+        duration_ms,
+        streamed: Boolean(result.streamed),
+        reasoning_used: Boolean(result.reasoning_used),
+        finish_reason: result.finish_reason || null,
+        attachment_count: attachmentMeta.length,
+        media_count: mediaMeta.length,
+        frame_count: preparedMedia.frameCount,
+        memory_recall_used: useMemory,
+        memory_recall_count: memoryRecall.entries.length,
+        memory_gated_out: memoryRecall.gated_out,
+        memory_recall_reason: memoryRecall.reason,
+        fallback_note: result.fallback_note || null,
+        attempts: result.attempts || [],
+      },
+      ...chatHistoryStatus(),
+    });
+  } catch (err) {
+    if (clientClosed || err?.aborted || err?.name === "AbortError") {
+      if (partialText.trim()) {
+        session.messages.push({
+          role: "assistant",
+          content: partialText.trim(),
+          provider: requestedProvider,
+          model: requestedModel || undefined,
+          stopped: true,
+          created_at: nowIso(),
+        });
+        session.updated_at = nowIso();
+      }
+      recordAudit("ChatTurnStopped", {
+        source: "chat",
+        payload: { provider: requestedProvider, partial_chars: partialText.length },
+      });
+      return;
+    }
+    recordTrace({
+      kind: "chat",
+      provider: requestedProvider,
+      model: "",
+      ok: false,
+      duration_ms: Date.now() - startedMs,
+      usage: null,
+      tool_ids: [],
+    });
+    sendEvent("error", {
+      error: err.message || "chat generation failed",
+      attempts: Array.isArray(err.attempts) ? err.attempts : [],
+      session: chatSessionSummary(session),
+      ...chatHistoryStatus(),
+    });
+  } finally {
+    res.off("close", onClientClose);
+    chatBusy = false;
+    if (!res.writableEnded) res.end();
+  }
+});
+
+app.post("/api/chat/sessions/:id/rename", requireToken, (req, res) => {
+  if (chatBusy) return res.status(409).json({ error: "cannot rename conversation while generating a reply" });
+  const session = chatSessions.get(req.params.id);
+  if (!session) return res.status(404).json({ error: `chat session not found: ${req.params.id}` });
+  const rawTitle = typeof req.body?.title === "string" ? req.body.title.trim() : "";
+  if (!rawTitle) return res.status(400).json({ error: "title must not be empty" });
+  if (rawTitle.length > 80) return res.status(400).json({ error: "title must be at most 80 characters" });
+  session.title = safeText(rawTitle, 80);
+  session.updated_at = nowIso();
+  recordAudit("ChatSessionRenamed", { source: "chat", payload: { session_id: session.id } });
+  return res.json({ session: chatSessionSummary(session), ...chatHistoryStatus() });
 });
 
 app.post("/api/chat/sessions/:id/delete", requireToken, (req, res) => {
@@ -2142,9 +2888,13 @@ function memorySummary(item) {
 app.get("/api/memories", requireToken, (req, res) => {
   const query = typeof req.query.query === "string" ? req.query.query.trim() : "";
   const type = typeof req.query.type === "string" ? req.query.type.trim().toLowerCase() : "";
+  const provenance = typeof req.query.provenance === "string" ? req.query.provenance.trim().toLowerCase() : "";
   const limit = Math.min(MAX_MEMORIES, Math.max(1, Number(req.query.limit) || MAX_MEMORIES));
   let items = Array.from(memories.values()).filter((m) => !m.deleted);
   if (type && type !== "all") items = items.filter((m) => m.type === type);
+  if (provenance && provenance !== "all") {
+    items = items.filter((m) => String(m.provenance || "").toLowerCase() === provenance);
+  }
 
   if (query) {
     const recalled = recallMemories(items, query);
@@ -2162,6 +2912,7 @@ app.get("/api/memories", requireToken, (req, res) => {
       min_confidence: recalled.min_confidence,
       recall_reason: recalled.reason,
       query,
+      provenance: provenance || null,
       semantic: req.query.semantic === "1" || req.query.semantic === "true",
     });
   }
@@ -2172,8 +2923,25 @@ app.get("/api/memories", requireToken, (req, res) => {
     total: items.length,
     gated_out: 0,
     query: null,
+    provenance: provenance || null,
     semantic: req.query.semantic === "1" || req.query.semantic === "true",
   });
+});
+
+app.post("/api/memories/recall-preview", requireToken, (req, res) => {
+  const query = typeof req.body?.query === "string" ? req.body.query.trim().slice(0, 400) : "";
+  const type = typeof req.body?.type === "string" ? req.body.type.trim().toLowerCase() : "";
+  const provenance = typeof req.body?.provenance === "string" ? req.body.provenance.trim().toLowerCase() : "";
+  const minConfidence = req.body?.min_confidence !== undefined && req.body?.min_confidence !== ""
+    ? Number(req.body.min_confidence)
+    : 0.3;
+  let items = Array.from(memories.values()).filter((m) => !m.deleted);
+  if (type && type !== "all") items = items.filter((m) => m.type === type);
+  if (provenance && provenance !== "all") {
+    items = items.filter((m) => String(m.provenance || "").toLowerCase() === provenance);
+  }
+  const preview = buildRecallPreview(items, query, { minConfidence });
+  return res.json(preview);
 });
 
 app.get("/api/memories/:id", requireToken, (req, res) => {
@@ -2485,6 +3253,120 @@ app.post("/api/memories/ingest/commit", requireToken, (req, res) => {
     created_ids: createdIds,
     skip_reasons: preview.skip_reasons,
     sync_items: syncItems,
+  });
+});
+
+function pruneMediaSummaryPreviews() {
+  const now = Date.now();
+  for (const [id, entry] of Array.from(mediaSummaryPreviews.entries())) {
+    if (now - entry.createdAt > INGEST_PREVIEW_TTL_MS) {
+      mediaSummaryPreviews.delete(id);
+    }
+  }
+  while (mediaSummaryPreviews.size >= MAX_MEDIA_SUMMARY_PREVIEWS) {
+    const oldest = mediaSummaryPreviews.keys().next().value;
+    if (!oldest) break;
+    mediaSummaryPreviews.delete(oldest);
+  }
+}
+
+app.post("/api/memories/media-summary/preview", requireToken, (req, res) => {
+  pruneMediaSummaryPreviews();
+  const built = buildMediaSummaryPreview({
+    summary: req.body?.summary,
+    mediaMeta: req.body?.media,
+    type: req.body?.type,
+    confidence: req.body?.confidence,
+    sourceLabel: req.body?.source,
+    existingMemories: Array.from(memories.values()),
+  });
+  if (!built.ok) {
+    return res.status(400).json({ error: built.error });
+  }
+  const previewId = makeId("msum", 12);
+  mediaSummaryPreviews.set(previewId, {
+    createdAt: Date.now(),
+    preview: built.preview,
+  });
+  recordAudit("MediaSummaryPreviewed", {
+    source: "memory",
+    risk_level: "low",
+    decision: "ALLOW",
+    payload: {
+      media_count: built.preview.media.length,
+      secret_warnings: built.preview.secret_warnings,
+      duplicate: built.preview.duplicate,
+    },
+  });
+  return res.json({
+    preview_id: previewId,
+    preview: built.preview,
+    memory_cap: MAX_MEMORIES,
+    active_memories: Array.from(memories.values()).filter((m) => !m.deleted).length,
+  });
+});
+
+app.post("/api/memories/media-summary/commit", requireToken, (req, res) => {
+  pruneMediaSummaryPreviews();
+  if (req.body?.confirm !== true || req.body?.approved !== true) {
+    return res.status(400).json({ error: "explicit medium-risk human approval is required" });
+  }
+  const previewId = typeof req.body?.preview_id === "string" ? req.body.preview_id.trim() : "";
+  const cached = mediaSummaryPreviews.get(previewId);
+  if (!cached) {
+    return res.status(404).json({ error: "media summary preview expired or not found — open the save dialog again" });
+  }
+  const { preview } = cached;
+  const activeCount = Array.from(memories.values()).filter((m) => !m.deleted).length;
+  if (activeCount >= MAX_MEMORIES) {
+    return res.status(409).json({ error: `memory cap (${MAX_MEMORIES}) reached; delete older entries first` });
+  }
+  const ts = nowIso();
+  const id = makeId("mem", 12);
+  const item = {
+    id,
+    type: preview.type,
+    content: preview.content,
+    source: preview.source,
+    provenance: "media_summary",
+    confidence: preview.confidence,
+    expires_at: null,
+    session_id: null,
+    deleted: false,
+    deleted_at: null,
+    created_at: ts,
+    updated_at: ts,
+    metadata: {
+      media: preview.media,
+      content_hash: preview.content_hash,
+      short_hash: preview.short_hash,
+      redacted: preview.redacted,
+      secret_warnings: preview.secret_warnings,
+    },
+  };
+  memories.set(id, item);
+  mediaSummaryPreviews.delete(previewId);
+  recordAudit("MemoryCreated", {
+    source: "memory",
+    risk_level: "medium",
+    decision: "ALLOW",
+    payload: {
+      id,
+      type: item.type,
+      provenance: "media_summary",
+      media_count: preview.media.length,
+    },
+  });
+  recordLog(
+    "INFO",
+    `Saved approved media summary memory ${id} (${preview.media.length} media item(s)).`,
+    "memory"
+  );
+  return res.status(201).json({
+    committed: true,
+    id,
+    memory: memorySummary(item),
+    sync_item: { ...memorySummary(item), content: item.content },
   });
 });
 

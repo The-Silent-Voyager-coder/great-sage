@@ -436,6 +436,8 @@
       if (query) params.set("query", query);
       const type = $("memory-type").value;
       if (type) params.set("type", type);
+      const provEl = $("memory-provenance");
+      if (provEl && provEl.value) params.set("provenance", provEl.value);
       if ($("memory-semantic").checked) params.set("semantic", "1");
       params.set("limit", "50");
       return params.toString();
@@ -674,6 +676,20 @@
         if (on) node.setAttribute("aria-current", "page");
         else node.removeAttribute("aria-current");
       });
+      const mobilePrimary = new Set(["overview", "chat", "agent", "approvals"]);
+      document.querySelectorAll(".mobile-tab[data-view]").forEach((node) => {
+        const on = node.dataset.view === view;
+        node.classList.toggle("active", on);
+        if (on) node.setAttribute("aria-current", "page");
+        else node.removeAttribute("aria-current");
+      });
+      const moreBtn = $("mobile-more-btn");
+      if (moreBtn) moreBtn.classList.toggle("active", !mobilePrimary.has(view));
+      document.querySelectorAll(".mobile-sheet-item[data-view]").forEach((node) => {
+        node.classList.toggle("active", node.dataset.view === view);
+      });
+      if (typeof closeMobileMoreSheet === "function") closeMobileMoreSheet(false);
+      if (view !== "chat" && typeof stopVoiceSession === "function") stopVoiceSession(true);
       if (updateHash) {
         try { history.replaceState(null, "", "#" + view); } catch (_) {}
         const section = document.getElementById("view-" + view);
@@ -2008,6 +2024,43 @@
       return wrap;
     }
 
+    function computeClientRiskSummary(plan) {
+      if (plan && plan.risk_summary && typeof plan.risk_summary === "object") {
+        return plan.risk_summary;
+      }
+      const steps = Array.isArray(plan?.steps) ? plan.steps : [];
+      const byRisk = { safe: 0, low: 0, medium: 0, high: 0 };
+      const tools = new Set();
+      let askRequired = 0;
+      for (const s of steps) {
+        const raw = String(s?.risk_estimate || s?.risk_level || "low").toLowerCase();
+        const risk = raw === "safe" || raw === "low" || raw === "medium" || raw === "high" ? raw : "medium";
+        byRisk[risk] += 1;
+        if (risk === "medium" || risk === "high") askRequired += 1;
+        if (s?.tool_id) tools.add(String(s.tool_id));
+      }
+      return {
+        total_steps: steps.length,
+        by_risk: byRisk,
+        allow_count: byRisk.safe + byRisk.low,
+        ask_required_count: askRequired,
+        unique_tools: Array.from(tools),
+        workspace_scope: plan?.workspace_root || "default workspace",
+      };
+    }
+
+    function formatPlanRedactedSummary(plan, summary) {
+      const lines = [
+        "Plan: " + (plan.goal || plan.id),
+        "Status: " + (plan.status || "-") + " · Steps: " + summary.total_steps,
+        "Workspace scope: " + summary.workspace_scope,
+        "Risk breakdown: safe " + summary.by_risk.safe + ", low " + summary.by_risk.low + ", medium " + summary.by_risk.medium + ", high " + summary.by_risk.high,
+        "Policy split: ALLOW " + summary.allow_count + " · ASK " + summary.ask_required_count,
+        "Tools: " + (summary.unique_tools.length ? summary.unique_tools.join(", ") : "none"),
+      ];
+      return lines.join("\n");
+    }
+
     function renderPlanDetail(plan) {
       lastRenderedPlan = plan;
       const root = $("plan-detail");
@@ -2028,6 +2081,42 @@
       if (plan.task_id) {
         root.appendChild(text("div", "task " + plan.task_id, "muted"));
       }
+
+      const riskSummary = computeClientRiskSummary(plan);
+      const summaryBox = text("div", null, "risk-summary-strip");
+      const sumTitle = text("div", null, "risk-summary-head");
+      sumTitle.appendChild(text("span", "APPROVAL SUMMARY", "risk-summary-label"));
+      sumTitle.appendChild(
+        text(
+          "span",
+          riskSummary.ask_required_count > 0
+            ? (riskSummary.ask_required_count + " step(s) require explicit ASK approval")
+            : "Read-only / low-risk draft (still requires explicit confirmation)",
+          riskSummary.ask_required_count > 0 ? "risk-summary-flag warn" : "risk-summary-flag ok"
+        )
+      );
+      summaryBox.appendChild(sumTitle);
+      summaryBox.appendChild(
+        text(
+          "div",
+          "safe " + riskSummary.by_risk.safe +
+            " · low " + riskSummary.by_risk.low +
+            " · medium " + riskSummary.by_risk.medium +
+            " · high " + riskSummary.by_risk.high +
+            " · ALLOW " + riskSummary.allow_count +
+            " · ASK " + riskSummary.ask_required_count,
+          "risk-summary-meta mono tabular"
+        )
+      );
+      if (riskSummary.unique_tools.length) {
+        summaryBox.appendChild(
+          text("div", "Tools: " + riskSummary.unique_tools.join(" · "), "risk-summary-meta muted")
+        );
+      }
+      summaryBox.appendChild(
+        text("div", "Scope: " + riskSummary.workspace_scope, "risk-summary-meta muted")
+      );
+      root.appendChild(summaryBox);
 
       const statusByStepId = new Map();
       if (plan.task_id) {
@@ -2088,6 +2177,12 @@
         run.addEventListener("click", () => runPlan(plan.id));
         actions.appendChild(run);
       }
+      const copySummaryBtn = text("button", "Copy redacted summary");
+      copySummaryBtn.type = "button";
+      copySummaryBtn.addEventListener("click", () => {
+        copyTextSafe(formatPlanRedactedSummary(plan, riskSummary), copySummaryBtn);
+      });
+      actions.appendChild(copySummaryBtn);
       root.appendChild(actions);
     }
 
@@ -2410,10 +2505,23 @@
           const actions = text("div", null, "actions");
           const approve = text("button", "Approve", "primary");
           const reject = text("button", "Reject", "danger");
+          const copyApr = text("button", "Copy summary");
+          copyApr.type = "button";
+          copyApr.addEventListener("click", () => {
+            const aprSummary = [
+              "Approval request: " + (item.tool_id || "-"),
+              "Risk: " + (item.risk_level || "unknown") + " · Decision required: ASK (single-use)",
+              "Reason: " + (item.reason || "approval required"),
+              item.session_id ? ("Session: " + item.session_id) : "",
+              "Arguments preview:\n" + (item.arguments_preview || "(no arguments)"),
+            ].filter(Boolean).join("\n");
+            copyTextSafe(aprSummary, copyApr);
+          });
           approve.addEventListener("click", () => decide(item.request_id, true));
           reject.addEventListener("click", () => decide(item.request_id, false));
           actions.appendChild(approve);
           actions.appendChild(reject);
+          actions.appendChild(copyApr);
           card.appendChild(actions);
           root.appendChild(card);
         }
@@ -2554,6 +2662,11 @@
         navApprovals.hidden = pending === 0;
         navApprovals.textContent = String(pending);
       }
+      const mobileApprovals = $("mobile-badge-approvals");
+      if (mobileApprovals) {
+        mobileApprovals.hidden = pending === 0;
+        mobileApprovals.textContent = String(pending);
+      }
       const approvalBanner = $("agent-approval-banner");
       const approvalBannerText = $("agent-approval-banner-text");
       if (approvalBanner) {
@@ -2668,6 +2781,73 @@
       if (thread) thread.scrollTop = thread.scrollHeight;
     }
 
+    let chatSessionSearchQuery = "";
+    const PINNED_CHATS_KEY = "greatsage-pinned-chats";
+    function loadPinnedChatIds() {
+      try {
+        const raw = localStorage.getItem(PINNED_CHATS_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return new Set(Array.isArray(parsed) ? parsed.filter((id) => typeof id === "string") : []);
+      } catch (_) {
+        return new Set();
+      }
+    }
+    let pinnedChatIds = loadPinnedChatIds();
+    function savePinnedChatIds() {
+      try { localStorage.setItem(PINNED_CHATS_KEY, JSON.stringify(Array.from(pinnedChatIds))); } catch (_) {}
+    }
+    function togglePinnedChat(sessionId) {
+      if (!sessionId) return;
+      if (pinnedChatIds.has(sessionId)) pinnedChatIds.delete(sessionId);
+      else pinnedChatIds.add(sessionId);
+      savePinnedChatIds();
+      renderChatSessions();
+    }
+
+    function appendChatSessionRow(root, session) {
+      const isPinned = pinnedChatIds.has(session.id);
+      const row = text(
+        "div", null,
+        "chat-session-row" + (session.id === chatSessionId ? " active" : "") + (isPinned ? " pinned" : "")
+      );
+      const open = text("button", null, "chat-session-open");
+      open.type = "button";
+      open.appendChild(text("strong", session.title || "Untitled conversation"));
+      const when = session.updated_at
+        ? String(session.updated_at).replace("T", " ").slice(0, 16)
+        : "";
+      const turns = session.turns || 0;
+      open.appendChild(text(
+        "span",
+        turns + " turn" + (turns === 1 ? "" : "s") + (when ? " · " + when : ""),
+        "muted"
+      ));
+      open.addEventListener("click", () => openChatSession(session.id));
+      const pinBtn = text("button", isPinned ? "\u2605" : "\u2606", "chat-session-pin" + (isPinned ? " active" : ""));
+      pinBtn.type = "button";
+      pinBtn.setAttribute("aria-pressed", isPinned ? "true" : "false");
+      pinBtn.setAttribute("aria-label", (isPinned ? "Unpin " : "Pin ") + (session.title || "Untitled"));
+      pinBtn.title = isPinned ? "Unpin conversation" : "Pin conversation";
+      pinBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        togglePinnedChat(session.id);
+      });
+      const remove = text("button", "×", "chat-session-delete");
+      remove.type = "button";
+      remove.setAttribute(
+        "aria-label", "Delete conversation " + (session.title || "Untitled")
+      );
+      remove.title = "Delete conversation";
+      remove.addEventListener("click", (event) => {
+        event.stopPropagation();
+        deleteChatSession(session);
+      });
+      row.appendChild(open);
+      row.appendChild(pinBtn);
+      row.appendChild(remove);
+      root.appendChild(row);
+    }
+
     function renderChatSessions() {
       const root = $("chat-sessions");
       if (!root) return;
@@ -2679,38 +2859,27 @@
           : "History unavailable — chatting in RAM only.";
         return;
       }
+      const q = String(chatSessionSearchQuery || "").trim().toLowerCase();
+      const filtered = q
+        ? chatSessions.filter((s) => String(s.title || "").toLowerCase().includes(q))
+        : chatSessions;
+      if (!filtered.length) {
+        root.className = "empty chat-session-list";
+        root.textContent = "No conversations match \"" + q + "\".";
+        return;
+      }
       root.className = "chat-session-list";
-      for (const session of chatSessions) {
-        const row = text(
-          "div", null,
-          "chat-session-row" + (session.id === chatSessionId ? " active" : "")
-        );
-        const open = text("button", null, "chat-session-open");
-        open.type = "button";
-        open.appendChild(text("strong", session.title || "Untitled conversation"));
-        const when = session.updated_at
-          ? String(session.updated_at).replace("T", " ").slice(0, 16)
-          : "";
-        const turns = session.turns || 0;
-        open.appendChild(text(
-          "span",
-          turns + " turn" + (turns === 1 ? "" : "s") + (when ? " · " + when : ""),
-          "muted"
-        ));
-        open.addEventListener("click", () => openChatSession(session.id));
-        const remove = text("button", "×", "chat-session-delete");
-        remove.type = "button";
-        remove.setAttribute(
-          "aria-label", "Delete conversation " + (session.title || "Untitled")
-        );
-        remove.title = "Delete conversation";
-        remove.addEventListener("click", (event) => {
-          event.stopPropagation();
-          deleteChatSession(session);
-        });
-        row.appendChild(open);
-        row.appendChild(remove);
-        root.appendChild(row);
+      const pinned = filtered.filter((s) => pinnedChatIds.has(s.id));
+      const recent = filtered.filter((s) => !pinnedChatIds.has(s.id));
+      if (pinned.length) {
+        root.appendChild(text("div", "Pinned (" + pinned.length + ")", "chat-session-group-label"));
+        for (const session of pinned) appendChatSessionRow(root, session);
+      }
+      if (recent.length) {
+        if (pinned.length) {
+          root.appendChild(text("div", "Recent", "chat-session-group-label"));
+        }
+        for (const session of recent) appendChatSessionRow(root, session);
       }
     }
 
@@ -2750,6 +2919,223 @@
       "Explain how approvals and tool risk levels work",
     ];
 
+    let chatLastFailedPayload = null;
+    let chatLastErrorMessage = "";
+    let chatStreamingActive = false;
+
+    function isSafeHttpUrl(rawUrl) {
+      const val = String(rawUrl || "").trim();
+      if (!/^https?:\/\/[^\s<>"'`]+$/i.test(val)) return false;
+      try {
+        const u = new URL(val);
+        return u.protocol === "http:" || u.protocol === "https:";
+      } catch (_) {
+        return false;
+      }
+    }
+
+    function appendSafeInlineMarkdown(parent, rawText) {
+      const s = String(rawText || "");
+      const pattern = /(`[^`]+`|\[[^\]]+\]\((https?:\/\/[^\s)]+)\)|\*\*[^*]+\*\*|\*[^*\n]+\*)/g;
+      let lastIndex = 0;
+      let match;
+      while ((match = pattern.exec(s)) !== null) {
+        if (match.index > lastIndex) {
+          parent.appendChild(document.createTextNode(s.slice(lastIndex, match.index)));
+        }
+        const tok = match[0];
+        if (tok.startsWith("`") && tok.endsWith("`") && tok.length >= 2) {
+          const code = document.createElement("code");
+          code.className = "md-inline-code";
+          code.textContent = tok.slice(1, -1);
+          parent.appendChild(code);
+        } else if (tok.startsWith("[")) {
+          const closeBracket = tok.indexOf("](");
+          const label = closeBracket > 1 ? tok.slice(1, closeBracket) : tok;
+          const url = match[2] || "";
+          if (isSafeHttpUrl(url)) {
+            const a = document.createElement("a");
+            a.href = url;
+            a.target = "_blank";
+            a.rel = "noopener noreferrer";
+            a.className = "md-link";
+            a.textContent = label;
+            parent.appendChild(a);
+          } else {
+            parent.appendChild(document.createTextNode(tok));
+          }
+        } else if (tok.startsWith("**") && tok.endsWith("**") && tok.length > 4) {
+          const strong = document.createElement("strong");
+          strong.textContent = tok.slice(2, -2);
+          parent.appendChild(strong);
+        } else if (tok.startsWith("*") && tok.endsWith("*") && tok.length > 2) {
+          const em = document.createElement("em");
+          em.textContent = tok.slice(1, -1);
+          parent.appendChild(em);
+        } else {
+          parent.appendChild(document.createTextNode(tok));
+        }
+        lastIndex = pattern.lastIndex;
+      }
+      if (lastIndex < s.length) {
+        parent.appendChild(document.createTextNode(s.slice(lastIndex)));
+      }
+    }
+
+    function renderSafeMarkdown(container, markdownText, isStreaming = false) {
+      container.replaceChildren();
+      container.classList.add("md-body");
+      const lines = String(markdownText || "").replace(/\r\n/g, "\n").split("\n");
+      let i = 0;
+
+      while (i < lines.length) {
+        const line = lines[i];
+
+        // Fenced code block
+        const fenceMatch = line.match(/^```([A-Za-z0-9_+\-.#]*)\s*$/);
+        if (fenceMatch) {
+          const lang = fenceMatch[1] || "code";
+          const codeLines = [];
+          i += 1;
+          while (i < lines.length && !/^```\s*$/.test(lines[i])) {
+            codeLines.push(lines[i]);
+            i += 1;
+          }
+          if (i < lines.length) i += 1;
+          const codeText = codeLines.join("\n");
+          const wrap = text("div", null, "md-code-wrap");
+          const head = text("div", null, "md-code-head");
+          head.appendChild(text("span", lang));
+          const copyBtn = text("button", "Copy", "md-copy-btn");
+          copyBtn.type = "button";
+          copyBtn.setAttribute("aria-label", "Copy code block");
+          copyBtn.addEventListener("click", () => copyTextSafe(codeText, copyBtn));
+          head.appendChild(copyBtn);
+          const pre = document.createElement("pre");
+          const codeEl = document.createElement("code");
+          codeEl.textContent = codeText;
+          pre.appendChild(codeEl);
+          wrap.appendChild(head);
+          wrap.appendChild(pre);
+          container.appendChild(wrap);
+          continue;
+        }
+
+        // Blank line
+        if (!line.trim()) {
+          i += 1;
+          continue;
+        }
+
+        // Heading
+        const hMatch = line.match(/^(#{1,4})\s+(.+)$/);
+        if (hMatch) {
+          const tag = "h" + hMatch[1].length;
+          const hEl = document.createElement(tag);
+          appendSafeInlineMarkdown(hEl, hMatch[2].trim());
+          container.appendChild(hEl);
+          i += 1;
+          continue;
+        }
+
+        // Horizontal rule
+        if (/^(?:---|\*\*\*|___)\s*$/.test(line.trim())) {
+          container.appendChild(document.createElement("hr"));
+          i += 1;
+          continue;
+        }
+
+        // Blockquote
+        if (/^>\s?/.test(line)) {
+          const bq = document.createElement("blockquote");
+          const bqLines = [];
+          while (i < lines.length && /^>\s?/.test(lines[i])) {
+            bqLines.push(lines[i].replace(/^>\s?/, ""));
+            i += 1;
+          }
+          appendSafeInlineMarkdown(bq, bqLines.join(" "));
+          container.appendChild(bq);
+          continue;
+        }
+
+        // Unordered list
+        if (/^\s*[-*]\s+/.test(line)) {
+          const ul = document.createElement("ul");
+          while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
+            const li = document.createElement("li");
+            appendSafeInlineMarkdown(li, lines[i].replace(/^\s*[-*]\s+/, ""));
+            ul.appendChild(li);
+            i += 1;
+          }
+          container.appendChild(ul);
+          continue;
+        }
+
+        // Ordered list
+        if (/^\s*\d+[.)]\s+/.test(line)) {
+          const ol = document.createElement("ol");
+          while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) {
+            const li = document.createElement("li");
+            appendSafeInlineMarkdown(li, lines[i].replace(/^\s*\d+[.)]\s+/, ""));
+            ol.appendChild(li);
+            i += 1;
+          }
+          container.appendChild(ol);
+          continue;
+        }
+
+        // Paragraph (collect consecutive plain lines)
+        const pLines = [];
+        while (
+          i < lines.length &&
+          lines[i].trim() &&
+          !/^```/.test(lines[i]) &&
+          !/^#{1,4}\s+/.test(lines[i]) &&
+          !/^>\s?/.test(lines[i]) &&
+          !/^\s*[-*]\s+/.test(lines[i]) &&
+          !/^\s*\d+[.)]\s+/.test(lines[i]) &&
+          !/^(?:---|\*\*\*|___)\s*$/.test(lines[i].trim())
+        ) {
+          pLines.push(lines[i]);
+          i += 1;
+        }
+        const p = document.createElement("p");
+        pLines.forEach((pl, idx) => {
+          if (idx > 0) p.appendChild(document.createElement("br"));
+          appendSafeInlineMarkdown(p, pl);
+        });
+        container.appendChild(p);
+      }
+
+      if (isStreaming) {
+        container.appendChild(text("span", "", "stream-cursor"));
+      }
+    }
+
+    function formatExportMarkdownClient(title, messages) {
+      const safeTitle = String(title || "Great Sage Conversation").trim() || "Great Sage Conversation";
+      const out = ["# " + safeTitle, ""];
+      for (const msg of (Array.isArray(messages) ? messages : [])) {
+        if (!msg || typeof msg !== "object") continue;
+        const role = msg.role === "user" ? "You" : "Great Sage";
+        const meta = [];
+        if (msg.created_at) meta.push(String(msg.created_at));
+        if (msg.role !== "user" && msg.provider) {
+          meta.push(msg.provider + (msg.model ? " / " + msg.model : ""));
+        }
+        out.push("## " + role + (meta.length ? " (" + meta.join(" \u00b7 ") + ")" : ""), "");
+        if (Array.isArray(msg.attachments) && msg.attachments.length) {
+          out.push("_Attachments: " + msg.attachments.map((a) => a.name || "file").join(", ") + "_", "");
+        }
+        if (Array.isArray(msg.media) && msg.media.length) {
+          out.push("_Media: " + msg.media.map((m) => m.name || m.kind || "media").join(", ") + "_", "");
+        }
+        out.push(String(msg.content || "").trim(), "");
+        if (msg.fallback_note) out.push("> " + msg.fallback_note, "");
+      }
+      return out.join("\n").trim() + "\n";
+    }
+
     function renderChat() {
       const root = $("chat-messages");
       if (!root) return;
@@ -2780,8 +3166,16 @@
         empty.appendChild(chips);
         root.appendChild(empty);
       } else {
-        for (const message of chatMessages) {
+        const lastAssistantIdx = (() => {
+          for (let idx = chatMessages.length - 1; idx >= 0; idx -= 1) {
+            if (chatMessages[idx] && chatMessages[idx].role === "assistant") return idx;
+          }
+          return -1;
+        })();
+        for (let msgIdx = 0; msgIdx < chatMessages.length; msgIdx += 1) {
+          const message = chatMessages[msgIdx];
           const isUser = message.role === "user";
+          const isStreamingMsg = Boolean(message._streaming);
           const bubble = text(
             "div", null,
             "chat-bubble " + (isUser ? "user" : "assistant")
@@ -2797,7 +3191,14 @@
               ));
             }
           }
-          if (!isUser && message.content) {
+          if (!isUser && !isStreamingMsg && message.content) {
+            if (msgIdx === lastAssistantIdx && !chatSending) {
+              const regenBtn = text("button", "Regenerate", "chat-regen-btn");
+              regenBtn.type = "button";
+              regenBtn.setAttribute("aria-label", "Regenerate last reply");
+              regenBtn.addEventListener("click", () => regenerateLastChatReply());
+              headRight.appendChild(regenBtn);
+            }
             const copyBtn = text("button", "Copy", "chat-copy-btn");
             copyBtn.type = "button";
             copyBtn.setAttribute("aria-label", "Copy reply");
@@ -2832,27 +3233,74 @@
             }
             bubble.appendChild(attRow);
           }
-          bubble.appendChild(text(
-            "div", message.content || "", "chat-bubble-body"
-          ));
-          if (!isUser && (message.provider || message.model)) {
+          if (isUser) {
+            bubble.appendChild(text("div", message.content || "", "chat-bubble-body"));
+          } else {
+            const bodyEl = text("div", null, "chat-bubble-body");
+            if (isStreamingMsg) bodyEl.id = "chat-streaming-body";
+            renderSafeMarkdown(bodyEl, message.content || "", isStreamingMsg);
+            bubble.appendChild(bodyEl);
+          }
+          if (!isUser && message.stopped) {
+            bubble.appendChild(text("div", "Stopped by operator", "chat-stopped-note"));
+          }
+          if (!isUser && message.fallback_note) {
+            bubble.appendChild(text("div", message.fallback_note, "chat-fallback-note"));
+          }
+          if (!isUser && message.memory_recall_used) {
+            const recalled = Array.isArray(message.recalled_memories) ? message.recalled_memories : [];
+            const details = document.createElement("details");
+            details.className = "chat-recall-details";
+            const summaryEl = document.createElement("summary");
+            if (recalled.length) {
+              const srcs = Array.from(new Set(recalled.map((r) => r.source || "memory"))).slice(0, 3).join(", ");
+              summaryEl.textContent = "Used " + recalled.length + (recalled.length === 1 ? " memory" : " memories") + " \u00b7 " + srcs;
+              details.appendChild(summaryEl);
+              const list = text("ul", null, "chat-recall-list");
+              for (const r of recalled) {
+                const li = text("li", null, "chat-recall-item");
+                li.appendChild(text("span", (r.type || "memory") + " \u00b7 " + (r.source || "memory") + " \u00b7 score " + (r.score ?? "?"), "chat-recall-src"));
+                if (r.excerpt) li.appendChild(text("span", r.excerpt, "muted"));
+                list.appendChild(li);
+              }
+              details.appendChild(list);
+            } else {
+              summaryEl.textContent = "Memory recall enabled \u00b7 no matching memories found";
+              details.appendChild(summaryEl);
+            }
+            bubble.appendChild(details);
+          }
+          const hasSourceMedia = !isUser && Array.isArray(message.source_media) && message.source_media.length > 0;
+          if (!isUser && !isStreamingMsg && (message.provider || message.model || hasSourceMedia)) {
+            const foot = text("div", null, "chat-bubble-foot");
             const parts = [];
-            parts.push((message.provider || "provider") + (message.model ? " / " + message.model : ""));
+            if (message.provider || message.model) {
+              parts.push((message.provider || "provider") + (message.model ? " / " + message.model : ""));
+            }
             if (message.usage && typeof message.usage === "object") {
               if (Number.isFinite(message.usage.total_tokens)) {
                 parts.push(message.usage.total_tokens + " tokens");
               } else if (Number.isFinite(message.usage.prompt_tokens) || Number.isFinite(message.usage.completion_tokens)) {
                 parts.push(
-                  (message.usage.prompt_tokens ?? "?") + " in · " +
+                  (message.usage.prompt_tokens ?? "?") + " in \u00b7 " +
                   (message.usage.completion_tokens ?? "?") + " out"
                 );
               }
             }
-            bubble.appendChild(text("div", parts.join(" · "), "chat-bubble-meta"));
+            foot.appendChild(text("div", parts.join(" \u00b7 "), "chat-bubble-meta"));
+            if (hasSourceMedia && message.content) {
+              const saveBtn = text("button", "Save summary to Memory", "chat-save-summary-btn");
+              saveBtn.type = "button";
+              saveBtn.addEventListener("click", () => {
+                if (typeof openMediaSummaryModal === "function") openMediaSummaryModal(message);
+              });
+              foot.appendChild(saveBtn);
+            }
+            bubble.appendChild(foot);
           }
           root.appendChild(bubble);
         }
-        if (chatSending) {
+        if (chatSending && !chatStreamingActive) {
           const thinking = text("div", null, "chat-bubble assistant thinking");
           const head = text("div", null, "chat-bubble-head");
           head.appendChild(text("strong", "Great Sage"));
@@ -2864,12 +3312,29 @@
           root.appendChild(thinking);
         }
       }
+      if (!chatSending && chatLastFailedPayload && chatLastErrorMessage) {
+        const retryBar = text("div", null, "chat-retry-bar");
+        retryBar.appendChild(text("span", "Last turn failed: " + chatLastErrorMessage));
+        const retryBtn = text("button", "Retry", "chat-retry-btn");
+        retryBtn.type = "button";
+        retryBtn.addEventListener("click", () => {
+          const saved = chatLastFailedPayload;
+          if (!saved) return;
+          submitChatPayload(saved, { isRetry: true });
+        });
+        retryBar.appendChild(retryBtn);
+        root.appendChild(retryBar);
+      }
       const active = chatSessions.find((item) => item.id === chatSessionId);
       setText(
         "chat-title",
         (active && active.title) ||
           (chatMessages.length ? "Conversation" : "New conversation")
       );
+      const renameBtnEl = $("chat-rename-btn");
+      if (renameBtnEl) renameBtnEl.hidden = !chatSessionId;
+      const exportBtnEl = $("chat-export-btn");
+      if (exportBtnEl) exportBtnEl.hidden = !chatMessages.length;
       setText(
         "chat-meta",
         syncIsActive()
@@ -2880,47 +3345,524 @@
       scrollChatToBottom();
     }
 
+    const chatAllModelsMap = new Map();
+    let chatModelsLoaded = false;
+    let chatModelsLoading = false;
+    const PINNED_MODELS_KEY = "greatsage-pinned-models";
+    function loadPinnedModels() {
+      try {
+        const raw = localStorage.getItem(PINNED_MODELS_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return new Set(Array.isArray(parsed) ? parsed.filter((k) => typeof k === "string") : []);
+      } catch (_) {
+        return new Set();
+      }
+    }
+    let pinnedModelKeys = loadPinnedModels();
+    let modelPickerFilter = "all";
+    let modelPickerProvider = "all";
+    let modelPickerActiveIndex = 0;
+    let modelPickerReturnFocus = null;
+    let modelPickerVisibleItems = [];
+
+    function savePinnedModels() {
+      try { localStorage.setItem(PINNED_MODELS_KEY, JSON.stringify(Array.from(pinnedModelKeys))); } catch (_) {}
+    }
+
+    function clientClassifyModel(providerId, modelId) {
+      const pid = String(providerId || "").toLowerCase();
+      const mid = String(modelId || "").toLowerCase();
+      const isFree = pid === "mock" || mid.endsWith(":free") || mid.includes("/free") || /(^|[:/_-])free($|[:/_-])/i.test(mid);
+      const isVision = pid !== "mock" && /(^|[^a-z])(vl|vision|pixtral|llava|moondream|gemini|gpt-4o|gpt-4\.1|gpt-5|claude-3|claude-4|gemma-3|gemma-4|llama-4|omni|multimodal|qwen[\d._-]*vl|nemotron[\d._-]*vl)([^a-z]|$)/i.test(mid);
+      return { is_free: isFree, is_vision: isVision };
+    }
+
+    function getSelectedChatTarget() {
+      const providerEl = $("chat-provider");
+      const modelEl = $("chat-model");
+      const rawProvider = (providerEl && providerEl.value) || "auto";
+      const rawModel = (modelEl && modelEl.value) || "";
+      if (rawModel.includes("::")) {
+        const sep = rawModel.indexOf("::");
+        return {
+          provider: rawModel.slice(0, sep),
+          model: rawModel.slice(sep + 2),
+          storageKey: "greatsage-chat-model:auto",
+          rawModel,
+        };
+      }
+      const pid = rawProvider === "auto" ? chatDefaultProvider : rawProvider;
+      return {
+        provider: rawProvider,
+        model: rawModel,
+        storageKey: "greatsage-chat-model:" + (rawProvider === "auto" ? "auto" : pid),
+        rawModel,
+      };
+    }
+
+    function collectPickerCatalog() {
+      const rows = [];
+      const seen = new Set();
+      for (const p of chatProviders) {
+        if (!p || p.id === "opencode") continue;
+        const live = chatAllModelsMap.get(p.id);
+        const state = (live && live.state) || p.state || "unavailable";
+        if (state !== "ready") continue;
+        const defaultModel = (live && live.default_model) || p.model || "";
+        const source = (live && live.source) || (p.id === "mock" ? "builtin" : "preset");
+        const label = (live && live.label) || p.label || p.id;
+        const presets = live && Array.isArray(live.preset_models)
+          ? live.preset_models
+          : (Array.isArray(p.models) ? p.models : []);
+        const presetSet = new Set(presets.filter(Boolean));
+        const metaMap = new Map();
+        if (live && Array.isArray(live.model_meta)) {
+          for (const mm of live.model_meta) {
+            if (mm && mm.id) metaMap.set(mm.id, mm);
+          }
+        }
+        const ids = live && Array.isArray(live.models) ? live.models : presets;
+        const merged = Array.from(new Set([defaultModel, ...presets, ...ids].filter(Boolean)));
+        for (const id of merged) {
+          const key = p.id + "::" + id;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const serverMeta = metaMap.get(id);
+          const caps = serverMeta
+            ? { is_free: Boolean(serverMeta.is_free), is_vision: Boolean(serverMeta.is_vision) }
+            : clientClassifyModel(p.id, id);
+          rows.push({
+            key,
+            provider: p.id,
+            provider_label: label,
+            id,
+            source,
+            is_default: serverMeta ? Boolean(serverMeta.is_default) : id === defaultModel,
+            is_preset: serverMeta ? Boolean(serverMeta.is_preset) : presetSet.has(id),
+            is_free: caps.is_free,
+            is_vision: caps.is_vision,
+          });
+        }
+      }
+      rows.sort((a, b) => {
+        const aPin = pinnedModelKeys.has(a.key) ? 0 : 1;
+        const bPin = pinnedModelKeys.has(b.key) ? 0 : 1;
+        if (aPin !== bPin) return aPin - bPin;
+        const aDef = a.provider === chatDefaultProvider && a.is_default ? 0 : 1;
+        const bDef = b.provider === chatDefaultProvider && b.is_default ? 0 : 1;
+        if (aDef !== bDef) return aDef - bDef;
+        if (a.provider === "mock" && b.provider !== "mock") return 1;
+        if (b.provider === "mock" && a.provider !== "mock") return -1;
+        const aPreset = a.is_preset ? 0 : 1;
+        const bPreset = b.is_preset ? 0 : 1;
+        if (aPreset !== bPreset) return aPreset - bPreset;
+        if (a.provider_label !== b.provider_label) return a.provider_label.localeCompare(b.provider_label);
+        return a.id.localeCompare(b.id);
+      });
+      return rows;
+    }
+
+    function syncModelPickerTrigger() {
+      const labelEl = $("chat-model-picker-label");
+      const metaEl = $("chat-model-picker-meta");
+      const triggerBtn = $("chat-model-picker-btn");
+      if (!labelEl || !triggerBtn) return;
+      const target = getSelectedChatTarget();
+      const catalog = collectPickerCatalog();
+      const readyCount = catalog.length;
+      if (target.model) {
+        const activeProv = target.rawModel.includes("::") ? target.provider : (target.provider === "auto" ? chatDefaultProvider : target.provider);
+        labelEl.textContent = target.model;
+        if (metaEl) metaEl.textContent = activeProv + (readyCount ? (" · " + readyCount + " avail") : "");
+        triggerBtn.title = "Selected: " + activeProv + " / " + target.model + " — click to search all " + readyCount + " models";
+      } else {
+        const effProv = target.provider === "auto" ? chatDefaultProvider : target.provider;
+        const live = chatAllModelsMap.get(effProv);
+        const info = chatProviders.find((p) => p.id === effProv);
+        const defModel = (live && live.default_model) || (info && info.model) || "";
+        labelEl.textContent = defModel ? defModel : "Provider default";
+        if (metaEl) metaEl.textContent = "default" + (readyCount ? (" · " + readyCount + " avail") : "");
+        triggerBtn.title = "Default (" + effProv + (defModel ? " / " + defModel : "") + ") — click to search all " + readyCount + " models";
+      }
+    }
+
+    function syncModelPickerProviderDropdown() {
+      const sel = $("model-picker-provider");
+      if (!sel) return;
+      const current = modelPickerProvider || "all";
+      sel.replaceChildren();
+      const allOpt = document.createElement("option");
+      allOpt.value = "all";
+      allOpt.textContent = "All ready providers";
+      sel.appendChild(allOpt);
+      const valid = new Set(["all"]);
+      for (const p of chatProviders) {
+        if (!p || p.id === "opencode") continue;
+        const live = chatAllModelsMap.get(p.id);
+        const state = (live && live.state) || p.state || "unavailable";
+        if (state !== "ready") continue;
+        const count = live && Array.isArray(live.models) ? live.models.length : (Array.isArray(p.models) ? p.models.length : 0);
+        const opt = document.createElement("option");
+        opt.value = p.id;
+        opt.textContent = ((live && live.label) || p.label || p.id) + " (" + count + ")";
+        sel.appendChild(opt);
+        valid.add(p.id);
+      }
+      modelPickerProvider = valid.has(current) ? current : "all";
+      sel.value = modelPickerProvider;
+    }
+
+    function selectModelFromPicker(providerId, modelId) {
+      const providerSel = $("chat-provider");
+      const modelSel = $("chat-model");
+      if (!providerSel || !modelSel) return;
+      if (providerSel.value === "auto") {
+        const val = providerId + "::" + modelId;
+        if (!Array.from(modelSel.options).some((o) => o.value === val)) {
+          const opt = document.createElement("option");
+          opt.value = val;
+          opt.textContent = modelId;
+          modelSel.appendChild(opt);
+        }
+        modelSel.value = val;
+        try { localStorage.setItem("greatsage-chat-model:auto", val); } catch (_) {}
+      } else {
+        providerSel.value = providerId;
+        try { localStorage.setItem("greatsage-chat-provider", providerId); } catch (_) {}
+        syncChatModelOptions();
+        if (!Array.from(modelSel.options).some((o) => o.value === modelId)) {
+          const opt = document.createElement("option");
+          opt.value = modelId;
+          opt.textContent = modelId;
+          modelSel.appendChild(opt);
+        }
+        modelSel.value = modelId;
+        try { localStorage.setItem("greatsage-chat-model:" + providerId, modelId); } catch (_) {}
+      }
+      syncModelPickerTrigger();
+      updateChatProviderHint();
+      closeModelPicker();
+    }
+
+    function renderModelPickerList() {
+      const listEl = $("model-picker-list");
+      const countEl = $("model-picker-count");
+      const resetBtn = $("model-picker-reset");
+      const searchEl = $("model-picker-search");
+      if (!listEl) return;
+      const catalog = collectPickerCatalog();
+      const q = String((searchEl && searchEl.value) || "").trim().toLowerCase();
+      const filtered = catalog.filter((item) => {
+        if (modelPickerProvider !== "all" && item.provider !== modelPickerProvider) return false;
+        if (modelPickerFilter === "pinned" && !pinnedModelKeys.has(item.key)) return false;
+        if (modelPickerFilter === "free" && !item.is_free) return false;
+        if (modelPickerFilter === "vision" && !item.is_vision) return false;
+        if (q) {
+          const hay = (item.id + " " + item.provider + " " + item.provider_label).toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+      modelPickerVisibleItems = filtered;
+      if (modelPickerActiveIndex >= filtered.length) modelPickerActiveIndex = Math.max(0, filtered.length - 1);
+      const hasFilters = Boolean(q || modelPickerFilter !== "all" || modelPickerProvider !== "all");
+      if (resetBtn) resetBtn.hidden = !hasFilters;
+      if (countEl) {
+        countEl.textContent = "Showing " + filtered.length + " of " + catalog.length + " models";
+      }
+
+      const target = getSelectedChatTarget();
+      const activeProv = target.rawModel.includes("::") ? target.provider : (target.provider === "auto" ? chatDefaultProvider : target.provider);
+      const activeKey = target.model ? (activeProv + "::" + target.model) : "";
+      const prevScroll = listEl.scrollTop;
+      listEl.replaceChildren();
+
+      if (!filtered.length) {
+        const empty = text("div", null, "model-picker-empty");
+        empty.appendChild(text("div", modelPickerFilter === "pinned" ? "No pinned models yet." : "No matching models found.", "muted"));
+        if (hasFilters) {
+          const btn = text("button", "Clear filters");
+          btn.type = "button";
+          btn.addEventListener("click", resetModelPickerFilters);
+          empty.appendChild(btn);
+        }
+        listEl.appendChild(empty);
+        return;
+      }
+
+      filtered.forEach((item, idx) => {
+        const row = text("div", null, "model-picker-row" + (item.key === activeKey ? " selected" : "") + (idx === modelPickerActiveIndex ? " focused" : ""));
+        row.setAttribute("role", "option");
+        row.setAttribute("aria-selected", item.key === activeKey ? "true" : "false");
+        row.dataset.index = String(idx);
+
+        const pickBtn = text("button", null, "model-picker-pick");
+        pickBtn.type = "button";
+        pickBtn.appendChild(text("span", item.id, "model-picker-id mono"));
+        const tags = [item.provider_label];
+        if (item.source === "live") tags.push("live");
+        else if (item.source === "builtin") tags.push("builtin");
+        if (item.is_default) tags.push("default");
+        else if (item.is_preset) tags.push("preset");
+        if (item.is_free) tags.push("free");
+        if (item.is_vision) tags.push("vision");
+        pickBtn.appendChild(text("span", tags.join(" · "), "model-picker-tags muted"));
+        pickBtn.addEventListener("click", () => selectModelFromPicker(item.provider, item.id));
+
+        const isPinned = pinnedModelKeys.has(item.key);
+        const starBtn = text("button", isPinned ? "\u2605" : "\u2606", "model-picker-pin" + (isPinned ? " active" : ""));
+        starBtn.type = "button";
+        starBtn.setAttribute("aria-pressed", isPinned ? "true" : "false");
+        starBtn.setAttribute("aria-label", (isPinned ? "Unpin " : "Pin ") + item.id);
+        starBtn.title = isPinned ? "Unpin favorite" : "Pin to top";
+        starBtn.addEventListener("click", (event) => {
+          event.stopPropagation();
+          if (pinnedModelKeys.has(item.key)) pinnedModelKeys.delete(item.key);
+          else pinnedModelKeys.add(item.key);
+          savePinnedModels();
+          renderModelPickerList();
+        });
+
+        row.appendChild(pickBtn);
+        row.appendChild(starBtn);
+        listEl.appendChild(row);
+      });
+      listEl.scrollTop = prevScroll;
+    }
+
+    function resetModelPickerFilters() {
+      const searchEl = $("model-picker-search");
+      if (searchEl) searchEl.value = "";
+      modelPickerFilter = "all";
+      modelPickerProvider = "all";
+      modelPickerActiveIndex = 0;
+      document.querySelectorAll(".model-filter-btn").forEach((btn) => {
+        const active = btn.dataset.modelFilter === "all";
+        btn.classList.toggle("active", active);
+        btn.setAttribute("aria-selected", active ? "true" : "false");
+      });
+      const sel = $("model-picker-provider");
+      if (sel) sel.value = "all";
+      renderModelPickerList();
+    }
+
+    function openModelPicker() {
+      const backdrop = $("model-picker-backdrop");
+      const searchEl = $("model-picker-search");
+      const triggerBtn = $("chat-model-picker-btn");
+      if (!backdrop) return;
+      modelPickerReturnFocus = document.activeElement;
+      const providerSel = $("chat-provider");
+      if (providerSel && providerSel.value !== "auto" && modelPickerProvider === "all") {
+        modelPickerProvider = providerSel.value;
+      }
+      syncModelPickerProviderDropdown();
+      modelPickerActiveIndex = 0;
+      backdrop.hidden = false;
+      if (triggerBtn) triggerBtn.setAttribute("aria-expanded", "true");
+      renderModelPickerList();
+      if (searchEl) {
+        searchEl.focus();
+        searchEl.select();
+      }
+      if (!chatModelsLoaded && !chatModelsLoading) {
+        loadAllChatModels(false);
+      }
+    }
+
+    function closeModelPicker() {
+      const backdrop = $("model-picker-backdrop");
+      const triggerBtn = $("chat-model-picker-btn");
+      if (!backdrop || backdrop.hidden) return;
+      backdrop.hidden = true;
+      if (triggerBtn) triggerBtn.setAttribute("aria-expanded", "false");
+      if (modelPickerReturnFocus && typeof modelPickerReturnFocus.focus === "function") {
+        modelPickerReturnFocus.focus();
+      }
+      modelPickerReturnFocus = null;
+    }
+
+    function moveModelPickerHighlight(delta) {
+      if (!modelPickerVisibleItems.length) return;
+      modelPickerActiveIndex = (modelPickerActiveIndex + delta + modelPickerVisibleItems.length) % modelPickerVisibleItems.length;
+      const rows = document.querySelectorAll("#model-picker-list .model-picker-row");
+      rows.forEach((r, i) => {
+        const isFocused = i === modelPickerActiveIndex;
+        r.classList.toggle("focused", isFocused);
+        if (isFocused) r.scrollIntoView({ block: "nearest" });
+      });
+    }
+
+    async function loadAllChatModels(forceRefresh = false) {
+      if (chatModelsLoading) return;
+      chatModelsLoading = true;
+      const refreshBtn = $("chat-models-refresh");
+      const modalRefreshBtn = $("model-picker-refresh");
+      if (refreshBtn) refreshBtn.disabled = true;
+      if (modalRefreshBtn) modalRefreshBtn.disabled = true;
+      try {
+        const url = forceRefresh ? "/api/providers/models?refresh=1" : "/api/providers/models";
+        const data = await api(url);
+        const list = Array.isArray(data.providers) ? data.providers : [];
+        chatAllModelsMap.clear();
+        for (const entry of list) {
+          if (entry && entry.provider) chatAllModelsMap.set(entry.provider, entry);
+        }
+        chatModelsLoaded = true;
+        if (data.default_provider) chatDefaultProvider = data.default_provider;
+        syncChatModelOptions();
+        syncModelPickerProviderDropdown();
+        updateChatProviderHint();
+        const backdrop = $("model-picker-backdrop");
+        if (backdrop && !backdrop.hidden) renderModelPickerList();
+        if (forceRefresh) {
+          const readyCount = Number(data.ready_models || 0);
+          chatNote("Loaded " + readyCount + " available models from ready providers.", false);
+        }
+      } catch (err) {
+        if (forceRefresh) chatNote("Could not refresh models: " + (err.message || "error"), true);
+      } finally {
+        chatModelsLoading = false;
+        if (refreshBtn) refreshBtn.disabled = false;
+        if (modalRefreshBtn) modalRefreshBtn.disabled = false;
+      }
+    }
+
+    function appendModelOptGroup(selectEl, label, items, valuePrefix = "") {
+      if (!Array.isArray(items) || !items.length) return;
+      const group = document.createElement("optgroup");
+      group.label = label;
+      for (const m of items) {
+        if (!m) continue;
+        const opt = document.createElement("option");
+        opt.value = valuePrefix ? (valuePrefix + "::" + m) : m;
+        opt.textContent = m;
+        group.appendChild(opt);
+      }
+      selectEl.appendChild(group);
+    }
+
     function syncChatModelOptions() {
       const providerSel = $("chat-provider");
       const modelSel = $("chat-model");
       if (!providerSel || !modelSel) return;
-      const pid = providerSel.value === "auto" ? chatDefaultProvider : (providerSel.value || chatDefaultProvider);
-      const info = chatProviders.find((p) => p.id === pid);
-      const models = info && Array.isArray(info.models) ? info.models : (info && info.model ? [info.model] : []);
-      const storageKey = "greatsage-chat-model:" + pid;
+      const selectedProv = providerSel.value || "auto";
+      const storageKey = selectedProv === "auto"
+        ? "greatsage-chat-model:auto"
+        : ("greatsage-chat-model:" + selectedProv);
       let saved = "";
       try { saved = localStorage.getItem(storageKey) || ""; } catch (_) {}
       modelSel.replaceChildren();
-      const defOpt = document.createElement("option");
-      defOpt.value = "";
-      defOpt.textContent = info && info.model ? "Default (" + info.model + ")" : "Provider default";
-      modelSel.appendChild(defOpt);
-      for (const m of models) {
-        if (!m || m === (info && info.model)) continue;
-        const opt = document.createElement("option");
-        opt.value = m;
-        opt.textContent = m;
-        modelSel.appendChild(opt);
+      const validValues = new Set([""]);
+
+      if (selectedProv === "auto") {
+        const defEntry = chatAllModelsMap.get(chatDefaultProvider) || chatProviders.find((p) => p.id === chatDefaultProvider);
+        const defModel = (defEntry && (defEntry.default_model || defEntry.model)) || "";
+        const defOpt = document.createElement("option");
+        defOpt.value = "";
+        defOpt.textContent = defModel
+          ? "Default (" + chatDefaultProvider + " / " + defModel + ")"
+          : "Auto default";
+        modelSel.appendChild(defOpt);
+
+        const readyEntries = [];
+        for (const p of chatProviders) {
+          if (!p || p.id === "opencode") continue;
+          const live = chatAllModelsMap.get(p.id);
+          const models = live && Array.isArray(live.models) ? live.models : (Array.isArray(p.models) ? p.models : []);
+          const state = (live && live.state) || p.state || "unavailable";
+          if (state === "ready" && models.length) {
+            readyEntries.push({
+              id: p.id,
+              label: (live && live.label) || p.label || p.id,
+              source: (live && live.source) || "preset",
+              defaultModel: (live && live.default_model) || p.model || "",
+              presets: (live && Array.isArray(live.preset_models) ? live.preset_models : (Array.isArray(p.models) ? p.models : [])),
+              models,
+            });
+          }
+        }
+        readyEntries.sort((a, b) => {
+          if (a.id === chatDefaultProvider) return -1;
+          if (b.id === chatDefaultProvider) return 1;
+          if (a.id === "mock") return 1;
+          if (b.id === "mock") return -1;
+          return a.label.localeCompare(b.label);
+        });
+        for (const entry of readyEntries) {
+          const ordered = Array.from(new Set([entry.defaultModel, ...entry.presets, ...entry.models].filter(Boolean)));
+          const tag = entry.source === "live"
+            ? entry.label + " (" + ordered.length + " live)"
+            : entry.label + " (" + ordered.length + ")";
+          appendModelOptGroup(modelSel, tag, ordered, entry.id);
+          for (const m of ordered) validValues.add(entry.id + "::" + m);
+        }
+      } else {
+        const live = chatAllModelsMap.get(selectedProv);
+        const info = chatProviders.find((p) => p.id === selectedProv);
+        const defaultModel = (live && live.default_model) || (info && info.model) || "";
+        const presets = live && Array.isArray(live.preset_models)
+          ? live.preset_models
+          : (info && Array.isArray(info.models) ? info.models : (defaultModel ? [defaultModel] : []));
+        const allModels = live && Array.isArray(live.models) ? live.models : presets;
+        const defOpt = document.createElement("option");
+        defOpt.value = "";
+        defOpt.textContent = defaultModel ? "Default (" + defaultModel + ")" : "Provider default";
+        modelSel.appendChild(defOpt);
+
+        const presetSet = new Set(presets.filter(Boolean));
+        const recommendedList = presets.filter((m) => m && m !== defaultModel);
+        const liveOnlyList = allModels.filter((m) => m && m !== defaultModel && !presetSet.has(m));
+        if (recommendedList.length) {
+          appendModelOptGroup(modelSel, "Presets (" + recommendedList.length + ")", recommendedList);
+          for (const m of recommendedList) validValues.add(m);
+        }
+        if (liveOnlyList.length) {
+          const lbl = live && live.source === "live"
+            ? "All live models (" + liveOnlyList.length + ")"
+            : "Available models (" + liveOnlyList.length + ")";
+          appendModelOptGroup(modelSel, lbl, liveOnlyList);
+          for (const m of liveOnlyList) validValues.add(m);
+        }
       }
-      const valid = new Set(["", ...models]);
-      modelSel.value = valid.has(saved) ? saved : "";
+
+      modelSel.value = validValues.has(saved) ? saved : "";
+      syncModelPickerTrigger();
     }
 
     function updateChatProviderHint() {
       const select = $("chat-provider");
       const hint = $("chat-provider-hint");
+      syncModelPickerTrigger();
       if (!select || !hint) return;
       const val = select.value || "auto";
       if (val === "auto") {
-        hint.textContent = "Active default: " + chatDefaultProvider;
+        let readyTotal = 0;
+        for (const p of chatProviders) {
+          const live = chatAllModelsMap.get(p.id);
+          if (((live && live.state) || p.state) === "ready") {
+            readyTotal += live && Array.isArray(live.models) ? live.models.length : (Array.isArray(p.models) ? p.models.length : 0);
+          }
+        }
+        hint.textContent = readyTotal
+          ? ("Active default: " + chatDefaultProvider + " \u00b7 " + readyTotal + " models available")
+          : ("Active default: " + chatDefaultProvider);
         return;
       }
       const info = chatProviders.find((p) => p.id === val);
-      if (!info) {
+      const live = chatAllModelsMap.get(val);
+      if (!info && !live) {
         hint.textContent = "";
         return;
       }
-      hint.textContent = info.state === "ready" ? "Ready" : (info.detail || "Unavailable");
+      const count = live && Array.isArray(live.models) ? live.models.length : (info && Array.isArray(info.models) ? info.models.length : 0);
+      const state = (live && live.state) || (info && info.state) || "unavailable";
+      if (state === "ready") {
+        const src = live && live.source === "live" ? "live" : (val === "mock" ? "builtin" : "preset");
+        hint.textContent = count ? ("Ready \u00b7 " + count + " " + src + (count === 1 ? " model" : " models")) : "Ready";
+      } else {
+        hint.textContent = (info && info.detail) || "Unavailable";
+      }
     }
 
     function startNewChat() {
@@ -2970,6 +3912,9 @@
         if (data.default_provider) chatDefaultProvider = data.default_provider;
         syncChatProviderOptions();
         updateChatProviderHint();
+        if (!chatModelsLoaded && !chatModelsLoading) {
+          loadAllChatModels(false);
+        }
         const note = $("chat-history-note");
         if (note) {
           note.textContent = syncIsActive()
@@ -3276,70 +4221,159 @@
         $("chat-form").requestSubmit();
       }
     });
-    $("chat-form").addEventListener("submit", async (event) => {
-      event.preventDefault();
+    function parseClientSseBuffer(buffer) {
+      const normalized = String(buffer || "").replace(/\r\n/g, "\n");
+      const blocks = normalized.split("\n\n");
+      const remainder = blocks.pop() || "";
+      const events = [];
+      for (const block of blocks) {
+        if (!block.trim()) continue;
+        let event = "message";
+        const dataLines = [];
+        for (const line of block.split("\n")) {
+          if (!line || line.startsWith(":")) continue;
+          if (line.startsWith("event:")) event = line.slice(6).trim() || "message";
+          else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+        }
+        if (dataLines.length) events.push({ event, data: dataLines.join("\n") });
+      }
+      return { events, remainder };
+    }
+
+    let chatAbortController = null;
+
+    async function callChatStream(payload, onDelta, signal = null, retriedToken = false) {
+      if (!token) {
+        await refreshSessionToken();
+      }
+      const response = await fetch("/api/chat/stream", {
+        method: "POST",
+        headers: {
+          "X-GreatSage-Token": token,
+          "Content-Type": "application/json",
+          "Accept": "text/event-stream",
+        },
+        body: JSON.stringify(payload),
+        signal: signal || undefined,
+      });
+      if (response.status === 403 && !retriedToken) {
+        try {
+          await refreshSessionToken();
+          return await callChatStream(payload, onDelta, signal, true);
+        } catch (_) {}
+      }
+      const contentType = String(response.headers.get("content-type") || "").toLowerCase();
+      if (!response.ok) {
+        let body = null;
+        try { body = await response.json(); } catch (_) {}
+        throw new Error((body && (body.error || body.detail)) || response.statusText || ("HTTP " + response.status));
+      }
+      if (!contentType.includes("text/event-stream") || !response.body) {
+        return await response.json();
+      }
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buffer = "";
+      let donePayload = null;
+      let streamError = null;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const parsed = parseClientSseBuffer(buffer);
+        buffer = parsed.remainder;
+        for (const evt of parsed.events) {
+          let obj = null;
+          try { obj = JSON.parse(evt.data); } catch (_) { continue; }
+          if (evt.event === "delta" && typeof obj.text === "string" && typeof onDelta === "function") {
+            onDelta(obj.text);
+          } else if (evt.event === "done") {
+            donePayload = obj;
+          } else if (evt.event === "error") {
+            streamError = new Error((obj && obj.error) || "Streaming failed");
+          }
+        }
+      }
+      if (streamError) throw streamError;
+      if (!donePayload) throw new Error("Stream ended before completion.");
+      return donePayload;
+    }
+
+    function setChatBusyControls(isBusy) {
+      const sendBtn = $("chat-send");
+      const stopBtn = $("chat-stop-btn");
+      if (sendBtn) {
+        sendBtn.disabled = isBusy;
+        sendBtn.hidden = isBusy;
+      }
+      if (stopBtn) {
+        stopBtn.hidden = !isBusy;
+        stopBtn.disabled = !isBusy;
+      }
+    }
+
+    function stopChatGeneration() {
+      if (chatAbortController) {
+        chatAbortController.abort();
+      }
+    }
+
+    async function submitChatPayload(payload, options = {}) {
       if (chatSending) return;
       const input = $("chat-input");
-      const rawMessage = input.value.trim();
-      const pendingAttachments = chatPendingAttachments.slice();
-      const pendingMedia = chatPendingMedia.slice();
-      if (!rawMessage && !pendingAttachments.length && !pendingMedia.length) {
-        chatNote("Message or attached file, photo, or video required.", true);
-        return;
-      }
-      const message = rawMessage || (pendingMedia.length
-        ? (pendingAttachments.length ? "Analyze the attached files, photos, and/or video frames." : "Describe and analyze the attached photo(s) or video.")
-        : "Read and summarize the attached file(s).");
-      const previousId = chatSessionId;
+      const message = String(payload.message || "").trim();
+      const previousId = payload.session_id || chatSessionId || null;
       const priorSessionIds = new Set(chatSessions.map((item) => item.id));
-      const optimistic = {
+      const optimisticUser = {
         role: "user",
         content: message,
-        attachments: pendingAttachments.map((a) => ({ name: a.name, lines: a.content.split(/\r?\n/).length })),
-        media: pendingMedia.map((m) => ({
-          kind: m.kind,
-          name: m.name,
-          width: m.width,
-          height: m.height,
-          duration_sec: m.duration_sec,
-          frame_count: m.kind === "video" ? (m.frames ? m.frames.length : 0) : 1,
-          preview_url: m.preview_url,
-        })),
+        attachments: Array.isArray(payload.attachments)
+          ? payload.attachments.map((a) => ({ name: a.name, lines: (a.content || "").split(/\r?\n/).length }))
+          : undefined,
+        media: options.optimisticMedia || undefined,
         created_at: new Date().toISOString(),
       };
-      chatMessages = chatMessages.concat([optimistic]);
+      const streamingAssistant = {
+        role: "assistant",
+        content: "",
+        _streaming: true,
+        created_at: new Date().toISOString(),
+      };
+      chatLastFailedPayload = null;
+      chatLastErrorMessage = "";
+      chatMessages = chatMessages.concat([optimisticUser]);
       chatSending = true;
-      input.value = "";
-      chatPendingAttachments = [];
-      chatPendingMedia = [];
-      renderChatAttachments();
-      autoSizeChatInput();
-      $("chat-send").disabled = true;
+      chatStreamingActive = false;
+      chatAbortController = new AbortController();
+      setChatBusyControls(true);
+      const hasMedia = Array.isArray(payload.media) && payload.media.length > 0;
+      const hasAtt = Array.isArray(payload.attachments) && payload.attachments.length > 0;
       chatNote(
-        pendingMedia.length
+        hasMedia
           ? "Analyzing photo(s)/video frames..."
-          : pendingAttachments.length ? "Reading attached file(s)..." : "Great Sage is thinking...",
+          : hasAtt ? "Reading attached file(s)..." : "Great Sage is thinking...",
         false
       );
       renderChat();
-      const payload = {message};
-      if (pendingAttachments.length) payload.attachments = pendingAttachments;
-      if (pendingMedia.length) {
-        payload.media = pendingMedia.map((m) => m.kind === "video"
-          ? { kind: "video", name: m.name, mime: m.mime, bytes: m.bytes, duration_sec: m.duration_sec, frames: m.frames }
-          : { kind: "image", name: m.name, mime: m.mime, bytes: m.bytes, width: m.width, height: m.height, data_url: m.data_url }
-        );
-      }
-      if (previousId) payload.session_id = previousId;
-      const providerEl = $("chat-provider");
-      if (providerEl && providerEl.value) payload.provider = providerEl.value;
-      const modelEl = $("chat-model");
-      if (modelEl && modelEl.value) payload.model = modelEl.value;
+
+      let streamedText = "";
       try {
-        const data = await api("/api/chat", {
-          method: "POST",
-          body: JSON.stringify(payload),
-        });
+        const data = await callChatStream(payload, (chunk) => {
+          streamedText += chunk;
+          if (!chatStreamingActive) {
+            chatStreamingActive = true;
+            streamingAssistant.content = streamedText;
+            chatMessages = chatMessages.concat([streamingAssistant]);
+            renderChat();
+          } else {
+            streamingAssistant.content = streamedText;
+            const liveBody = $("chat-streaming-body");
+            if (liveBody) {
+              renderSafeMarkdown(liveBody, streamedText, true);
+              scrollChatToBottom();
+            }
+          }
+        }, chatAbortController.signal);
         chatSessionId = (data.session && data.session.id) || previousId;
         chatMessages = data.messages || [];
         chatHistoryAvailable = data.history_available !== false;
@@ -3351,20 +4385,53 @@
         if (chatSessionId) {
           try { localStorage.setItem("greatsage-chat-session", chatSessionId); } catch (_) {}
         }
-        const replyMs = data.last_reply_meta && Number.isFinite(data.last_reply_meta.duration_ms)
-          ? data.last_reply_meta.duration_ms
-          : null;
-        chatNote(replyMs !== null ? "Replied in " + (replyMs / 1000).toFixed(2) + "s" : "", false);
+        const meta = data.last_reply_meta || {};
+        const noteParts = [];
+        if (Number.isFinite(meta.duration_ms)) {
+          noteParts.push((meta.streamed ? "Streamed in " : "Replied in ") + (meta.duration_ms / 1000).toFixed(2) + "s");
+        }
+        if (meta.memory_recall_used) {
+          noteParts.push(meta.memory_recall_count
+            ? meta.memory_recall_count + " memor" + (meta.memory_recall_count === 1 ? "y" : "ies") + " used"
+            : "0 memories matched");
+        }
+        if (meta.fallback_note) noteParts.push("fallback used");
+        chatNote(noteParts.join(" \u00b7 "), false);
         if (syncIsActive() && data.session) {
           syncClient().saveChatSession(data.session, chatMessages).catch((e) => showError("Cloud sync failed: " + e.message));
         }
         await loadChatSessions();
         chatSending = false;
+        chatStreamingActive = false;
         renderChat();
+        const lastMsg = chatMessages.length ? chatMessages[chatMessages.length - 1] : null;
+        if (voiceHandsFree && lastMsg && lastMsg.role === "assistant" && lastMsg.content) {
+          speakReplyAndResume(lastMsg.content);
+        }
       } catch (err) {
-        // A failed generation may still have saved the user's turn locally.
-        chatMessages = chatMessages.filter((item) => item !== optimistic);
-        if (!input.value) {
+        const wasStopped = err && (err.name === "AbortError" || (chatAbortController && chatAbortController.signal.aborted));
+        chatStreamingActive = false;
+        if (wasStopped) {
+          if (streamedText.trim()) {
+            streamingAssistant._streaming = false;
+            streamingAssistant.stopped = true;
+            streamingAssistant.content = streamedText.trim();
+            if (!chatMessages.includes(streamingAssistant)) {
+              chatMessages = chatMessages.concat([streamingAssistant]);
+            }
+          } else {
+            chatMessages = chatMessages.filter((item) => item !== streamingAssistant);
+          }
+          chatNote("Generation stopped.", false);
+          chatSending = false;
+          renderChat();
+          await loadChatSessions().catch(() => {});
+          return;
+        }
+        chatMessages = chatMessages.filter((item) => item !== optimisticUser && item !== streamingAssistant);
+        chatLastFailedPayload = Object.assign({}, payload);
+        chatLastErrorMessage = err.message || "Request failed";
+        if (input && !input.value && !options.isRetry) {
           input.value = message;
           autoSizeChatInput();
         }
@@ -3391,9 +4458,153 @@
         renderChat();
         showError(err.message);
       } finally {
+        chatAbortController = null;
         chatSending = false;
-        $("chat-send").disabled = false;
-        input.focus();
+        chatStreamingActive = false;
+        setChatBusyControls(false);
+        if (input) input.focus();
+      }
+    }
+
+    function regenerateLastChatReply() {
+      if (chatSending) return;
+      for (let idx = chatMessages.length - 1; idx >= 0; idx -= 1) {
+        if (chatMessages[idx] && chatMessages[idx].role === "user" && chatMessages[idx].content) {
+          const payload = { message: chatMessages[idx].content };
+          if (chatSessionId) payload.session_id = chatSessionId;
+          const target = getSelectedChatTarget();
+          if (target.provider) payload.provider = target.provider;
+          if (target.model) payload.model = target.model;
+          const useMemoryEl = $("chat-use-memory");
+          if (useMemoryEl && useMemoryEl.checked) payload.use_memory = true;
+          const visionFallbackEl = $("chat-vision-fallback");
+          payload.vision_fallback = visionFallbackEl ? visionFallbackEl.checked : true;
+          submitChatPayload(payload, { isRetry: true });
+          return;
+        }
+      }
+    }
+
+    $("chat-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (chatSending) return;
+      const input = $("chat-input");
+      const rawMessage = input.value.trim();
+      const pendingAttachments = chatPendingAttachments.slice();
+      const pendingMedia = chatPendingMedia.slice();
+      if (!rawMessage && !pendingAttachments.length && !pendingMedia.length) {
+        chatNote("Message or attached file, photo, or video required.", true);
+        return;
+      }
+      const message = rawMessage || (pendingMedia.length
+        ? (pendingAttachments.length ? "Analyze the attached files, photos, and/or video frames." : "Describe and analyze the attached photo(s) or video.")
+        : "Read and summarize the attached file(s).");
+      const optimisticMedia = pendingMedia.map((m) => ({
+        kind: m.kind,
+        name: m.name,
+        width: m.width,
+        height: m.height,
+        duration_sec: m.duration_sec,
+        frame_count: m.kind === "video" ? (m.frames ? m.frames.length : 0) : 1,
+        preview_url: m.preview_url,
+      }));
+      input.value = "";
+      chatPendingAttachments = [];
+      chatPendingMedia = [];
+      renderChatAttachments();
+      autoSizeChatInput();
+
+      const payload = { message };
+      if (pendingAttachments.length) payload.attachments = pendingAttachments;
+      if (pendingMedia.length) {
+        payload.media = pendingMedia.map((m) => m.kind === "video"
+          ? { kind: "video", name: m.name, mime: m.mime, bytes: m.bytes, duration_sec: m.duration_sec, frames: m.frames }
+          : { kind: "image", name: m.name, mime: m.mime, bytes: m.bytes, width: m.width, height: m.height, data_url: m.data_url }
+        );
+      }
+      if (chatSessionId) payload.session_id = chatSessionId;
+      const target = getSelectedChatTarget();
+      if (target.provider) payload.provider = target.provider;
+      if (target.model) payload.model = target.model;
+      const useMemoryEl = $("chat-use-memory");
+      if (useMemoryEl && useMemoryEl.checked) payload.use_memory = true;
+      const visionFallbackEl = $("chat-vision-fallback");
+      payload.vision_fallback = visionFallbackEl ? visionFallbackEl.checked : true;
+      await submitChatPayload(payload, { optimisticMedia });
+    });
+
+    // Rename & Export conversation
+    const chatRenameBtn = $("chat-rename-btn");
+    const chatRenameRow = $("chat-rename-row");
+    const chatRenameInput = $("chat-rename-input");
+    const chatRenameCancel = $("chat-rename-cancel");
+    if (chatRenameBtn && chatRenameRow && chatRenameInput) {
+      chatRenameBtn.addEventListener("click", () => {
+        if (!chatSessionId) return;
+        const active = chatSessions.find((s) => s.id === chatSessionId);
+        chatRenameInput.value = (active && active.title) || "";
+        chatRenameRow.hidden = false;
+        chatRenameInput.focus();
+        chatRenameInput.select();
+      });
+      if (chatRenameCancel) {
+        chatRenameCancel.addEventListener("click", () => { chatRenameRow.hidden = true; });
+      }
+      chatRenameRow.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        if (!chatSessionId) return;
+        const newTitle = chatRenameInput.value.trim();
+        if (!newTitle) return;
+        try {
+          const data = await api("/api/chat/sessions/" + encodeURIComponent(chatSessionId) + "/rename", {
+            method: "POST",
+            body: JSON.stringify({ title: newTitle }),
+          });
+          chatRenameRow.hidden = true;
+          if (syncIsActive() && data.session) {
+            syncClient().saveChatSession(data.session, chatMessages).catch(() => {});
+          }
+          await loadChatSessions();
+          renderChat();
+          chatNote("Conversation renamed.", false);
+        } catch (err) {
+          chatNote(err.message, true);
+          showError(err.message);
+        }
+      });
+    }
+
+    const chatExportBtn = $("chat-export-btn");
+    if (chatExportBtn) {
+      chatExportBtn.addEventListener("click", () => {
+        if (!chatMessages.length) return;
+        const active = chatSessions.find((s) => s.id === chatSessionId);
+        const title = (active && active.title) || "Great Sage Conversation";
+        const md = formatExportMarkdownClient(title, chatMessages);
+        const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 48) || "great-sage-chat";
+        const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = slug + ".md";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        chatNote("Exported " + slug + ".md", false);
+      });
+    }
+
+    // Paste screenshots / images directly into Chat
+    $("chat-input").addEventListener("paste", (event) => {
+      const items = event.clipboardData && event.clipboardData.items ? Array.from(event.clipboardData.items) : [];
+      const imgFiles = items
+        .filter((it) => it.kind === "file" && /^image\/(png|jpeg|webp|gif)$/i.test(it.type || ""))
+        .map((it) => it.getAsFile())
+        .filter(Boolean);
+      if (imgFiles.length) {
+        event.preventDefault();
+        addChatFiles(imgFiles);
       }
     });
     $("memory-refresh").addEventListener("click", () => {
@@ -3433,6 +4644,113 @@
       event.preventDefault();
       loadMemories();
     });
+    const memProvSel = $("memory-provenance");
+    if (memProvSel) memProvSel.addEventListener("change", () => loadMemories());
+
+    // Recall simulator
+    const recallSimForm = $("recall-sim-form");
+    if (recallSimForm) {
+      recallSimForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const out = $("recall-sim-results");
+        if (!out) return;
+        const query = ($("recall-sim-query")?.value || "").trim();
+        const minConf = Number($("recall-sim-min-conf")?.value ?? 0.3);
+        const type = ($("memory-type")?.value || "").trim();
+        const provenance = ($("memory-provenance")?.value || "").trim();
+        out.replaceChildren();
+        out.appendChild(text("span", "Simulating recall...", "muted"));
+        try {
+          const data = await api("/api/memories/recall-preview", {
+            method: "POST",
+            body: JSON.stringify({
+              query,
+              type,
+              provenance,
+              min_confidence: Number.isFinite(minConf) ? minConf : 0.3,
+            }),
+          });
+          out.replaceChildren();
+          const accepted = Array.isArray(data.accepted) ? data.accepted : [];
+          const gated = Array.isArray(data.gated_out_items) ? data.gated_out_items : [];
+          const termsInfo = (data.query_terms && data.query_terms.length)
+            ? "Terms: " + data.query_terms.join(", ") + " \u00b7 min cov " + data.min_coverage + " \u00b7 min conf " + data.min_confidence
+            : (data.reason === "query_only_stopwords" ? "Query contained only stopwords." : "Enter a query with meaningful terms.");
+          out.appendChild(text("div", accepted.length + " accepted \u00b7 " + gated.length + " gated out \u00b7 " + termsInfo, "muted"));
+
+          if (accepted.length) {
+            out.appendChild(text("div", "Accepted", "recall-sim-group-title"));
+            for (const row of accepted) {
+              const el = text("div", null, "recall-sim-row accepted");
+              const meta = text("div", null, "recall-sim-meta");
+              meta.appendChild(text("span", "PASS", "recall-sim-status"));
+              meta.appendChild(text("span", "score " + row.score + " \u00b7 cov " + row.coverage + " \u00b7 conf " + row.confidence));
+              meta.appendChild(text("span", row.provenance + " \u00b7 " + row.source, "muted"));
+              el.appendChild(meta);
+              if (row.excerpt) el.appendChild(text("div", row.excerpt, "muted"));
+              out.appendChild(el);
+            }
+          }
+          if (gated.length) {
+            out.appendChild(text("div", "Gated out", "recall-sim-group-title"));
+            for (const row of gated.slice(0, 20)) {
+              const el = text("div", null, "recall-sim-row gated");
+              const meta = text("div", null, "recall-sim-meta");
+              const reasonLabel = String(row.reason || "filtered").replace(/_/g, " ");
+              meta.appendChild(text("span", reasonLabel, "recall-sim-status"));
+              meta.appendChild(text("span", "cov " + row.coverage + " \u00b7 conf " + row.confidence));
+              meta.appendChild(text("span", row.provenance + " \u00b7 " + row.source, "muted"));
+              el.appendChild(meta);
+              if (row.excerpt) el.appendChild(text("div", row.excerpt, "muted"));
+              out.appendChild(el);
+            }
+          }
+        } catch (err) {
+          out.replaceChildren();
+          out.appendChild(text("span", err.message || "Simulation failed.", "error"));
+        }
+      });
+    }
+
+    // Live vision health check
+    const visionCheckBtn = $("vision-check-btn");
+    if (visionCheckBtn) {
+      visionCheckBtn.addEventListener("click", async () => {
+        const box = $("vision-check-results");
+        if (!box) return;
+        visionCheckBtn.disabled = true;
+        box.hidden = false;
+        box.replaceChildren();
+        box.appendChild(text("div", "Sending tiny 16×16 test PNG to configured live vision candidates...", "muted"));
+        try {
+          const data = await api("/api/providers/vision-check", { method: "POST" });
+          box.replaceChildren();
+          const results = Array.isArray(data.results) ? data.results : [];
+          if (!results.length) {
+            box.appendChild(text("div", data.note || "No configured live vision candidates found.", "muted"));
+          } else {
+            for (const r of results) {
+              const row = text("div", null, "vision-check-row");
+              const left = text("div", null);
+              left.appendChild(text("strong", (r.label || r.provider) + " "));
+              left.appendChild(text("span", r.model, "muted"));
+              const statusTxt = (r.ok ? "READY" : r.status) + " \u00b7 " + r.latency_ms + "ms";
+              row.appendChild(left);
+              row.appendChild(text("span", statusTxt, r.ok ? "vc-ok" : "vc-err"));
+              if (!r.ok && r.error) {
+                row.appendChild(text("div", r.error, "muted"));
+              }
+              box.appendChild(row);
+            }
+          }
+        } catch (err) {
+          box.replaceChildren();
+          box.appendChild(text("div", err.message || "Health check failed.", "error"));
+        } finally {
+          visionCheckBtn.disabled = false;
+        }
+      });
+    }
 
     $("activity-refresh").addEventListener("click", () => {
       loadActivity(true);
@@ -4202,11 +5520,93 @@
     const chatModelSelect = $("chat-model");
     if (chatModelSelect) {
       chatModelSelect.addEventListener("change", () => {
-        const pSel = $("chat-provider");
-        const pid = pSel && pSel.value === "auto" ? chatDefaultProvider : ((pSel && pSel.value) || chatDefaultProvider);
-        try { localStorage.setItem("greatsage-chat-model:" + pid, chatModelSelect.value); } catch (_) {}
+        const target = getSelectedChatTarget();
+        try { localStorage.setItem(target.storageKey, target.rawModel); } catch (_) {}
+        syncModelPickerTrigger();
       });
     }
+    const chatModelsRefreshBtn = $("chat-models-refresh");
+    if (chatModelsRefreshBtn) {
+      chatModelsRefreshBtn.addEventListener("click", () => loadAllChatModels(true));
+    }
+    const chatStopBtn = $("chat-stop-btn");
+    if (chatStopBtn) {
+      chatStopBtn.addEventListener("click", stopChatGeneration);
+    }
+    const chatSessionSearchEl = $("chat-session-search");
+    if (chatSessionSearchEl) {
+      chatSessionSearchEl.addEventListener("input", () => {
+        chatSessionSearchQuery = chatSessionSearchEl.value || "";
+        renderChatSessions();
+      });
+    }
+    const chatModelPickerBtn = $("chat-model-picker-btn");
+    if (chatModelPickerBtn) {
+      chatModelPickerBtn.addEventListener("click", openModelPicker);
+    }
+    const modelPickerCloseBtn = $("model-picker-close");
+    if (modelPickerCloseBtn) {
+      modelPickerCloseBtn.addEventListener("click", closeModelPicker);
+    }
+    const modelPickerBackdrop = $("model-picker-backdrop");
+    if (modelPickerBackdrop) {
+      modelPickerBackdrop.addEventListener("click", (event) => {
+        if (event.target === modelPickerBackdrop) closeModelPicker();
+      });
+      modelPickerBackdrop.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          closeModelPicker();
+        } else if (event.key === "ArrowDown") {
+          event.preventDefault();
+          moveModelPickerHighlight(1);
+        } else if (event.key === "ArrowUp") {
+          event.preventDefault();
+          moveModelPickerHighlight(-1);
+        } else if (event.key === "Enter" && document.activeElement === $("model-picker-search")) {
+          const picked = modelPickerVisibleItems[modelPickerActiveIndex];
+          if (picked) {
+            event.preventDefault();
+            selectModelFromPicker(picked.provider, picked.id);
+          }
+        }
+      });
+    }
+    const modelPickerSearchEl = $("model-picker-search");
+    if (modelPickerSearchEl) {
+      modelPickerSearchEl.addEventListener("input", () => {
+        modelPickerActiveIndex = 0;
+        renderModelPickerList();
+      });
+    }
+    const modelPickerRefreshBtn = $("model-picker-refresh");
+    if (modelPickerRefreshBtn) {
+      modelPickerRefreshBtn.addEventListener("click", () => loadAllChatModels(true));
+    }
+    const modelPickerProviderSel = $("model-picker-provider");
+    if (modelPickerProviderSel) {
+      modelPickerProviderSel.addEventListener("change", () => {
+        modelPickerProvider = modelPickerProviderSel.value || "all";
+        modelPickerActiveIndex = 0;
+        renderModelPickerList();
+      });
+    }
+    const modelPickerResetBtn = $("model-picker-reset");
+    if (modelPickerResetBtn) {
+      modelPickerResetBtn.addEventListener("click", resetModelPickerFilters);
+    }
+    document.querySelectorAll(".model-filter-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        modelPickerFilter = btn.dataset.modelFilter || "all";
+        modelPickerActiveIndex = 0;
+        document.querySelectorAll(".model-filter-btn").forEach((b) => {
+          const active = b === btn;
+          b.classList.toggle("active", active);
+          b.setAttribute("aria-selected", active ? "true" : "false");
+        });
+        renderModelPickerList();
+      });
+    });
     const chatInputEl = $("chat-input");
     if (chatInputEl) {
       chatInputEl.addEventListener("input", autoSizeChatInput);
@@ -4935,6 +6335,473 @@
         }
       });
     }
+
+    // --- Stage 1.5: Browser Voice Mode (Web Speech API, zero server deps) ---
+    const SpeechRecCtor = window.SpeechRecognition || window.webkitSpeechRecognition || null;
+    const speechSynth = window.speechSynthesis || null;
+    let voiceRecognition = null;
+    let voiceListening = false;
+    let voiceSpeaking = false;
+    let voiceHandsFree = false;
+    let voiceResumeTimer = null;
+
+    function setVoiceUi(statusText) {
+      const bar = $("voice-live-bar");
+      const statusEl = $("voice-live-status");
+      const micBtn = $("chat-mic-btn");
+      const hfBtn = $("chat-handsfree-btn");
+      const active = voiceListening || voiceSpeaking || voiceHandsFree;
+      if (bar) bar.hidden = !active && !statusText;
+      if (statusEl) statusEl.textContent = statusText || (voiceHandsFree ? "Hands-free standby" : "");
+      if (micBtn) {
+        micBtn.classList.toggle("listening", voiceListening);
+        micBtn.setAttribute("aria-pressed", String(voiceListening));
+      }
+      if (hfBtn) {
+        hfBtn.classList.toggle("active", voiceHandsFree);
+        hfBtn.setAttribute("aria-pressed", String(voiceHandsFree));
+      }
+    }
+
+    function cancelSpeechPlayback() {
+      if (voiceResumeTimer) {
+        clearTimeout(voiceResumeTimer);
+        voiceResumeTimer = null;
+      }
+      if (speechSynth) {
+        try { speechSynth.cancel(); } catch (_) {}
+      }
+      voiceSpeaking = false;
+    }
+
+    function stopVoiceSession(disableHandsFree = false) {
+      if (disableHandsFree) voiceHandsFree = false;
+      cancelSpeechPlayback();
+      if (voiceRecognition) {
+        try { voiceRecognition.onend = null; voiceRecognition.abort(); } catch (_) {}
+        voiceRecognition = null;
+      }
+      voiceListening = false;
+      setVoiceUi("");
+    }
+
+    function startVoiceListening(autoSend = false) {
+      if (!SpeechRecCtor) {
+        setVoiceUi("Voice input is unavailable in this browser (try Chrome or Edge).");
+        chatNote("Browser speech recognition is unavailable.", true);
+        return;
+      }
+      cancelSpeechPlayback();
+      if (voiceRecognition) {
+        try { voiceRecognition.onend = null; voiceRecognition.abort(); } catch (_) {}
+        voiceRecognition = null;
+      }
+      const rec = new SpeechRecCtor();
+      rec.lang = navigator.language || "en-US";
+      rec.interimResults = true;
+      rec.maxAlternatives = 1;
+      rec.continuous = false;
+      let finalText = "";
+      voiceRecognition = rec;
+      voiceListening = true;
+      setVoiceUi(autoSend ? "Listening (hands-free)..." : "Listening...");
+
+      rec.onresult = (event) => {
+        let interim = "";
+        for (let i = event.resultIndex; i < event.results.length; i += 1) {
+          const phrase = event.results[i][0] ? event.results[i][0].transcript : "";
+          if (event.results[i].isFinal) finalText += phrase + " ";
+          else interim += phrase;
+        }
+        const input = $("chat-input");
+        if (input) {
+          input.value = (finalText + interim).trim();
+          autoSizeChatInput();
+        }
+      };
+
+      rec.onerror = (event) => {
+        const errCode = event && event.error ? String(event.error) : "error";
+        if (errCode === "aborted") return;
+        voiceListening = false;
+        voiceRecognition = null;
+        if (errCode === "not-allowed" || errCode === "service-not-allowed") {
+          voiceHandsFree = false;
+          setVoiceUi("Microphone permission denied.");
+          chatNote("Microphone permission denied by browser.", true);
+          return;
+        }
+        if (voiceHandsFree && errCode === "no-speech") {
+          setVoiceUi("No speech detected — resuming hands-free...");
+          voiceResumeTimer = setTimeout(() => {
+            if (voiceHandsFree && !chatSending && activeView === "chat") startVoiceListening(true);
+          }, 900);
+          return;
+        }
+        setVoiceUi("Voice error: " + errCode);
+      };
+
+      rec.onend = () => {
+        voiceListening = false;
+        voiceRecognition = null;
+        const cleaned = finalText.trim();
+        const shouldAutoSend = (autoSend || voiceAutoSendSingle) && cleaned && !chatSending;
+        if (shouldAutoSend && (voiceHandsFree || voiceAutoSendSingle)) {
+          const input = $("chat-input");
+          if (input) {
+            input.value = cleaned;
+            autoSizeChatInput();
+          }
+          const form = $("chat-form");
+          setVoiceUi("Thinking...");
+          if (form) form.requestSubmit();
+          return;
+        }
+        if (voiceHandsFree && !chatSending && activeView === "chat" && !voiceSpeaking) {
+          setVoiceUi("Listening again...");
+          voiceResumeTimer = setTimeout(() => {
+            if (voiceHandsFree && !chatSending && activeView === "chat") startVoiceListening(true);
+          }, 800);
+        } else {
+          setVoiceUi(cleaned ? "Dictation ready — press Send or edit." : "");
+        }
+      };
+
+      try {
+        rec.start();
+      } catch (err) {
+        voiceListening = false;
+        voiceRecognition = null;
+        voiceHandsFree = false;
+        setVoiceUi("Could not start microphone: " + (err.message || "error"));
+      }
+    }
+
+    let voiceSelectedName = "";
+    let voiceRateValue = 1.0;
+    let voiceAutoSendSingle = false;
+    try {
+      voiceSelectedName = localStorage.getItem("greatsage-voice-name") || "";
+      const savedRate = Number(localStorage.getItem("greatsage-voice-rate"));
+      if (Number.isFinite(savedRate) && savedRate >= 0.7 && savedRate <= 1.4) voiceRateValue = savedRate;
+      voiceAutoSendSingle = localStorage.getItem("greatsage-voice-autosend") === "1";
+    } catch (_) {}
+
+    function populateVoiceSelect() {
+      const sel = $("voice-select");
+      if (!sel || !speechSynth || typeof speechSynth.getVoices !== "function") return;
+      const voices = speechSynth.getVoices() || [];
+      sel.replaceChildren();
+      const defOpt = document.createElement("option");
+      defOpt.value = "";
+      defOpt.textContent = "Browser default";
+      sel.appendChild(defOpt);
+      for (const v of voices) {
+        const opt = document.createElement("option");
+        opt.value = v.name;
+        opt.textContent = v.name + (v.lang ? " (" + v.lang + ")" : "");
+        if (v.name === voiceSelectedName) opt.selected = true;
+        sel.appendChild(opt);
+      }
+    }
+    if (speechSynth) {
+      populateVoiceSelect();
+      if ("onvoiceschanged" in speechSynth) {
+        speechSynth.onvoiceschanged = populateVoiceSelect;
+      }
+    }
+    const voiceToggleBtn = $("voice-settings-toggle");
+    const voicePanelEl = $("voice-settings-panel");
+    const voiceSelectEl = $("voice-select");
+    const voiceRateEl = $("voice-rate");
+    const voiceRateValEl = $("voice-rate-val");
+    const voiceAutoSendEl = $("voice-autosend");
+    if (voiceToggleBtn && voicePanelEl) {
+      voiceToggleBtn.addEventListener("click", () => {
+        const opening = voicePanelEl.hidden;
+        voicePanelEl.hidden = !opening;
+        voiceToggleBtn.setAttribute("aria-expanded", String(opening));
+        if (opening) populateVoiceSelect();
+      });
+    }
+    if (voiceSelectEl) {
+      voiceSelectEl.addEventListener("change", () => {
+        voiceSelectedName = voiceSelectEl.value || "";
+        try { localStorage.setItem("greatsage-voice-name", voiceSelectedName); } catch (_) {}
+      });
+    }
+    if (voiceRateEl) {
+      voiceRateEl.value = String(voiceRateValue);
+      if (voiceRateValEl) voiceRateValEl.textContent = voiceRateValue.toFixed(2) + "\u00d7";
+      voiceRateEl.addEventListener("input", () => {
+        const next = Number(voiceRateEl.value);
+        if (Number.isFinite(next)) {
+          voiceRateValue = Math.min(1.4, Math.max(0.7, next));
+          if (voiceRateValEl) voiceRateValEl.textContent = voiceRateValue.toFixed(2) + "\u00d7";
+          try { localStorage.setItem("greatsage-voice-rate", String(voiceRateValue)); } catch (_) {}
+        }
+      });
+    }
+    if (voiceAutoSendEl) {
+      voiceAutoSendEl.checked = voiceAutoSendSingle;
+      voiceAutoSendEl.addEventListener("change", () => {
+        voiceAutoSendSingle = Boolean(voiceAutoSendEl.checked);
+        try { localStorage.setItem("greatsage-voice-autosend", voiceAutoSendSingle ? "1" : "0"); } catch (_) {}
+      });
+    }
+
+    function speakReplyAndResume(replyText) {
+      if (!speechSynth) {
+        if (voiceHandsFree && activeView === "chat") {
+          voiceResumeTimer = setTimeout(() => startVoiceListening(true), 700);
+        }
+        return;
+      }
+      cancelSpeechPlayback();
+      const spoken = String(replyText || "").replace(/\s+/g, " ").trim().slice(0, 1200);
+      if (!spoken) return;
+      const utter = new SpeechSynthesisUtterance(spoken);
+      utter.rate = voiceRateValue || 1.0;
+      utter.pitch = 0.96;
+      if (voiceSelectedName && typeof speechSynth.getVoices === "function") {
+        const match = (speechSynth.getVoices() || []).find((v) => v.name === voiceSelectedName);
+        if (match) utter.voice = match;
+      }
+      voiceSpeaking = true;
+      setVoiceUi("Speaking reply (tap Stop to interrupt)...");
+      utter.onend = () => {
+        voiceSpeaking = false;
+        if (voiceHandsFree && activeView === "chat" && !chatSending) {
+          voiceResumeTimer = setTimeout(() => startVoiceListening(true), 450);
+        } else {
+          setVoiceUi("");
+        }
+      };
+      utter.onerror = () => {
+        voiceSpeaking = false;
+        setVoiceUi(voiceHandsFree ? "Hands-free standby" : "");
+      };
+      try {
+        speechSynth.speak(utter);
+      } catch (_) {
+        voiceSpeaking = false;
+      }
+    }
+
+    const micBtnEl = $("chat-mic-btn");
+    const hfBtnEl = $("chat-handsfree-btn");
+    const voiceStopBtnEl = $("voice-stop-btn");
+    if (micBtnEl) {
+      if (!SpeechRecCtor) {
+        micBtnEl.disabled = true;
+        micBtnEl.title = "Speech recognition unavailable in this browser";
+      }
+      micBtnEl.addEventListener("click", () => {
+        if (voiceListening || voiceSpeaking) {
+          stopVoiceSession(false);
+          return;
+        }
+        startVoiceListening(voiceHandsFree);
+      });
+    }
+    if (hfBtnEl) {
+      if (!SpeechRecCtor) {
+        hfBtnEl.disabled = true;
+        hfBtnEl.title = "Hands-free mode requires browser speech recognition";
+      }
+      hfBtnEl.addEventListener("click", () => {
+        if (voiceHandsFree) {
+          stopVoiceSession(true);
+          chatNote("Hands-free voice mode stopped.", false);
+        } else {
+          voiceHandsFree = true;
+          startVoiceListening(true);
+        }
+      });
+    }
+    if (voiceStopBtnEl) {
+      voiceStopBtnEl.addEventListener("click", () => {
+        stopVoiceSession(true);
+        chatNote("Voice stopped.", false);
+      });
+    }
+    const useMemoryToggle = $("chat-use-memory");
+    if (useMemoryToggle) {
+      useMemoryToggle.checked = false;
+    }
+    const visionFallbackToggle = $("chat-vision-fallback");
+    if (visionFallbackToggle) {
+      try {
+        const saved = localStorage.getItem("greatsage-vision-fallback");
+        if (saved === "0") visionFallbackToggle.checked = false;
+      } catch (_) {}
+      visionFallbackToggle.addEventListener("change", () => {
+        try { localStorage.setItem("greatsage-vision-fallback", visionFallbackToggle.checked ? "1" : "0"); } catch (_) {}
+      });
+    }
+    window.addEventListener("beforeunload", () => stopVoiceSession(true));
+
+    // --- Stage 1.5: Media Summary Human-Approval Modal ---
+    let mediaSummaryPreviewId = null;
+    let mediaSummarySourceMedia = [];
+    let mediaSummaryReturnFocus = null;
+
+    function closeMediaSummaryModal() {
+      const bd = $("media-summary-backdrop");
+      if (bd) bd.hidden = true;
+      mediaSummaryPreviewId = null;
+      mediaSummarySourceMedia = [];
+      if (mediaSummaryReturnFocus && typeof mediaSummaryReturnFocus.focus === "function") {
+        mediaSummaryReturnFocus.focus();
+      }
+      mediaSummaryReturnFocus = null;
+    }
+
+    async function refreshMediaSummaryPreview() {
+      const textEl = $("media-summary-text");
+      const typeEl = $("media-summary-type");
+      const confEl = $("media-summary-confidence");
+      const warnEl = $("media-summary-warnings");
+      const noteEl = $("media-summary-note");
+      const approveBtn = $("media-summary-approve-btn");
+      if (!textEl || !noteEl || !approveBtn) return;
+      approveBtn.disabled = true;
+      mediaSummaryPreviewId = null;
+      noteEl.textContent = "Checking & redacting preview...";
+      if (warnEl) warnEl.hidden = true;
+      try {
+        const data = await api("/api/memories/media-summary/preview", {
+          method: "POST",
+          body: JSON.stringify({
+            summary: textEl.value,
+            media: mediaSummarySourceMedia,
+            type: typeEl ? typeEl.value : "episodic",
+            confidence: confEl ? Number(confEl.value) : 0.8,
+          }),
+        });
+        mediaSummaryPreviewId = data.preview_id;
+        const p = data.preview || {};
+        if (typeof p.content === "string") textEl.value = p.content;
+        const warns = [];
+        if (p.secret_warnings > 0) warns.push(p.secret_warnings + " possible secret(s) redacted automatically.");
+        if (p.duplicate) warns.push("An identical summary already exists in active Memory.");
+        if (p.truncated) warns.push("Summary exceeded 4,000 chars and was trimmed.");
+        if (warnEl && warns.length) {
+          warnEl.textContent = warns.join(" ");
+          warnEl.hidden = false;
+        }
+        noteEl.textContent = "Ready for approval · " + (data.active_memories || 0) + " / " + (data.memory_cap || 500) + " active memories";
+        approveBtn.disabled = false;
+      } catch (err) {
+        noteEl.textContent = err.message || "Preview failed.";
+      }
+    }
+
+    function openMediaSummaryModal(message) {
+      const bd = $("media-summary-backdrop");
+      const textEl = $("media-summary-text");
+      const srcEl = $("media-summary-source");
+      if (!bd || !textEl) return;
+      mediaSummaryReturnFocus = document.activeElement;
+      mediaSummarySourceMedia = Array.isArray(message.source_media) ? message.source_media : [];
+      textEl.value = String(message.content || "").trim().slice(0, 4000);
+      if (srcEl) {
+        const desc = mediaSummarySourceMedia.map((m) =>
+          m.kind === "video"
+            ? m.name + " (" + (m.frame_count || 0) + " frames" + (m.duration_sec != null ? ", " + m.duration_sec + "s" : "") + ")"
+            : m.name
+        ).join(", ");
+        srcEl.textContent = "Source: " + (desc || "attached media");
+      }
+      bd.hidden = false;
+      refreshMediaSummaryPreview();
+      textEl.focus();
+    }
+
+    const msCancel = $("media-summary-cancel");
+    const msPreviewBtn = $("media-summary-preview-btn");
+    const msApproveBtn = $("media-summary-approve-btn");
+    const msBackdrop = $("media-summary-backdrop");
+    if (msCancel) msCancel.addEventListener("click", closeMediaSummaryModal);
+    if (msBackdrop) {
+      msBackdrop.addEventListener("click", (e) => {
+        if (e.target === msBackdrop) closeMediaSummaryModal();
+      });
+    }
+    if (msPreviewBtn) msPreviewBtn.addEventListener("click", refreshMediaSummaryPreview);
+    if (msApproveBtn) {
+      msApproveBtn.addEventListener("click", async () => {
+        if (!mediaSummaryPreviewId) {
+          await refreshMediaSummaryPreview();
+          return;
+        }
+        msApproveBtn.disabled = true;
+        const noteEl = $("media-summary-note");
+        if (noteEl) noteEl.textContent = "Saving approved memory...";
+        try {
+          const res = await api("/api/memories/media-summary/commit", {
+            method: "POST",
+            body: JSON.stringify({
+              preview_id: mediaSummaryPreviewId,
+              confirm: true,
+              approved: true,
+            }),
+          });
+          if (syncIsActive() && res.sync_item) {
+            syncClient().saveMemory(res.sync_item).catch((e) => showError("Cloud sync failed: " + e.message));
+          }
+          closeMediaSummaryModal();
+          chatNote("Saved approved media summary to Memory.", false);
+          loadMemories();
+        } catch (err) {
+          if (noteEl) noteEl.textContent = err.message || "Could not save memory.";
+          msApproveBtn.disabled = false;
+        }
+      });
+    }
+
+    // --- Stage 1.5: Mobile Bottom Tab Bar & More Sheet ---
+    function closeMobileMoreSheet(restoreFocus = true) {
+      const bd = $("mobile-more-backdrop");
+      const btn = $("mobile-more-btn");
+      if (!bd || bd.hidden) return;
+      bd.hidden = true;
+      if (btn) {
+        btn.setAttribute("aria-expanded", "false");
+        if (restoreFocus) btn.focus();
+      }
+    }
+
+    const mobileMoreBtn = $("mobile-more-btn");
+    const mobileMoreBackdrop = $("mobile-more-backdrop");
+    const mobileMoreClose = $("mobile-more-close");
+    if (mobileMoreBtn && mobileMoreBackdrop) {
+      mobileMoreBtn.addEventListener("click", () => {
+        const opening = mobileMoreBackdrop.hidden;
+        mobileMoreBackdrop.hidden = !opening;
+        mobileMoreBtn.setAttribute("aria-expanded", String(opening));
+        if (opening) {
+          const first = mobileMoreBackdrop.querySelector(".mobile-sheet-item");
+          if (first) first.focus();
+        }
+      });
+      mobileMoreBackdrop.addEventListener("click", (e) => {
+        if (e.target === mobileMoreBackdrop) closeMobileMoreSheet(true);
+      });
+    }
+    if (mobileMoreClose) mobileMoreClose.addEventListener("click", () => closeMobileMoreSheet(true));
+    document.querySelectorAll(".mobile-tab[data-view], .mobile-sheet-item[data-view]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        closeMobileMoreSheet(false);
+        showView(btn.dataset.view, true);
+      });
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        if (msBackdrop && !msBackdrop.hidden) closeMediaSummaryModal();
+        if (mobileMoreBackdrop && !mobileMoreBackdrop.hidden) closeMobileMoreSheet(true);
+      }
+    });
 
     window.addEventListener("hashchange", () => {
       showView(location.hash.replace("#", ""), false);
