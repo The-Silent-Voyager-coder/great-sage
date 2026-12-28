@@ -13,17 +13,46 @@ long-running objectives, and recover from failures.
 
 | | |
 |---|---|
-| Platform | Windows 11 |
+| Platform | Windows 11 (Python OS engine) + Web Observatory (Node.js) |
 | Cost | ₹0 / $0 — no paid APIs, no paid hosting, no paid cloud |
-| Language | Python 3.11+ |
-| Status | **Phases 1–10 implemented** — trust hardening + local control plane |
+| Languages | Python 3.11+ (local engine & TUI) · Node.js / ESM (Observatory web UI) |
+| Status | **v0.8.0 Observatory web UI** (`32/32` web tests) · **Python OS engine** (`8/30` scheduled green days) |
+
+> **Important architecture note (what lives in this repo right now):**
+> This repository currently ships the **Node.js Observatory web control plane**
+> (`server.mjs`, `lib/`, `public/`, `tests/`, `data/tools.json`) plus the
+> upgraded `greatsage/code/` Textual TUI files (`widgets.py`, `app.py`).
+>
+> - **Web Observatory mode (`server.mjs`)**: Browser UI with multi-provider
+>   streaming chat, attachments, document ingestion, vision fallback, tool
+>   routing, and optional Firestore sync. Inside cloud/preview containers,
+>   tool calls run through safe read-only handlers and `executeSimulatedTool()`
+>   stubs with **in-memory** state — it is **not** a replacement for the
+>   local Python security/execution engine.
+> - **Full local Python OS engine (`C:\GREATSAGE\app`)**: Holds the real
+>   SQLite persistence, `ToolService` security pipeline, append-only audit log,
+>   MCP, scheduler, voice, vision, and 2,138-test suite. All real computer
+>   control and tool execution remain strictly in Python.
+> - **Restoring & wiring plan**: See
+>   [`docs/PYTHON_WEB_INTEGRATION.md`](docs/PYTHON_WEB_INTEGRATION.md) for how
+>   to restore the full Python engine from git history into a dedicated
+>   branch/layout and wire the Observatory UI directly to `greatsage serve`
+>   (`127.0.0.1:8765`).
+
+### Web Observatory Quick Start
+
+```bash
+npm install
+npm test        # 32/32 unit tests (includes data/tools.json & tool router)
+npm start       # runs Observatory server on port 3000
+```
 
 ---
 
-## Current Status (December 2026)
+## Local Python Engine Status (December 2026)
 
-Phases 1–10 are implemented. The current focus is the trust layer and the
-human control surface around it:
+Phases 1–10 are implemented in the local Python engine (`C:\GREATSAGE\app`).
+The current focus is the trust layer and the human control surface around it:
 
 - Append-only, redacted audit log; CLI tool/agent events are no longer dropped.
 - Interactive approvals: `greatsage agent run --interactive` pauses on every
