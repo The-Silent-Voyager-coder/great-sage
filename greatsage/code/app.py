@@ -265,7 +265,7 @@ Screen {
     margin-bottom: 1;
 }
 #examples {
-    display: none;
+    display: block;
     height: auto;
     width: auto;
     align-horizontal: center;
@@ -1004,11 +1004,10 @@ class SageCodeApp(App[int]):
             except Exception:
                 pass
             self._leader_timer = None
-        if self.is_mounted:
-            try:
-                self._update_hint()
-            except Exception:
-                pass
+        try:
+            self._update_hint()
+        except Exception:
+            pass
 
     def on_key(self, event: events.Key) -> None:
         if not self._leader_armed:

@@ -61,10 +61,9 @@
    tool-calling through the full security pipeline).
 4. **Recall gating** — memory decides for itself what to surface.
 5. **30-day stability** — nightly green, zero silent fallbacks.
-   ◐ day 8/30 scheduled green runs (2026-12-19–2026-12-26 in `Asia/Kolkata`;
-   daily task wakes at 03:00 with 12:30/20:00/logon `--if-needed` catch-up
-   triggers; accidental wrong-cwd manual run at `2026-12-25T17:13:13Z` logged
-   a false `FAIL` on top of the passing scheduled run).
+   ◐ day 2/30 logged 2026-12-20 (nightly green; streak counted in
+   `core.timezone` local days; daily task now wakes at 03:00 with
+   12:30/20:00/logon `--if-needed` catch-up triggers).
 
 ## Progress log
 
@@ -105,5 +104,3 @@
 | 2026-12-20 | **Nightly green (2/30) + live vision-control smoke**: `nightly.py` passed config, tests, lint, and types (day 2/30). A bounded real Clash of Clans session loaded and ran 17 pipeline tool calls (GDI captures, one local `moondream` locate, 8 guarded `gui.click` actions with screen-change verification, all completed) before closing cleanly; local grounding remains too slow (30 s at 640×400; 1600×1000 timed out) and returned an out-of-frame region center, so the full vision-only session gate stays open | local run |
 | 2026-12-20 | **Vision + stability fixes**: region/OCR boxes must fit inside the frame (`x+width <= 1`, `y+height <= 1`; out-of-frame boxes dropped, never clamped) with regression tests; restarted Ollama with GPU detection — the server started Dec 8 had run CPU-only, now uses CUDA RTX 4050, with live `moondream` grounding ~1.7 s at 640×400 and ~4.9 s at 1536×960 (was 30 s / timeout). `nightly.py` counts streak days in `core.timezone` (with `tzdata` for Windows) and supports `--if-needed`; scheduled task gained WakeToRun plus 12:30/20:00/logon catch-ups and a successful manual start (result 0) | `a4533a3` |
 | 2026-12-20 | **Tool-free chat honesty fix**: a live dashboard conversation revealed the model echoing the old prompt's "I'd need to check" and then claiming to check live weather with fabricated temperatures; the chat system prompt now states explicitly that chat has no tools, cannot browse/read/run or check live weather/news/prices/schedules, never says it is checking, and never invents live facts. Regression assertions cover the prompt contract in chat/agent tests | This PR |
-| 2026-12-24 | **Version bumped `0.3.0` → `0.8.0`**: reflects 3/5 completed Raphael gates (Always-on voice, Wired brain, Recall gating) plus the shipped Observatory web control plane — dark + warm matte parchment light mode, streaming SSE chat with Stop/rename/export/search/pinning, searchable modal picker across 463+ live ready models (`All`/`Pinned`/`Free`/`Vision` filters & pins), document ingestion & redacted media summaries, restored 66-tool catalog, and read-only pre-approval risk summaries with strict approval gates intact (32/32 tests green). `1.0.0` remains reserved until the open **Eyes** full vision-only session replay and **30-day stability** streak pass. | v0.8.0 |
-| 2026-12-26 | **Stability log audit (8/30 scheduled green)**: local `C:\GREATSAGE\data\stability-log.jsonl` confirms passing scheduled runs on every `Asia/Kolkata` calendar day from `2026-12-19` through `2026-12-26` (8/30; 22 remaining). Row 13 (`2026-12-25T17:13:13Z`, `False`) was an accidental manual `nightly.py --check` invocation from `C:\Users\ASUS` rather than `C:\GREATSAGE\app` (missing `tests`/`greatsage`), sitting alongside the real passing `2026-12-25T05:58:26Z` run. | local log |

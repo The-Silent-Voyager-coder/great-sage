@@ -724,7 +724,7 @@ class ContextSidebar(Vertical):
             ctx = Text()
             ctx.append("Context\n", style=f"bold {pal['text']}")
             ctx.append(f"{approx_tokens:,} tokens", style=pal["muted"])
-            ctx.append(f" (est.)\n", style=pal["faint"])
+            ctx.append(" (est.)\n", style=pal["faint"])
             ctx.append(f"{pct}% used", style=pct_color)
             ctx.append(f" · {compact_tokens(context_limit)} cap\n", style=pal["faint"])
             if model and model != "(provider default)":

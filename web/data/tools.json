@@ -1,0 +1,1712 @@
+[
+  {
+    "id": "analysis.forecast",
+    "name": "Forecast (three-point simulation)",
+    "description": "Run a deterministic PERT Monte Carlo forecast from low / most-likely / high estimates for one or more items. Returns each item's expected value, total mean and p10/p50/p90, and (with target) the probability the total stays at or below it. Pure local math; no AI, no network. SAFE.",
+    "version": "1.0.0",
+    "risk_level": "safe",
+    "category": "system",
+    "capabilities": [
+      "calculate",
+      "predict"
+    ],
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "estimates": {
+          "type": "array",
+          "description": "1-20 items: {name, low, likely, high}; low <= likely <= high",
+          "items": {
+            "type": "object"
+          }
+        },
+        "trials": {
+          "type": "integer",
+          "description": "Monte Carlo samples (100-20000, default 5000)"
+        },
+        "target": {
+          "type": "number",
+          "description": "optional threshold for P(total <= target)"
+        },
+        "seed": {
+          "type": "integer",
+          "description": "optional deterministic seed (default 0)"
+        }
+      },
+      "required": [
+        "estimates"
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string"
+        },
+        "trials": {
+          "type": "integer"
+        },
+        "seed": {
+          "type": "integer"
+        },
+        "items": {
+          "type": "array"
+        },
+        "total": {
+          "type": "object"
+        },
+        "probability_at_or_below_target": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "method",
+        "trials",
+        "seed",
+        "items",
+        "total"
+      ]
+    }
+  },
+  {
+    "id": "browser.open",
+    "name": "Open a URL in Chrome",
+    "description": "Open one validated public http(s) URL in a Google Chrome tab (acts on the desktop; ASK-gated).",
+    "version": "1.0.0",
+    "risk_level": "medium",
+    "category": "browser",
+    "capabilities": [
+      "navigate"
+    ],
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string"
+        },
+        "browser": {
+          "type": "string"
+        },
+        "launched": {
+          "type": "boolean"
+        },
+        "pid": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "url",
+        "browser",
+        "launched"
+      ]
+    }
+  },
+  {
+    "id": "browser.search",
+    "name": "Search the web in Chrome",
+    "description": "Open a DuckDuckGo search for a query in a Google Chrome tab (acts on the desktop; ASK-gated). Opens a tab for the user and returns only the URL; it does NOT return search results. Use network.search when you need to read results.",
+    "version": "1.0.0",
+    "risk_level": "medium",
+    "category": "browser",
+    "capabilities": [
+      "navigate",
+      "search"
+    ],
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "query"
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "browser": {
+          "type": "string"
+        },
+        "launched": {
+          "type": "boolean"
+        },
+        "pid": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "query",
+        "url",
+        "browser",
+        "launched"
+      ]
+    }
+  },
+  {
+    "id": "filesystem.list",
+    "name": "List directory entries",
+    "description": "List files and directories inside a path (optionally recursive).",
+    "version": "1.0.0",
+    "risk_level": "safe",
+    "category": "filesystem",
+    "capabilities": [
+      "list",
+      "read_metadata"
+    ],
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "directory to list"
+        },
+        "recursive": {
+          "type": "boolean",
+          "description": "recurse into subdirectories (default false)"
+        }
+      },
+      "required": [
+        "path"
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "entries": {
+          "type": "array"
+        }
+      },
+      "required": [
+        "path",
+        "entries"
+      ]
+    }
+  },
+  {
+    "id": "filesystem.mkdir",
+    "name": "Create a directory",
+    "description": "Create a directory tree (idempotent; never removes anything).",
+    "version": "1.0.0",
+    "risk_level": "low",
+    "category": "filesystem",
+    "capabilities": [
+      "write"
+    ],
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "directory to create"
+        },
+        "parents": {
+          "type": "boolean",
+          "description": "create missing parents (default false)"
+        }
+      },
+      "required": [
+        "path"
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "created": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "created"
+      ]
+    }
+  },
+  {
+    "id": "filesystem.read",
+    "name": "Read a text file",
+    "description": "Read a text file, bounded by the configured output limit; optional start_line/end_line select a 1-based line range.",
+    "version": "1.1.0",
+    "risk_level": "low",
+    "category": "filesystem",
+    "capabilities": [
+      "read"
+    ],
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "file to read"
+        },
+        "max_bytes": {
+          "type": "integer",
+          "description": "optional read cap (defaults to the tool limit)"
+        },
+        "start_line": {
+          "type": "integer",
+          "description": "optional first line to return (1-based, default 1)"
+        },
+        "end_line": {
+          "type": "integer",
+          "description": "optional last line to return (inclusive)"
+        }
+      },
+      "required": [
+        "path"
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        },
+        "bytes_read": {
+          "type": "integer"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "line_start": {
+          "type": "integer"
+        },
+        "line_end": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "content",
+        "bytes_read",
+        "truncated"
+      ]
+    }
+  },
+  {
+    "id": "filesystem.search",
+    "name": "Search file contents",
+    "description": "Search text files under a path for a literal or regex query (bounded; optional file-name glob; skips hidden, binary, and protected files).",
+    "version": "1.1.0",
+    "risk_level": "low",
+    "category": "filesystem",
+    "capabilities": [
+      "read",
+      "search"
+    ],
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "file or directory to search"
+        },
+        "query": {
+          "type": "string",
+          "description": "literal text or regex"
+        },
+        "mode": {
+          "type": "string",
+          "description": "literal (default) or regex"
+        },
+        "case_sensitive": {
+          "type": "boolean"
+        },
+        "max_results": {
+          "type": "integer"
+        },
+        "max_files": {
+          "type": "integer"
+        },
+        "path_glob": {
+          "type": "string",
+          "description": "optional file-name glob filter, e.g. '*.py'"
+        }
+      },
+      "required": [
+        "path",
+        "query"
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        },
+        "path_glob": {
+          "type": "string"
+        },
+        "matches": {
+          "type": "array"
+        },
+        "files_scanned": {
+          "type": "integer"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "query",
+        "matches",
+        "files_scanned",
+        "truncated"
+      ]
+    }
+  },
+  {
+    "id": "filesystem.stat",
+    "name": "File metadata",
+    "description": "Report existence and metadata for a file or directory, including symlink target information.",
+    "version": "1.1.0",
+    "risk_level": "safe",
+    "category": "filesystem",
+    "capabilities": [
+      "read_metadata"
+    ],
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "file or directory to stat"
+        }
+      },
+      "required": [
+        "path"
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "exists": {
+          "type": "boolean"
+        },
+        "is_symlink": {
+          "type": "boolean"
+        },
+        "link_target": {
+          "type": "string"
+        },
+        "target_exists": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "exists"
+      ]
+    }
+  },
+  {
+    "id": "filesystem.write",
+    "name": "Write a text file",
+    "description": "Write a text file (atomic replace by default; content capped).",
+    "version": "1.0.0",
+    "risk_level": "medium",
+    "category": "filesystem",
+    "capabilities": [
+      "write"
+    ],
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "file to write"
+        },
+        "content": {
+          "type": "string",
+          "description": "file content"
+        },
+        "atomic": {
+          "type": "boolean",
+          "description": "write to a temp file and replace (default true)"
+        }
+      },
+      "required": [
+        "path",
+        "content"
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "bytes_written": {
+          "type": "integer"
+        },
+        "existed_before": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "bytes_written",
+        "existed_before"
+      ]
+    }
+  },
+  {
+    "id": "gui.click",
+    "name": "GUI click",
+    "description": "Click at screen coordinates (acts on the machine; always ASK-gated). Set verify=true to capture before/after and report whether the screen changed. Optional window binds the click to a foreground window title.",
+    "version": "1.2.0",
+    "risk_level": "high",
+    "category": "gui",
+    "capabilities": [
+      "act"
+    ],
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "x": {
+          "type": "integer"
+        },
+        "y": {
+          "type": "integer"
+        },
+        "button": {
+          "type": "string"
+        },
+        "window": {
+          "type": "string"
+        },
+        "verify": {
+          "type": "boolean"
+        },
+        "wait_ms": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "x": {
+          "type": "integer"
+        },
+        "y": {
+          "type": "integer"
+        },
+        "button": {
+          "type": "string"
+        },
+        "verified": {
+          "type": "boolean"
+        },
+        "screen_changed": {
+          "type": "boolean"
+        },
+        "change_ratio": {
+          "type": "number"
+        },
+        "changed_pixels": {
+          "type": "integer"
+        },
+        "summary": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "button"
+      ]
+    }
+  },
+  {
+    "id": "gui.screenshot",
+    "name": "GUI screenshot",
+    "description": "Capture the primary monitor (metadata unless saved; ASK-gated).",
+    "version": "1.0.0",
+    "risk_level": "medium",
+    "category": "gui",
+    "capabilities": [
+      "observe"
+    ],
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "out": {
+          "type": "string"
+        }
+      },
+      "required": []
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "width": {
+          "type": "integer"
+        },
+        "height": {
+          "type": "integer"
+        },
+        "bytes": {
+          "type": "integer"
+        },
+        "saved_to": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "width",
+        "height",
+        "bytes"
+      ]
+    }
+  },
+  {
+    "id": "gui.type",
+    "name": "GUI type",
+    "description": "Type text into the focused window (acts on the machine; always ASK-gated). Set verify=true to capture before/after and report whether the screen changed. Optional window binds the typing to a foreground window title.",
+    "version": "1.2.0",
+    "risk_level": "high",
+    "category": "gui",
+    "capabilities": [
+      "act"
+    ],
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "enter": {
+          "type": "boolean"
+        },
+        "window": {
+          "type": "string"
+        },
+        "verify": {
+          "type": "boolean"
+        },
+        "wait_ms": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "typed_chars": {
+          "type": "integer"
+        },
+        "enter": {
+          "type": "boolean"
+        },
+        "verified": {
+          "type": "boolean"
+        },
+        "screen_changed": {
+          "type": "boolean"
+        },
+        "change_ratio": {
+          "type": "number"
+        },
+        "changed_pixels": {
+          "type": "integer"
+        },
+        "summary": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "typed_chars",
+        "enter"
+      ]
+    }
+  },
+  {
+    "id": "homeassistant.call",
+    "name": "Home Assistant service call",
+    "description": "Invoke a Home Assistant service (acts on the home; always ASK-gated).",
+    "version": "1.0.0",
+    "risk_level": "high",
+    "category": "network",
+    "capabilities": [
+      "act"
+    ],
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "domain": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        },
+        "entity_id": {
+          "type": "string"
+        },
+        "data": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "domain",
+        "service"
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "truncated": {
+          "type": "boolean"
+        },
+        "result": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "result"
+      ]
+    }
+  },
+  {
+    "id": "homeassistant.states",
+    "name": "Home Assistant states",
+    "description": "Read entity states from Home Assistant (read-only).",
+    "version": "1.0.0",
+    "risk_level": "low",
+    "category": "network",
+    "capabilities": [
+      "read"
+    ],
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "entity_id": {
+          "type": "string"
+        }
+      },
+      "required": []
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "truncated": {
+          "type": "boolean"
+        },
+        "result": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "result"
+      ]
+    }
+  },
+  {
+    "id": "network.fetch",
+    "name": "Network fetch",
+    "description": "Bounded read-only HTTP(S) GET; text only, no credentials, no other schemes.",
+    "version": "1.0.0",
+    "risk_level": "medium",
+    "category": "network",
+    "capabilities": [
+      "read"
+    ],
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string"
+        },
+        "max_bytes": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "url"
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string"
+        },
+        "status": {
+          "type": "integer"
+        },
+        "content_type": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "status",
+        "truncated",
+        "text"
+      ]
+    }
+  },
+  {
+    "id": "network.research",
+    "name": "Web research (parallel)",
+    "description": "Research a topic with 1-4 web search queries in parallel, then fetch the top results into short redacted excerpts with citations. Use this for multi-angle or deep research before writing; for a single known page use network.webfetch. Public targets only; ASK-gated.",
+    "version": "1.0.0",
+    "risk_level": "medium",
+    "category": "network",
+    "capabilities": [
+      "read",
+      "search",
+      "research"
+    ],
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "queries": {
+          "type": "array",
+          "description": "1-4 search queries (each up to 200 characters)",
+          "items": {
+            "type": "string"
+          }
+        },
+        "results_per_query": {
+          "type": "integer",
+          "description": "Results per query (1-8, default 4)"
+        },
+        "fetch_top": {
+          "type": "integer",
+          "description": "Top results to fetch per query (0-3, default 2); total capped at 6 pages"
+        }
+      },
+      "required": [
+        "queries"
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "queries": {
+          "type": "array"
+        },
+        "pages": {
+          "type": "array"
+        },
+        "fetched": {
+          "type": "integer"
+        },
+        "results_per_query": {
+          "type": "integer"
+        },
+        "fetch_top": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "queries",
+        "pages",
+        "fetched",
+        "results_per_query",
+        "fetch_top"
+      ]
+    }
+  },
+  {
+    "id": "network.search",
+    "name": "Web search",
+    "description": "Search the web and return ranked results (title, url, snippet) without opening a browser. Use this to find pages, then network.webfetch to read one. ASK-gated.",
+    "version": "1.0.0",
+    "risk_level": "medium",
+    "category": "network",
+    "capabilities": [
+      "read",
+      "search"
+    ],
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "max_results": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "query"
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "count": {
+          "type": "integer"
+        },
+        "results": {
+          "type": "array"
+        }
+      },
+      "required": [
+        "query",
+        "url",
+        "count",
+        "results"
+      ]
+    }
+  },
+  {
+    "id": "network.webfetch",
+    "name": "Web fetch",
+    "description": "Fetch content from an HTTP or HTTPS URL and return it as text, markdown, or HTML. Markdown is the default. Use a more targeted tool when one is available. This tool is read-only. Large text results may be truncated to fit the tool output limit. ASK-gated.",
+    "version": "2.0.0",
+    "risk_level": "medium",
+    "category": "network",
+    "capabilities": [
+      "read"
+    ],
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "The HTTP or HTTPS URL to fetch content from"
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "text",
+            "markdown",
+            "html"
+          ],
+          "description": "The format to return the content in. Defaults to markdown."
+        },
+        "timeout": {
+          "type": "number",
+          "description": "Optional timeout in seconds (maximum: 120)"
+        }
+      },
+      "required": [
+        "url"
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "contentType": {
+          "type": "string"
+        },
+        "output": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "contentType",
+        "output"
+      ]
+    }
+  },
+  {
+    "id": "process.info",
+    "name": "Process details",
+    "description": "Report state for a single process by pid: name, memory, session, status, and CPU time (read-only).",
+    "version": "1.1.0",
+    "risk_level": "low",
+    "category": "process",
+    "capabilities": [
+      "inspect"
+    ],
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "pid": {
+          "type": "integer",
+          "description": "process identifier"
+        }
+      },
+      "required": [
+        "pid"
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "pid": {
+          "type": "integer"
+        },
+        "running": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "memory_bytes": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "string"
+        },
+        "cpu_time": {
+          "type": "string"
+        },
+        "session_name": {
+          "type": "string"
+        },
+        "session_number": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "pid",
+        "running"
+      ]
+    }
+  },
+  {
+    "id": "process.list",
+    "name": "List processes",
+    "description": "List running processes (name, pid, memory) via Windows tasklist.",
+    "version": "1.0.0",
+    "risk_level": "safe",
+    "category": "process",
+    "capabilities": [
+      "inspect"
+    ],
+    "input_schema": {
+      "type": "object",
+      "properties": {},
+      "required": []
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "processes": {
+          "type": "array"
+        }
+      },
+      "required": [
+        "processes"
+      ]
+    }
+  },
+  {
+    "id": "shell.execute",
+    "name": "Execute a shell command",
+    "description": "Run a command as an argument vector (no shell), with timeout, bounded output, scrubbed environment, and explicit working directory.",
+    "version": "1.0.0",
+    "risk_level": "high",
+    "category": "shell",
+    "capabilities": [
+      "execute"
+    ],
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "command vector, e.g. ['where', 'python']"
+        },
+        "cwd": {
+          "type": "string",
+          "description": "working directory (must be inside allowed roots)"
+        },
+        "timeout_seconds": {
+          "type": "number",
+          "description": "optional timeout, capped by the tool limit"
+        },
+        "env": {
+          "type": "object",
+          "description": "extra environment variables (secret names rejected)"
+        }
+      },
+      "required": [
+        "command"
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "exit_code": {
+          "type": "integer"
+        },
+        "stdout": {
+          "type": "string"
+        },
+        "stderr": {
+          "type": "string"
+        },
+        "timed_out": {
+          "type": "boolean"
+        },
+        "stdout_truncated": {
+          "type": "boolean"
+        },
+        "stderr_truncated": {
+          "type": "boolean"
+        },
+        "duration_ms": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "stdout",
+        "stderr",
+        "timed_out"
+      ]
+    }
+  },
+  {
+    "id": "system.info",
+    "name": "System information",
+    "description": "OS, CPU, RAM, storage, GPU, and Great Sage version (read-only).",
+    "version": "1.0.0",
+    "risk_level": "safe",
+    "category": "system",
+    "capabilities": [
+      "inspect"
+    ],
+    "input_schema": {
+      "type": "object",
+      "properties": {},
+      "required": []
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "sage_version": {
+          "type": "string"
+        },
+        "platform": {
+          "type": "object"
+        },
+        "cpu": {
+          "type": "object"
+        },
+        "memory": {
+          "type": "object"
+        },
+        "storage": {
+          "type": "array"
+        },
+        "gpu": {
+          "type": "array"
+        }
+      },
+      "required": [
+        "sage_version",
+        "platform",
+        "cpu",
+        "memory",
+        "gpu"
+      ]
+    }
+  },
+  {
+    "id": "vision.capture",
+    "name": "Vision capture",
+    "description": "Capture a bounded local screen frame (GDI on Windows, stub fallback; BMP).",
+    "version": "1.0.0",
+    "risk_level": "medium",
+    "category": "system",
+    "capabilities": [
+      "observe"
+    ],
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "width": {
+          "type": "integer"
+        },
+        "height": {
+          "type": "integer"
+        },
+        "monitor": {
+          "type": "string"
+        },
+        "output_path": {
+          "type": "string"
+        }
+      },
+      "required": []
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "backend": {
+          "type": "string"
+        },
+        "width": {
+          "type": "integer"
+        },
+        "height": {
+          "type": "integer"
+        },
+        "format": {
+          "type": "string"
+        },
+        "size_bytes": {
+          "type": "integer"
+        },
+        "monitor": {
+          "type": "string"
+        },
+        "monitor_count": {
+          "type": "integer"
+        },
+        "origin_x": {
+          "type": "integer"
+        },
+        "origin_y": {
+          "type": "integer"
+        },
+        "output_path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "backend",
+        "width",
+        "height",
+        "format",
+        "size_bytes"
+      ]
+    }
+  },
+  {
+    "id": "vision.compare",
+    "name": "Vision compare",
+    "description": "Compare two BMP frames and report whether the screen changed, by how much, and where (aggregate metadata only).",
+    "version": "1.0.0",
+    "risk_level": "safe",
+    "category": "system",
+    "capabilities": [
+      "observe"
+    ],
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "before_path": {
+          "type": "string"
+        },
+        "after_path": {
+          "type": "string"
+        },
+        "pixel_threshold": {
+          "type": "integer"
+        },
+        "max_regions": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "before_path",
+        "after_path"
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "changed": {
+          "type": "boolean"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "change_ratio": {
+          "type": "number"
+        },
+        "changed_pixels": {
+          "type": "integer"
+        },
+        "total_pixels": {
+          "type": "integer"
+        },
+        "width": {
+          "type": "integer"
+        },
+        "height": {
+          "type": "integer"
+        },
+        "dimensions_changed": {
+          "type": "boolean"
+        },
+        "regions": {
+          "type": "array"
+        }
+      },
+      "required": [
+        "changed",
+        "summary",
+        "change_ratio",
+        "regions"
+      ]
+    }
+  },
+  {
+    "id": "vision.describe",
+    "name": "Vision describe",
+    "description": "Describe a BMP frame with deterministic layout stubs (no OCR).",
+    "version": "1.0.0",
+    "risk_level": "safe",
+    "category": "system",
+    "capabilities": [
+      "observe"
+    ],
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "capture_path": {
+          "type": "string"
+        },
+        "max_regions": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "capture_path"
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "summary": {
+          "type": "string"
+        },
+        "regions": {
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "summary",
+        "regions",
+        "truncated"
+      ]
+    }
+  },
+  {
+    "id": "vision.locate",
+    "name": "Vision locate",
+    "description": "Capture the screen and return numbered grounded regions with pixel centers (metadata only; optional .bmp output_path).",
+    "version": "1.0.0",
+    "risk_level": "medium",
+    "category": "system",
+    "capabilities": [
+      "observe"
+    ],
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "width": {
+          "type": "integer"
+        },
+        "height": {
+          "type": "integer"
+        },
+        "monitor": {
+          "type": "string"
+        },
+        "output_path": {
+          "type": "string"
+        },
+        "max_regions": {
+          "type": "integer"
+        }
+      },
+      "required": []
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "capture_id": {
+          "type": "string"
+        },
+        "backend": {
+          "type": "string"
+        },
+        "width": {
+          "type": "integer"
+        },
+        "height": {
+          "type": "integer"
+        },
+        "format": {
+          "type": "string"
+        },
+        "size_bytes": {
+          "type": "integer"
+        },
+        "monitor": {
+          "type": "string"
+        },
+        "monitor_count": {
+          "type": "integer"
+        },
+        "origin_x": {
+          "type": "integer"
+        },
+        "origin_y": {
+          "type": "integer"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "regions": {
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "output_path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "capture_id",
+        "backend",
+        "width",
+        "height",
+        "format",
+        "size_bytes",
+        "summary",
+        "regions",
+        "truncated"
+      ]
+    }
+  },
+  {
+    "id": "vision.ocr",
+    "name": "Vision OCR",
+    "description": "Extract on-screen text from a stored BMP frame using local Windows OCR (no network; text is secret-redacted and bounded).",
+    "version": "1.0.0",
+    "risk_level": "safe",
+    "category": "system",
+    "capabilities": [
+      "observe"
+    ],
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "capture_path": {
+          "type": "string"
+        },
+        "max_lines": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "capture_path"
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "backend": {
+          "type": "string"
+        },
+        "language": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "lines": {
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "width": {
+          "type": "integer"
+        },
+        "height": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "backend",
+        "language",
+        "text",
+        "lines",
+        "truncated"
+      ]
+    }
+  },
+  {
+    "id": "vision.read",
+    "name": "Vision read",
+    "description": "Capture the screen and read its text with local Windows OCR in one ASK-gated call (metadata + redacted text/lines, never pixels).",
+    "version": "1.0.0",
+    "risk_level": "medium",
+    "category": "system",
+    "capabilities": [
+      "observe"
+    ],
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "width": {
+          "type": "integer"
+        },
+        "height": {
+          "type": "integer"
+        },
+        "monitor": {
+          "type": "string"
+        },
+        "max_lines": {
+          "type": "integer"
+        }
+      },
+      "required": []
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "capture_id": {
+          "type": "string"
+        },
+        "backend": {
+          "type": "string"
+        },
+        "ocr_backend": {
+          "type": "string"
+        },
+        "language": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "lines": {
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "width": {
+          "type": "integer"
+        },
+        "height": {
+          "type": "integer"
+        },
+        "monitor": {
+          "type": "string"
+        },
+        "monitor_count": {
+          "type": "integer"
+        },
+        "origin_x": {
+          "type": "integer"
+        },
+        "origin_y": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "capture_id",
+        "backend",
+        "ocr_backend",
+        "language",
+        "text",
+        "lines",
+        "truncated",
+        "width",
+        "height"
+      ]
+    }
+  },
+  {
+    "id": "voice.listen",
+    "name": "Voice listen",
+    "description": "Transcribe one bounded voice turn (mock STT, text or WAV).",
+    "version": "1.0.0",
+    "risk_level": "safe",
+    "category": "system",
+    "capabilities": [
+      "observe"
+    ],
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "audio_path": {
+          "type": "string"
+        }
+      },
+      "required": []
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "utterance_id": {
+          "type": "string"
+        },
+        "backend": {
+          "type": "string"
+        },
+        "text_chars": {
+          "type": "integer"
+        },
+        "sha256": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "utterance_id",
+        "backend",
+        "text_chars",
+        "sha256"
+      ]
+    }
+  },
+  {
+    "id": "voice.speak",
+    "name": "Voice speak",
+    "description": "Synthesize one bounded utterance (mock TTS, WAV).",
+    "version": "1.0.0",
+    "risk_level": "safe",
+    "category": "system",
+    "capabilities": [
+      "speak"
+    ],
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "output_path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "utterance_id": {
+          "type": "string"
+        },
+        "backend": {
+          "type": "string"
+        },
+        "text_chars": {
+          "type": "integer"
+        },
+        "size_bytes": {
+          "type": "integer"
+        },
+        "output_path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "utterance_id",
+        "backend",
+        "text_chars",
+        "size_bytes"
+      ]
+    }
+  },
+  {
+    "id": "voice.wake",
+    "name": "Voice wake-word check",
+    "description": "Check text for the wake keyword (stub matcher, no audio).",
+    "version": "1.0.0",
+    "risk_level": "safe",
+    "category": "system",
+    "capabilities": [
+      "observe"
+    ],
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "detected": {
+          "type": "boolean"
+        },
+        "keyword": {
+          "type": "string"
+        },
+        "confidence": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "detected",
+        "keyword",
+        "confidence"
+      ]
+    }
+  }
+]

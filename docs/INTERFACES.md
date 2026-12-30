@@ -284,7 +284,7 @@ load_config(config_path: str | Path | None = None,
 The Phase 1/2 CLI surface (`greatsage` console script, `greatsage/cli.py`):
 
 ```text
-greatsage --version                     → "greatsage 0.8.0", exit 0
+greatsage --version                     → "greatsage 0.3.0", exit 0
 greatsage --help
 greatsage config validate [--config PATH]   → "Configuration valid." + "Source: …"
 greatsage health [--config PATH]            → per-component + Overall health table
