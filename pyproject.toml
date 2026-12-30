@@ -19,11 +19,6 @@ classifiers = [
     "Operating System :: Microsoft :: Windows",
 ]
 
-[project.urls]
-Homepage = "https://github.com/The-Silent-Voyager-coder/great-sage"
-Repository = "https://github.com/The-Silent-Voyager-coder/great-sage"
-Issues = "https://github.com/The-Silent-Voyager-coder/great-sage/issues"
-
 # Dependency policy: docs/DEPENDENCY_POLICY.md
 # PyYAML is required for the documented YAML configuration format.
 # Every future addition requires written justification (§5 table).
@@ -50,6 +45,11 @@ dependencies = [
     # in nightly calendar-day accounting and scheduler quiet hours).
     "tzdata>=2024.1",
 ]
+
+[project.urls]
+Homepage = "https://github.com/The-Silent-Voyager-coder/great-sage"
+Repository = "https://github.com/The-Silent-Voyager-coder/great-sage"
+Issues = "https://github.com/The-Silent-Voyager-coder/great-sage/issues"
 
 [project.optional-dependencies]
 # GPU speech is optional: the backend auto-selects CUDA when the provider is
