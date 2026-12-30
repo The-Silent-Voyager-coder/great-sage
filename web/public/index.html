@@ -77,13 +77,6 @@
         <span>&ldquo;</span>
         <p>The Sage does not hurry, yet everything is accomplished.</p>
       </div>
-      <div class="sidebar-sync" aria-live="polite">
-        <div id="sync-status" class="sub">Local session</div>
-        <div class="sync-actions">
-          <button id="sync-auth-btn" type="button" class="sync-btn">Sign in to sync</button>
-          <button id="sync-now-btn" type="button" class="sync-btn" hidden>Sync now</button>
-        </div>
-      </div>
       <div class="sidebar-note">
         <div class="sub">Observatory plane</div>
         <div class="sub">Token-gated · audited</div>
@@ -421,7 +414,7 @@
         <div class="chat-layout">
           <aside class="panel chat-sessions-panel" aria-label="Saved conversations">
             <h2>Conversations</h2>
-            <p class="panel-lede">Session history — sign in to persist. Never memory.</p>
+            <p class="panel-lede">Local session history only. Never memory.</p>
             <div id="chat-history-note" class="chat-history-note muted"></div>
             <div class="chat-session-search-wrap">
               <label for="chat-session-search" class="sr-only">Search conversations</label>
@@ -1039,16 +1032,16 @@
           <section class="panel">
             <h2>Tools</h2>
             <div class="tools-filter-bar">
-              <input id="tools-search" type="text" aria-label="Filter tools" placeholder="Search 66 tools by name, id, or description...">
+              <input id="tools-search" type="text" aria-label="Filter tools" placeholder="Search tools by name, id, or description...">
               <select id="tools-category" aria-label="Filter tool category">
                 <option value="">All categories</option>
               </select>
             </div>
             <div id="tools-summary" class="muted"></div>
             <div class="tool-router-box">
-              <div class="muted">Context router: sends only relevant tools per prompt instead of all 66.</div>
+              <div class="muted">Context router: sends only the most relevant tools per prompt instead of the full catalog.</div>
               <div class="tool-router-controls">
-                <input id="tool-router-prompt" type="text" aria-label="Test prompt for tool router" placeholder="Try: check git diff and test a regex">
+                <input id="tool-router-prompt" type="text" aria-label="Test prompt for tool router" placeholder="Try: list files and read a document">
                 <select id="tool-router-max" aria-label="Max routed tools">
                   <option value="6">Max 6</option>
                   <option value="8" selected>Max 8</option>
@@ -1225,7 +1218,6 @@
     <span id="toast-msg"></span>
     <button id="toast-close" type="button" class="toast-close" aria-label="Dismiss notification">&times;</button>
   </div>
-  <script type="module" src="/firebase-sync.js?v=2"></script>
   <script src="/app.js"></script>
 </body>
 </html>

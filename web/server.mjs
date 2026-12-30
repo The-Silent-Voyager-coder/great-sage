@@ -375,7 +375,7 @@ function configSummary() {
     core: {
       name: "Great Sage",
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
-      data_dir: "browser-synced Firestore (optional) / in-memory",
+      data_dir: "in-memory preview state (live mode uses Python engine)",
       logs_dir: "in-memory",
     },
     ai: {
@@ -385,7 +385,7 @@ function configSummary() {
     },
     memory: {
       enabled: true,
-      database_path: "Firestore (when signed in) / in-memory",
+      database_path: "in-memory preview state (live mode uses sage-memory.db)",
       embeddings_enabled: false,
       embedding_model: "nomic-embed-text",
       auto_save_conversations: false,
@@ -393,7 +393,7 @@ function configSummary() {
     security: {
       mode: "normal",
       auto_approve_read: true,
-      audit_log: "in-memory + Firestore append-only (when signed in)",
+      audit_log: "in-memory preview log (live mode uses sage-audit.log)",
     },
     tools: {
       working_directory: process.cwd(),
@@ -1940,18 +1940,6 @@ app.get("/app.js", (_req, res) => {
   res.sendFile(path.join(__dirname, "public", "app.js"));
 });
 
-app.get("/firebase-sync.js", (_req, res) => {
-  res.setHeader("Cache-Control", "no-store");
-  res.sendFile(path.join(__dirname, "public", "firebase-sync.js"));
-});
-
-app.get("/firebase-applet-config.json", (_req, res) => {
-  res.setHeader("Cache-Control", "no-store");
-  const cfgPath = path.join(__dirname, "firebase-applet-config.json");
-  if (!fs.existsSync(cfgPath)) return res.status(404).json({ error: "firebase config not present" });
-  return res.sendFile(cfgPath);
-});
-
 app.get("/favicon.ico", (_req, res) => {
   res.status(204).end();
 });
@@ -2195,7 +2183,7 @@ app.post("/api/workspaces/scan", requireToken, (req, res) => {
 function chatHistoryStatus() {
   return {
     history_available: true,
-    history_detail: "Sign in via Cloud Sync in the sidebar to persist conversations across restarts.",
+    history_detail: "Local session history only; transcripts are never written to memory.",
     providers: providerViews()
       .filter((p) => p.capabilities.includes("chat") && p.id !== "opencode")
       .map((p) => ({
@@ -2883,115 +2871,6 @@ app.post("/api/chat/clear", requireToken, (req, res) => {
   return res.json({ cleared, ...chatHistoryStatus() });
 });
 
-// Bounded cloud-sync hydration (browser Firestore -> server runtime state)
-app.post("/api/sync/import", requireToken, (req, res) => {
-  const payload = req.body || {};
-  let imported = 0;
-
-  if (Array.isArray(payload.chatSessions)) {
-    for (const c of payload.chatSessions.slice(0, MAX_SESSIONS)) {
-      if (!c?.id || typeof c.id !== "string") continue;
-      chatSessions.set(c.id.slice(0, 128), {
-        id: c.id.slice(0, 128),
-        title: safeText(c.title || "Conversation", 200),
-        messages: Array.isArray(c.messages) ? c.messages.slice(-100) : [],
-        created_at: typeof c.created_at === "string" ? c.created_at : nowIso(),
-        updated_at: typeof c.updated_at === "string" ? c.updated_at : nowIso(),
-      });
-      imported += 1;
-    }
-  }
-  if (Array.isArray(payload.memories)) {
-    const allowedTypes = new Set(["working", "long_term", "episodic", "semantic"]);
-    for (const m of payload.memories.slice(0, MAX_MEMORIES)) {
-      if (!m?.id || typeof m.id !== "string") continue;
-      memories.set(m.id.slice(0, 128), {
-        id: m.id.slice(0, 128),
-        type: allowedTypes.has(m.type) ? m.type : "long_term",
-        content: String(m.content || "").slice(0, MAX_MEMORY_CONTENT),
-        source: safeText(m.source || "dashboard", 120),
-        provenance: safeText(m.provenance || "user_explicit", 120),
-        confidence: Number.isFinite(Number(m.confidence)) ? Math.min(1, Math.max(0, Number(m.confidence))) : 0.8,
-        expires_at: m.expires_at || null,
-        session_id: m.session_id || null,
-        deleted: Boolean(m.deleted),
-        created_at: typeof m.created_at === "string" ? m.created_at : nowIso(),
-        updated_at: typeof m.updated_at === "string" ? m.updated_at : nowIso(),
-      });
-      imported += 1;
-    }
-  }
-  if (Array.isArray(payload.plans)) {
-    for (const p of payload.plans.slice(0, MAX_PLANS)) {
-      if (!p?.id || typeof p.id !== "string") continue;
-      const steps = Array.isArray(p.steps) ? p.steps.slice(0, 25) : [];
-      plans.set(p.id.slice(0, 128), {
-        id: p.id.slice(0, 128),
-        goal: safeText(p.goal || "Plan", MAX_GOAL),
-        status: ["draft", "ready", "running", "completed", "failed", "cancelled"].includes(p.status) ? p.status : "draft",
-        workspace_id: p.workspace_id || null,
-        workspace_root: p.workspace_root || null,
-        task_id: p.task_id || null,
-        step_count: steps.length,
-        steps,
-        created_at: typeof p.created_at === "string" ? p.created_at : nowIso(),
-        updated_at: typeof p.updated_at === "string" ? p.updated_at : nowIso(),
-      });
-      imported += 1;
-    }
-  }
-  if (Array.isArray(payload.tasks)) {
-    for (const t of payload.tasks.slice(0, MAX_TASKS)) {
-      if (!t?.id || typeof t.id !== "string" || !t?.plan_id) continue;
-      tasks.set(t.id.slice(0, 128), {
-        id: t.id.slice(0, 128),
-        task_id: t.id.slice(0, 128),
-        plan_id: String(t.plan_id).slice(0, 128),
-        goal: safeText(t.goal || "Task", MAX_GOAL),
-        state: ["pending", "running", "paused", "completed", "failed", "cancelled", "timed_out"].includes(t.state) ? t.state : "pending",
-        current_step: Number(t.current_step) || 0,
-        total_steps: Number(t.total_steps) || 0,
-        completed_steps: Number(t.completed_steps) || 0,
-        failed_steps: Number(t.failed_steps) || 0,
-        error: t.error ? safeText(t.error, 600) : null,
-        step_results: Array.isArray(t.step_results) ? t.step_results.slice(0, 25) : [],
-        created_at: typeof t.created_at === "string" ? t.created_at : nowIso(),
-        updated_at: typeof t.updated_at === "string" ? t.updated_at : nowIso(),
-      });
-      imported += 1;
-    }
-  }
-  if (Array.isArray(payload.agentRuns)) {
-    const existingIds = new Set(agentRuns.map((r) => r.task_id));
-    for (const r of payload.agentRuns.slice(0, MAX_RUNS)) {
-      if (!r?.task_id || existingIds.has(r.task_id)) continue;
-      agentRuns.push({
-        task_id: String(r.task_id).slice(0, 128),
-        state: String(r.state || "completed"),
-        source: "control",
-        provider: safeText(r.provider || "mock", 64),
-        model: safeText(r.model || "mock-sage-v1", 160),
-        steps: Number(r.steps) || 0,
-        tool_calls: Number(r.tool_calls) || 0,
-        failed_tool_calls: Number(r.failed_tool_calls) || 0,
-        duration_ms: Number(r.duration_ms) || 0,
-        prompt_tokens: r.prompt_tokens ?? null,
-        completion_tokens: r.completion_tokens ?? null,
-        total_tokens: r.total_tokens ?? null,
-        tool_ids: Array.isArray(r.tool_ids) ? r.tool_ids.slice(0, 50) : [],
-        content_length: Number(r.content_length) || 0,
-        prompt_length: Number(r.prompt_length) || 0,
-        started_at: r.started_at || nowIso(),
-        finished_at: r.finished_at || nowIso(),
-      });
-      imported += 1;
-    }
-    if (agentRuns.length > MAX_RUNS) agentRuns.length = MAX_RUNS;
-  }
-  recordLog("INFO", `Hydrated ${imported} record(s) from cloud sync`, "control");
-  return res.json({ imported });
-});
-
 // Memory (in-memory, content hidden on list)
 function memorySummary(item) {
   return {
@@ -3303,7 +3182,6 @@ app.post("/api/memories/ingest/commit", requireToken, (req, res) => {
   }
 
   const createdIds = [];
-  const syncItems = [];
   for (const chunk of preview.chunks) {
     const id = makeId("mem", 12);
     const item = {
@@ -3333,7 +3211,6 @@ app.post("/api/memories/ingest/commit", requireToken, (req, res) => {
     };
     memories.set(id, item);
     createdIds.push(id);
-    syncItems.push({ ...memorySummary(item), content: item.content });
     recordAudit("MemoryCreated", {
       source: "memory",
       risk_level: "medium",
@@ -3378,7 +3255,6 @@ app.post("/api/memories/ingest/commit", requireToken, (req, res) => {
     secret_warnings: preview.secret_warnings,
     created_ids: createdIds,
     skip_reasons: preview.skip_reasons,
-    sync_items: syncItems,
   });
 });
 
@@ -3492,7 +3368,6 @@ app.post("/api/memories/media-summary/commit", requireToken, (req, res) => {
     committed: true,
     id,
     memory: memorySummary(item),
-    sync_item: { ...memorySummary(item), content: item.content },
   });
 });
 

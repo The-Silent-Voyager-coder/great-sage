@@ -84,7 +84,6 @@ test("liveDisabledReason blocks Node-only mutations in live mode", () => {
   assert.ok(liveDisabledReason("POST", "/api/memories/ingest/preview"));
   assert.ok(liveDisabledReason("POST", "/api/memories/media-summary/commit"));
   assert.ok(liveDisabledReason("POST", "/api/memories/recall-preview"));
-  assert.ok(liveDisabledReason("POST", "/api/sync/import"));
   assert.equal(liveDisabledReason("POST", "/api/memories"), null);
   assert.equal(liveDisabledReason("GET", "/api/memories/ingest/commit"), null);
 });
@@ -354,6 +353,20 @@ test("preview server marks state as simulated and preview runs carry simulated: 
     assert.equal(run.simulated, true);
     assert.equal(run.result.state, "completed");
     assert.ok(run.timeline.some((entry) => entry.event === "AgentToolCallCompleted" && entry.success === true));
+
+    const page = await (await fetch(`${srv.baseUrl}/`)).text();
+    assert.equal(/firebase/i.test(page), false, "page must not load Firebase or other cloud sync wiring");
+    const legacySync = await fetch(`${srv.baseUrl}/firebase-sync.js`);
+    assert.equal(legacySync.status, 404);
+    const legacyImport = await fetch(`${srv.baseUrl}/api/sync/import`, {
+      method: "POST",
+      headers: {
+        "X-GreatSage-Token": srv.token,
+        "Content-Type": "application/json",
+      },
+      body: "{}",
+    });
+    assert.equal(legacyImport.status, 404);
   } finally {
     await srv.stop();
   }

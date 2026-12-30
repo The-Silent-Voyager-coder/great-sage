@@ -49,20 +49,6 @@
     let taskStatusFilter = "";
     let taskPage = 1;
     const LEDGER_PAGE_SIZE = 6;
-    const syncedRunIds = new Set();
-    const syncedTaskSigs = new Map();
-    const syncedPlanSigs = new Map();
-    let syncBooted = false;
-    let syncInProgress = false;
-
-    function syncClient() {
-      return window.GreatSageSync || null;
-    }
-
-    function syncIsActive() {
-      const s = syncClient();
-      return Boolean(s && s.isSignedIn());
-    }
 
     function askConfirm(message, options = {}) {
       const backdrop = $("confirm-backdrop");
@@ -618,9 +604,6 @@
             "/api/memories/" + encodeURIComponent(memory.id) + "/update",
             {method: "POST", body: JSON.stringify({content: area.value})}
           );
-          if (syncIsActive() && updated?.memory) {
-            syncClient().saveMemory({...memory, ...updated.memory, content: area.value}).catch((e) => showError("Cloud sync failed: " + e.message));
-          }
           await loadMemories();
           await showMemory(memory.id, true);
           await refresh();
@@ -645,9 +628,6 @@
           "/api/memories/" + encodeURIComponent(id) + "/delete",
           {method: "POST", body: JSON.stringify({confirm: true})}
         );
-        if (syncIsActive()) {
-          syncClient().softDeleteMemory(id).catch((e) => showError("Cloud sync failed: " + e.message));
-        }
         memoryOpenId = null;
         $("memory-detail").replaceChildren();
         await loadMemories();
@@ -2192,9 +2172,6 @@
           "/api/plans/" + encodeURIComponent(id) + "/approve",
           {method: "POST", body: JSON.stringify({approved: true})}
         );
-        if (syncIsActive() && data?.plan) {
-          syncClient().savePlan(data.plan).catch((e) => showError("Cloud sync failed: " + e.message));
-        }
         await refresh();
       } catch (err) {
         showError(err.message);
@@ -2742,30 +2719,6 @@
       renderApprovals(run.approvals || []);
       renderResult(run.result, run.kind, run.error);
       renderTimeline(run);
-      // Persist newly finished terminal runs / tasks / plan transitions once when signed in
-      if (syncIsActive()) {
-        for (const r of latestRuns) {
-          if (r.task_id && !syncedRunIds.has(r.task_id) && ["completed", "failed", "cancelled", "timed_out", "limit_reached"].includes(r.state)) {
-            syncedRunIds.add(r.task_id);
-            syncClient().saveAgentRun(r).catch(() => {});
-          }
-        }
-        for (const p of latestPlans) {
-          const sig = p.status + ":" + (p.task_id || "");
-          if (syncedPlanSigs.get(p.id) !== sig) {
-            syncedPlanSigs.set(p.id, sig);
-            syncClient().savePlan(p).catch(() => {});
-          }
-        }
-        for (const t of latestTasks) {
-          const sig = t.state + ":" + (t.completed_steps || 0) + ":" + (t.failed_steps || 0);
-          if (syncedTaskSigs.get(t.id) !== sig && ["completed", "failed", "cancelled", "timed_out"].includes(t.state)) {
-            syncedTaskSigs.set(t.id, sig);
-            const parentPlan = latestPlans.find((p) => p.id === t.plan_id) || null;
-            syncClient().saveTask(t, parentPlan).catch(() => {});
-          }
-        }
-      }
       if (activeView === "agent" && openRunId &&
           Date.now() - lastRunDetailAt > DETAIL_REFRESH_MS) {
         showRun(openRunId);
@@ -3346,12 +3299,7 @@
       if (renameBtnEl) renameBtnEl.hidden = !chatSessionId;
       const exportBtnEl = $("chat-export-btn");
       if (exportBtnEl) exportBtnEl.hidden = !chatMessages.length;
-      setText(
-        "chat-meta",
-        syncIsActive()
-          ? "Tool-free · synced to your cloud account"
-          : "Tool-free · session memory (sign in to persist)"
-      );
+      setText("chat-meta", "Tool-free · saved locally when history is available");
       renderChatSessions();
       scrollChatToBottom();
     }
@@ -3928,9 +3876,7 @@
         }
         const note = $("chat-history-note");
         if (note) {
-          note.textContent = syncIsActive()
-            ? ""
-            : (chatHistoryDetail || "Sign in via Cloud Sync to persist conversations across restarts.");
+          note.textContent = chatHistoryDetail || "Conversation history is stored locally when available.";
         }
         renderChatSessions();
         return data;
@@ -4018,9 +3964,6 @@
           "/api/chat/sessions/" + encodeURIComponent(session.id) + "/delete",
           {method: "POST", body: JSON.stringify({confirm: true})}
         );
-        if (syncIsActive()) {
-          syncClient().deleteChatSession(session.id).catch((e) => showError("Cloud sync failed: " + e.message));
-        }
         if (chatSessionId === session.id) {
           chatSessionId = null;
           chatMessages = [];
@@ -4041,14 +3984,10 @@
         {title: "Clear chat history", confirmLabel: "Clear all", danger: true}
       );
       if (!ok) return;
-      const oldIds = chatSessions.map((s) => s.id);
       try {
         await api("/api/chat/clear", {
           method: "POST", body: JSON.stringify({confirm: true}),
         });
-        if (syncIsActive()) {
-          syncClient().clearChatSessions(oldIds).catch((e) => showError("Cloud sync failed: " + e.message));
-        }
         chatSessionId = null;
         chatMessages = [];
         chatSessions = [];
@@ -4094,10 +4033,6 @@
           body: JSON.stringify(payload),
         });
         const plan = data.plan || {};
-        if (syncIsActive() && plan.id) {
-          syncedPlanSigs.set(plan.id, plan.status + ":" + (plan.task_id || ""));
-          syncClient().savePlan(plan).catch((e) => showError("Cloud sync failed: " + e.message));
-        }
         $("plan-goal").value = "";
         if (note) note.textContent = "Draft plan created. Review and approve it.";
         showSuccess("Draft plan created.");
@@ -4134,9 +4069,6 @@
           body: JSON.stringify({root}),
         });
         const workspace = data.workspace || {};
-        if (syncIsActive() && workspace.id) {
-          syncClient().saveWorkspace(workspace).catch(() => {});
-        }
         if (note) {
           note.textContent = "Scanned " + (workspace.name || workspace.root || "workspace") + ".";
         }
@@ -4408,9 +4340,6 @@
         }
         if (meta.fallback_note) noteParts.push("fallback used");
         chatNote(noteParts.join(" \u00b7 "), false);
-        if (syncIsActive() && data.session) {
-          syncClient().saveChatSession(data.session, chatMessages).catch((e) => showError("Cloud sync failed: " + e.message));
-        }
         await loadChatSessions();
         chatSending = false;
         chatStreamingActive = false;
@@ -4572,9 +4501,6 @@
             body: JSON.stringify({ title: newTitle }),
           });
           chatRenameRow.hidden = true;
-          if (syncIsActive() && data.session) {
-            syncClient().saveChatSession(data.session, chatMessages).catch(() => {});
-          }
           await loadChatSessions();
           renderChat();
           chatNote("Conversation renamed.", false);
@@ -4806,9 +4732,6 @@
           method: "POST",
           body: JSON.stringify(payload),
         });
-        if (syncIsActive() && data?.memory) {
-          syncClient().saveMemory({...payload, ...data.memory}).catch((e) => showError("Cloud sync failed: " + e.message));
-        }
         $("memory-new-content").value = "";
         if (note) {
           note.textContent = "Saved " + (data.memory ? data.memory.id : "memory") + ".";
@@ -5320,11 +5243,6 @@
             method: "POST",
             body: JSON.stringify({ preview_id: preview.preview_id, confirm: true, approved: true }),
           });
-          if (syncIsActive() && Array.isArray(committed.sync_items)) {
-            for (const item of committed.sync_items) {
-              syncClient().saveMemory(item).catch((e) => showError("Cloud sync failed: " + e.message));
-            }
-          }
           renderIngestPreview(null);
           if (note) {
             note.textContent = "Committed " + (committed.new_chunks || 0) + " chunk(s)" +
@@ -5711,9 +5629,6 @@
         { label: "System", meta: "View", run: () => showView("system") },
         { label: "Toggle light / dark theme", meta: "Action", run: () => applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light") },
       ];
-      if (syncIsActive()) {
-        base.push({ label: "Sync with cloud now", meta: "Action", run: () => hydrateFromCloud() });
-      }
       for (const p of (latestPlans || []).slice(0, 8)) {
         base.push({
           label: "Plan: " + (p.goal || p.id).slice(0, 56),
@@ -5917,104 +5832,6 @@
     const tasksNext = $("tasks-next");
     if (tasksPrev) tasksPrev.addEventListener("click", () => { taskPage -= 1; renderTasks(filteredTasks(), latestTaskHealth); });
     if (tasksNext) tasksNext.addEventListener("click", () => { taskPage += 1; renderTasks(filteredTasks(), latestTaskHealth); });
-
-    // Cloud Sync (Firebase Firestore free tier) wiring
-    function updateSyncUi(state) {
-      const statusEl = $("sync-status");
-      const authBtn = $("sync-auth-btn");
-      const nowBtn = $("sync-now-btn");
-      if (!statusEl || !authBtn || !nowBtn) return;
-      if (!state || !state.ready) {
-        statusEl.textContent = "Local session only";
-        authBtn.hidden = true;
-        nowBtn.hidden = true;
-        return;
-      }
-      authBtn.hidden = false;
-      if (state.user) {
-        statusEl.textContent = "Synced · " + (state.user.email || state.user.displayName || "account");
-        authBtn.textContent = "Sign out";
-        nowBtn.hidden = false;
-      } else {
-        statusEl.textContent = "Local session";
-        authBtn.textContent = "Sign in to sync";
-        nowBtn.hidden = true;
-      }
-    }
-
-    async function hydrateFromCloud() {
-      if (!syncIsActive() || syncInProgress) return;
-      syncInProgress = true;
-      const statusEl = $("sync-status");
-      if (statusEl) statusEl.textContent = "Syncing...";
-      try {
-        const snapshot = await syncClient().pullAll();
-        if (snapshot) {
-          for (const r of snapshot.agentRuns || []) syncedRunIds.add(r.task_id);
-          for (const p of snapshot.plans || []) syncedPlanSigs.set(p.id, p.status + ":" + (p.task_id || ""));
-          for (const t of snapshot.tasks || []) syncedTaskSigs.set(t.id, t.state + ":" + (t.completed_steps || 0) + ":" + (t.failed_steps || 0));
-          await api("/api/sync/import", {
-            method: "POST",
-            body: JSON.stringify(snapshot),
-          });
-          await refresh();
-          if (activeView === "chat") await loadChatSessions();
-          if (activeView === "memory") await loadMemories();
-        }
-        updateSyncUi({ready: true, user: syncClient().getUser()});
-      } catch (err) {
-        showError("Cloud sync error: " + err.message);
-        updateSyncUi({ready: true, user: syncClient().getUser()});
-      } finally {
-        syncInProgress = false;
-      }
-    }
-
-    function bootSyncBridge(attempt = 0) {
-      if (syncBooted) return;
-      const s = syncClient();
-      if (!s) {
-        if (attempt < 20) setTimeout(() => bootSyncBridge(attempt + 1), 250);
-        return;
-      }
-      syncBooted = true;
-      s.init((state) => {
-        updateSyncUi(state);
-        if (state && state.user) {
-          hydrateFromCloud();
-        }
-        if (activeView === "chat") renderChat();
-      });
-    }
-
-    const syncAuthBtn = $("sync-auth-btn");
-    if (syncAuthBtn) {
-      syncAuthBtn.addEventListener("click", async () => {
-        const s = syncClient();
-        if (!s) return;
-        syncAuthBtn.disabled = true;
-        try {
-          if (s.isSignedIn()) {
-            await s.logOut();
-            syncedRunIds.clear();
-            syncedPlanSigs.clear();
-            syncedTaskSigs.clear();
-            updateSyncUi({ready: true, user: null});
-          } else {
-            await s.signInWithGoogle();
-          }
-        } catch (err) {
-          showError(err.message || "Sign-in cancelled.");
-        } finally {
-          syncAuthBtn.disabled = false;
-        }
-      });
-    }
-
-    const syncNowBtn = $("sync-now-btn");
-    if (syncNowBtn) {
-      syncNowBtn.addEventListener("click", () => hydrateFromCloud());
-    }
 
     // Raphael Readiness gate tracker
     function gateBadgeMeta(status) {
@@ -6758,9 +6575,6 @@
               approved: true,
             }),
           });
-          if (syncIsActive() && res.sync_item) {
-            syncClient().saveMemory(res.sync_item).catch((e) => showError("Cloud sync failed: " + e.message));
-          }
           closeMediaSummaryModal();
           chatNote("Saved approved media summary to Memory.", false);
           loadMemories();
@@ -6824,5 +6638,4 @@
     showView(location.hash.replace("#", "") || "overview", false);
     refresh();
     loadEvolution();
-    bootSyncBridge();
     setInterval(refresh, 1000);

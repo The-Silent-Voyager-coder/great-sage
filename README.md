@@ -17,9 +17,9 @@ long-running objectives, and recover from failures.
 | Cost | ₹0 / $0 — no paid APIs, no paid hosting, no paid cloud |
 | Local engine | Python 3.11+ (repository root) |
 | Web Observatory | Node.js 20+ (`web/`) |
-| Status | **Phases 1–10 implemented** — engine restored; Observatory integration in progress |
+| Status | **Phases 1–10 implemented** — Python engine and Web Observatory integrated |
 
-> **Repository layout (`integrate/python-engine-web`):** the full tested
+> **Repository layout:** the full tested
 > Python computer-control engine lives at the repository root, and the
 > Node.js Observatory web UI lives in `web/`. Python remains the sole
 > authority for security policy (`ALLOW`/`ASK`/`DENY`), approvals, SQLite
@@ -88,7 +88,7 @@ human control surface around it:
 - Setup: `scripts/install-windows.ps1` / `.cmd` local installer (venv,
   editable install, config bootstrap, Desktop launchers) and read-only
   `greatsage doctor` diagnostics.
-- Full suite: **2,138 tests collected** (2,135 passed, 3 skipped); `ruff` and
+- Full suite: **2,144 tests collected** (full suite green); `ruff` and
   `mypy` clean (186 source files). `textual>=8.0` is the declared dependency
   for the full-screen code-terminal app (see `docs/DEPENDENCY_POLICY.md` §5).
 
@@ -96,18 +96,25 @@ human control surface around it:
 
 The browser Observatory is a separate presentation app under `web/`:
 
-- **Preview/demo mode:** in-memory state and `executeSimulatedTool()` stubs,
-  with the full 66-tool catalog in `web/data/tools.json`. It is useful for
-  UI work and cloud previews, but it is **not** the security engine.
+- **Live mode:** set `GREATSAGE_PYTHON_URL=http://127.0.0.1:8765` while
+  `greatsage serve` is running. State, tools, agent runs, approvals, plans,
+  tasks, memory, activity, and services are forwarded to the Python loopback
+  control plane, which remains the sole authority. If Python is unreachable
+  the Observatory fails closed with `503`.
+- **Preview/demo mode:** when `GREATSAGE_PYTHON_URL` is unset, the browser
+  runs in-memory preview state with `executeSimulatedTool()` stubs and is
+  clearly marked `PREVIEW · simulated`. It is useful for UI work, but it is
+  **not** the security engine.
+- **Tool catalog:** `web/data/tools.json` is synced from the real Python
+  registry (`npm run sync:tools`) — 31 tools with matching ids, risk levels,
+  and schemas (`safe: 11, low: 5, medium: 11, high: 4`).
 - **Providers & UI:** multi-provider registry, streaming chat, attachments,
-  document-ingestion previews, memory recall previews, vision helpers, and a
-  Firebase-backed browser shell.
-- **Run:** `cd web`, `npm install`, `npm start` (default `http://localhost:3000`).
-- **Tests:** `cd web`, `npm test` — **32/32 passing**; `npm run build`
-  syntax-checks the server, libraries, and browser bundle.
-- **Integration target:** wire live mode to the Python control plane
-  (`greatsage serve`, loopback `127.0.0.1:8765`) so the browser UI never
-  grants authority or executes tools directly. The staged plan is in
+  document-ingestion previews, memory recall previews, and vision helpers.
+  No cloud database or external web SDK is loaded.
+- **Run:** `cd web`, `npm install --no-package-lock`, `npm start` (default
+  `http://localhost:3000`).
+- **Tests:** `cd web`, `npm test` — **41/41 passing**; `npm run build`
+  syntax-checks the server, libraries, and browser bundle. See
   [`docs/PYTHON_WEB_INTEGRATION.md`](docs/PYTHON_WEB_INTEGRATION.md).
 
 ## Phase 4 — Tool System

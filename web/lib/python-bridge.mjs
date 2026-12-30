@@ -184,11 +184,6 @@ const LIVE_DISABLED_ROUTES = [
     pattern: /^\/api\/memories\/recall-preview$/,
     reason: "Recall preview reads the preview memory store; use the live Memory search instead.",
   },
-  {
-    method: "POST",
-    pattern: /^\/api\/sync\/import$/,
-    reason: "Cloud sync import only hydrates the preview store; live state is owned by the local Python engine.",
-  },
 ];
 
 /**

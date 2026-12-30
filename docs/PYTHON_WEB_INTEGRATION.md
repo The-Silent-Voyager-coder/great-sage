@@ -87,7 +87,6 @@ Python Control Plane (`greatsage serve --port 8765`, loopback only)
    - `POST /api/memories/ingest/preview|commit`
    - `POST /api/memories/media-summary/preview|commit`
    - `POST /api/memories/recall-preview`
-   - `POST /api/sync/import`
 6. **Single source of truth for tools.** `npm run sync:tools`
    (`web/scripts/sync-tools.mjs`) runs Python `greatsage tools list --json` and
    writes `web/data/tools.json`. The real registry has **31 tools**
