@@ -2633,6 +2633,17 @@
       const badge = $("overall");
       badge.textContent = overall;
       badge.className = "badge " + overall.toLowerCase();
+      const modeBadge = $("runtime-mode");
+      if (modeBadge) {
+        const bridge = state.bridge || {};
+        const live = bridge.mode === "live" && bridge.simulated === false;
+        const simulated = state.simulated === true || bridge.simulated === true || !live;
+        modeBadge.textContent = live ? "LIVE \u00b7 Python authority" : "PREVIEW \u00b7 simulated";
+        modeBadge.className = "badge " + (live ? "healthy" : "degraded");
+        modeBadge.title = live
+          ? "Live mode: the Python engine at " + (bridge.python_url || "loopback") + " owns policy, approvals, persistence, and tool execution."
+          : "Preview mode: no Python engine is connected. Agent/task tool execution is simulated and must not be treated as real.";
+      }
       $("version").textContent = status.version ? ("v" + status.version) : "";
       const components = $("components");
       components.replaceChildren();

@@ -42,6 +42,11 @@ import {
   extractDeltaTextFromSsePayload,
   parseSseBuffer,
 } from "./lib/polish-helpers.mjs";
+import {
+  createPythonBridge,
+  liveDisabledReason,
+  resolveLiveRoute,
+} from "./lib/python-bridge.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -49,6 +54,29 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = "0.0.0.0";
 const SAGE_VERSION = "0.8.0";
+
+// Live mode: GREATSAGE_PYTHON_URL points at `greatsage serve` on loopback.
+// Only a valid loopback URL starts the server; invalid targets refuse startup
+// instead of silently falling back to the simulated preview store.
+const PYTHON_URL_RAW = (process.env.GREATSAGE_PYTHON_URL || "").trim();
+let pythonBridge = null;
+if (PYTHON_URL_RAW) {
+  try {
+    pythonBridge = createPythonBridge({ baseUrl: PYTHON_URL_RAW, env: process.env });
+  } catch (err) {
+    console.error(`Great Sage live bridge configuration error: ${err.message}`);
+    process.exit(1);
+  }
+}
+const LIVE_MODE = Boolean(pythonBridge);
+
+function liveBridgeInfo() {
+  return {
+    mode: LIVE_MODE ? "live" : "preview",
+    simulated: !LIVE_MODE,
+    python_url: LIVE_MODE ? pythonBridge.baseUrl : null,
+  };
+}
 
 const MAX_BODY_BYTES = 64 * 1024;
 const MAX_PROMPT = 8000;
@@ -297,6 +325,7 @@ function runSnapshot() {
     error: runState.error,
     timeline: runState.timeline,
     approvals: pendingApprovalsList(),
+    simulated: !LIVE_MODE,
   };
 }
 
@@ -576,9 +605,13 @@ try {
   // Ignore if filesystem unreadable
 }
 
-// --- Safe built-in tool simulation for agent / task runs ---
+// --- Safe built-in tool simulation for preview agent / task runs ---
+//
+// This path exists ONLY for explicit preview/demo mode (GREATSAGE_PYTHON_URL
+// unset). In live mode it refuses to run so Node can never bypass the Python
+// security pipeline.
 
-function executeSimulatedTool(toolId, args) {
+function executeSimulatedToolInner(toolId, args) {
   if (toolId === "system.info") {
     return {
       success: true,
@@ -731,6 +764,19 @@ function executeSimulatedTool(toolId, args) {
     success: true,
     output: { simulated: true, tool_id: toolId, message: "Executed inside container sandbox stub." },
   };
+}
+
+function executeSimulatedTool(toolId, args) {
+  if (LIVE_MODE) {
+    const err = new Error(
+      "simulated tool execution is disabled while GREATSAGE_PYTHON_URL is configured; every tool call must go through the Python engine"
+    );
+    err.status = 503;
+    err.code = "simulated_execution_disabled";
+    throw err;
+  }
+  const result = executeSimulatedToolInner(toolId, args);
+  return { ...result, simulated: true };
 }
 
 // --- Chat generation (honest tool-free contract, NIM + OpenRouter + mock) ---
@@ -1760,6 +1806,8 @@ function stateSnapshot() {
   const activeMemories = Array.from(memories.values()).filter((m) => !m.deleted);
   const deletedMemories = Array.from(memories.values()).filter((m) => m.deleted);
   return {
+    bridge: liveBridgeInfo(),
+    simulated: true,
     status: healthSnapshot(),
     hud: {
       overall: "HEALTHY",
@@ -1907,6 +1955,84 @@ app.get("/firebase-applet-config.json", (_req, res) => {
 app.get("/favicon.ico", (_req, res) => {
   res.status(204).end();
 });
+
+// --- Live bridge middleware (Python engine authority) ---
+//
+// When GREATSAGE_PYTHON_URL is set, every authority route is forwarded to the
+// Python loopback control plane with the Node session token check still
+// enforced. Node-owned presentation helpers (chat, provider picker, evolution
+// math) keep their local handlers. If Python is unreachable the bridge throws
+// and this returns 503 — it never falls back to the preview store.
+
+function shapeLiveToolsResponse(data) {
+  const base = data && typeof data === "object" ? data : {};
+  const tools = Array.isArray(base.tools) ? base.tools : [];
+  const categories = {};
+  const risks = {};
+  for (const tool of tools) {
+    const category = String(tool.category || "other");
+    const risk = String(tool.risk_level || "unknown");
+    categories[category] = (categories[category] || 0) + 1;
+    risks[risk] = (risks[risk] || 0) + 1;
+  }
+  return {
+    ...base,
+    tools,
+    total: tools.length,
+    est_tokens: estimateCatalogTokens(tools),
+    categories,
+    risks,
+    bridge: liveBridgeInfo(),
+    simulated: false,
+  };
+}
+
+function forwardLiveRequest(req, res, target) {
+  const original = String(req.originalUrl || req.url || "");
+  const queryIndex = original.indexOf("?");
+  const search = queryIndex >= 0 ? original.slice(queryIndex) : "";
+  const body = target.method === "POST" ? (req.body ?? {}) : undefined;
+  pythonBridge.request(target.method, target.path, { search, body })
+    .then((result) => {
+      let payload = result.data;
+      if (target.method === "GET" && target.path === "/api/state") {
+        const state = payload && typeof payload === "object" ? payload : {};
+        payload = { ...state, bridge: liveBridgeInfo(), simulated: false };
+      } else if (target.method === "GET" && target.path === "/api/tools") {
+        payload = shapeLiveToolsResponse(payload);
+      }
+      res.status(result.status).json(payload);
+    })
+    .catch((err) => {
+      const status = Number.isInteger(err?.status) ? err.status : 503;
+      res.status(status).json({
+        error: safeText(err?.message || "Python engine unavailable", 300),
+        code: err?.code || "python_bridge_error",
+        bridge: liveBridgeInfo(),
+        simulated: false,
+      });
+    });
+}
+
+if (LIVE_MODE) {
+  app.use((req, res, next) => {
+    if (!req.path.startsWith("/api/")) return next();
+    const disabled = liveDisabledReason(req.method, req.path);
+    const target = disabled ? null : resolveLiveRoute(req.method, req.path);
+    if (!disabled && !target) return next();
+    return requireToken(req, res, () => {
+      if (disabled) {
+        return res.status(501).json({
+          error: disabled,
+          code: "live_mode_unsupported",
+          bridge: liveBridgeInfo(),
+          simulated: false,
+        });
+      }
+      return forwardLiveRequest(req, res, target);
+    });
+  });
+}
 
 // Core state & read endpoints
 app.get("/api/state", requireToken, (_req, res) => {
@@ -3421,8 +3547,61 @@ app.post("/api/tools/route", requireToken, (req, res) => {
   return res.json(selectToolsForPrompt(toolsCatalog, prompt, { maxTools }));
 });
 
-app.get("/api/traces/summary", requireToken, (_req, res) => {
-  res.json(buildTraceSummary(traceEntries));
+async function liveTraceEntries() {
+  const stateResp = await pythonBridge.request("GET", "/api/state");
+  if (stateResp.status !== 200) {
+    const err = new Error(stateResp.data?.error || "Python engine state unavailable");
+    err.status = 503;
+    err.code = "python_bridge_state";
+    throw err;
+  }
+  const runs = Array.isArray(stateResp.data?.runs) ? stateResp.data.runs.slice(0, MAX_RUNS) : [];
+  return Promise.all(runs.map(async (run) => {
+    const id = String(run?.task_id || "");
+    let toolIds = [];
+    if (id && Number(run?.tool_calls || 0) > 0) {
+      try {
+        const detail = await pythonBridge.request("GET", `/api/runs/${encodeURIComponent(id)}`);
+        if (detail.status === 200 && Array.isArray(detail.data?.run?.tool_ids)) {
+          toolIds = detail.data.run.tool_ids;
+        }
+      } catch {
+        toolIds = [];
+      }
+    }
+    const usage = (run.prompt_tokens || run.completion_tokens || run.total_tokens)
+      ? {
+          prompt_tokens: run.prompt_tokens ?? null,
+          completion_tokens: run.completion_tokens ?? null,
+          total_tokens: run.total_tokens ?? null,
+        }
+      : null;
+    return {
+      at: run.finished_at || run.started_at || null,
+      kind: "agent",
+      provider: run.provider || "unknown",
+      model: run.model || "",
+      ok: String(run.state || "") === "completed",
+      duration_ms: Number(run.duration_ms || 0),
+      usage,
+      tool_ids: toolIds,
+    };
+  }));
+}
+
+app.get("/api/traces/summary", requireToken, async (_req, res) => {
+  if (!LIVE_MODE) return res.json(buildTraceSummary(traceEntries));
+  try {
+    const entries = await liveTraceEntries();
+    return res.json(buildTraceSummary(entries));
+  } catch (err) {
+    return res.status(503).json({
+      error: safeText(err?.message || "Python engine unavailable", 300),
+      code: err?.code || "python_bridge_unreachable",
+      bridge: liveBridgeInfo(),
+      simulated: false,
+    });
+  }
 });
 
 app.get("/api/system", requireToken, (_req, res) => {
@@ -3549,13 +3728,38 @@ app.post("/api/delegation/:id/cancel", requireToken, (_req, res) => {
   return res.status(503).json({ error: "delegation is disabled in configuration" });
 });
 
-app.get("/api/evolution", requireToken, (_req, res) => {
-  const activeMemories = Array.from(memories.values()).filter((m) => !m.deleted).length;
-  res.json(buildRaphaelStatus({
+app.get("/api/evolution", requireToken, async (_req, res) => {
+  let activeMemories = Array.from(memories.values()).filter((m) => !m.deleted).length;
+  let toolsCount = toolsCatalog.length;
+  if (LIVE_MODE) {
+    try {
+      const stateResp = await pythonBridge.request("GET", "/api/state");
+      if (stateResp.status !== 200) {
+        const err = new Error(stateResp.data?.error || "Python engine state unavailable");
+        err.status = 503;
+        err.code = "python_bridge_state";
+        throw err;
+      }
+      const liveMemory = stateResp.data?.hud?.sections?.memory?.data?.total;
+      if (Number.isFinite(Number(liveMemory))) activeMemories = Number(liveMemory);
+      const toolsResp = await pythonBridge.request("GET", "/api/tools");
+      if (toolsResp.status === 200 && Array.isArray(toolsResp.data?.tools)) {
+        toolsCount = toolsResp.data.tools.length;
+      }
+    } catch (err) {
+      return res.status(503).json({
+        error: safeText(err?.message || "Python engine unavailable", 300),
+        code: err?.code || "python_bridge_unreachable",
+        bridge: liveBridgeInfo(),
+        simulated: false,
+      });
+    }
+  }
+  return res.json(buildRaphaelStatus({
     nimConfigured: Boolean((process.env.NVIDIA_NIM_API_KEY || "").trim()),
     openrouterConfigured: Boolean((process.env.OPENROUTER_API_KEY || "").trim()),
     ollamaVisionUrl: (process.env.OLLAMA_BASE_URL || "").trim(),
-    toolsCount: toolsCatalog.length,
+    toolsCount,
     memoryCount: activeMemories,
   }));
 });

@@ -1,135 +1,195 @@
-# Python Engine Restoration & Web Observatory Integration Plan
+# Python Engine & Web Observatory Integration
 
-> **Implementation status:** Step 1 is complete on branch
-> `integrate/python-engine-web` (Python engine at repo root; Node.js
-> Observatory in `web/`; Python suite + web `npm test` 32/32 green; nightly
-> gate restored). Steps 2–5 (the live `GREATSAGE_PYTHON_URL` bridge and
-> preview-only simulation gate) remain to be built.
+> **Implementation status:** Complete on branch `integrate/python-engine-web`.
+> The real Python engine lives at the repo root; the Node.js Observatory
+> lives in `web/`. The live loopback bridge (`GREATSAGE_PYTHON_URL`) and the
+> preview-only simulation gate are implemented and verified end to end on
+> Windows (see §6). Python remains the sole authority.
 
 > **Core invariant:** **Python stays the sole authority.**
 > All security policy checks (`ALLOW` / `ASK` / `DENY`), path/command checks,
 > human approvals, SQLite persistence, append-only audit logs, MCP, scheduler,
 > voice/vision sensors, and real tool execution live exclusively inside the
-> Python engine (`greatsage/`). The Node.js Observatory (`server.mjs` +
-> `public/`) is strictly a presentation layer and optional provider/UI proxy.
+> Python engine (`greatsage/`). The Node.js Observatory (`web/server.mjs` +
+> `web/public/`) is strictly a presentation layer and optional provider/UI proxy.
 
 ---
 
-## 1. Why the full Python engine was NOT restored from inside this workspace
-
-This AI Studio container holds only the Node.js Observatory web app plus the
-two upgraded Textual TUI files (`greatsage/code/widgets.py` and
-`greatsage/code/app.py`). It is **not** a `.git` repository and does **not**
-contain your local Windows Python engine (`greatsage/core/`, `greatsage/tools/`,
-`greatsage/control/`, `nightly.py`, `pyproject.toml`, or `tests/unit/`).
-
-Rather than fabricating placeholder Python files, restore the real, tested
-Python engine straight from your local machine or GitHub history into a clear
-branch/layout using the steps below.
-
----
-
-## 2. Restore the full Python engine to a clean branch/layout
-
-From your local repo (`C:\GREATSAGE\app` or a clean clone of your GitHub repo):
-
-```powershell
-# 1. Inspect the commit before the web-only sync replaced/omitted Python files
-git log --oneline -n 20
-
-# 2. Preserve the current web Observatory on its own branch
-git checkout -b web-observatory
-git push -u origin web-observatory
-
-# 3. Create an integration branch rooted at your last full Python commit
-git checkout -b integrate/python-engine-web <LAST_PYTHON_COMMIT>
-
-# 4. Option A (recommended): keep Python at repo root and place the web UI in web/
-mkdir web
-git checkout web-observatory -- server.mjs package.json package-lock.json lib public data/tools.json tests docs/PYTHON_WEB_INTEGRATION.md
-Move-Item server.mjs, package.json, lib, public, data, tests web\
-
-# 5. Bring in the upgraded Textual TUI files
-git checkout web-observatory -- greatsage/code/widgets.py greatsage/code/app.py
-
-# 6. Verify BOTH suites stay intact
-.\.venv\Scripts\python.exe -m pytest            # 2,138 Python tests
-cd web; npm install; npm test                   # 32/32 web tests
-```
-
-*(Option B: if you prefer keeping the web UI at root for AI Studio sync, place
-the full Python package under `python-engine/` instead — both stay completely
-isolated with zero filename collisions in `tests/` or `data/`.)*
-
----
-
-## 3. Target runtime architecture (no simulated tools in live mode)
+## 1. Layout
 
 ```text
-Browser Observatory (public/)
-        │  same-origin HTTP / SSE + per-session token
+C:\GREATSAGE\app\
+├── greatsage\            Python engine (sole authority)
+├── config\               Python config (sage.example.yaml; sage.yaml local-only)
+├── tests\                Python test suite
+├── nightly.py            Nightly stability gate
+└── web\                  Node.js Observatory (presentation)
+    ├── server.mjs
+    ├── lib\python-bridge.mjs
+    ├── scripts\sync-tools.mjs
+    ├── data\tools.json   Generated from Python registry (31 tools)
+    ├── public\           Dashboard UI
+    └── tests\            Node test suite
+```
+
+Restore/verify from a clean checkout:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest            # full Python suite
+cd web
+npm install --no-package-lock
+npm test                                        # web suite (41 tests)
+npm run build
+npm run sync:tools                              # refresh data/tools.json from Python
+```
+
+---
+
+## 2. Runtime architecture (no simulated tools in live mode)
+
+```text
+Browser Observatory (web/public/)
+        │  same-origin HTTP + per-server token (X-GreatSage-Token)
         ▼
-Node.js Observatory Server (server.mjs, port 3000)
-  ├── Chat / provider picker / attachments / doc preview  (UI & provider features)
-  ├── Preview mode (NO backend URL): read-only sandbox + clear "DEMO STUB" banner
+Node.js Observatory Server (web/server.mjs, port 3000)
+  ├── Chat / provider picker / attachments / tool routing   (local UI & provider features)
+  ├── Preview mode (GREATSAGE_PYTHON_URL unset):
+  │     read-only sandbox + simulated tools clearly marked `simulated: true`
   └── Live mode (GREATSAGE_PYTHON_URL=http://127.0.0.1:8765):
-        forwards all state, tool, plan, task, agent, approval, memory, audit
-        requests directly to Python loopback — NEVER calls executeSimulatedTool()
+        forwards authority routes directly to Python loopback — NEVER calls
+        executeSimulatedTool(); unreachable Python → HTTP 503 fail-closed
         ▼
 Python Control Plane (`greatsage serve --port 8765`, loopback only)
   └── ToolService → SecurityPolicy → ApprovalBroker → Executor → AuditLog + SQLite
 ```
 
 ### Key boundary rules
-1. **Zero policy bypass:** Node.js never executes shell, filesystem writes,
-   GUI clicks, voice capture, or vision capture directly.
-2. **Loopback + token only:** Node forwards the per-process loopback token
-   from `greatsage serve` (`GREATSAGE_PYTHON_TOKEN` or runtime header). No CORS
-   wildcard, no remote unauthenticated bind.
-3. **Fail-closed:** If `GREATSAGE_PYTHON_URL` is configured and Python is
-   unreachable, return `503 Service Unavailable` with an honest status message
-   instead of silently falling back to `executeSimulatedTool()`.
-4. **Honest preview badge:** Only when `GREATSAGE_PYTHON_URL` is unset (cloud
-   preview / demo mode) may `executeSimulatedTool()` run — and responses keep
-   `simulated: true` visibly surfaced in the UI.
-5. **Single source of truth for tools:** Export the real registry from Python
-   (`greatsage tools list --json`) to generate/refresh `data/tools.json` so the
-   66-tool catalog and risk levels never drift.
+
+1. **Zero policy bypass.** Node.js never executes shell, filesystem writes,
+   GUI clicks, voice capture, or vision capture directly. Every tool execution
+   crosses Python `ToolService.execute`.
+2. **Loopback + token only.** `GREATSAGE_PYTHON_URL` is validated at startup;
+   non-loopback hosts, credentials, paths, queries, and hashes are refused
+   (exit 1, no fallback to preview). The bridge reads the per-process Python
+   page token from the `GET /` HTML `<meta name="greatsage-token">` tag (or
+   uses explicit `GREATSAGE_PYTHON_TOKEN`), re-reads once on HTTP 403, and
+   never logs the token.
+3. **Fail-closed.** When `GREATSAGE_PYTHON_URL` is set and Python is
+   unreachable or rejects auth, authority routes return `503` with an honest
+   error (`python_bridge_unreachable`, `python_bridge_auth`, …). There is no
+   silent fallback to simulated results.
+4. **Honest preview badge.** Only when `GREATSAGE_PYTHON_URL` is unset may
+   `executeSimulatedTool()` run; state/run/tool results carry
+   `simulated: true` and the UI shows `PREVIEW · simulated`. Live responses
+   carry `simulated: false` and the UI shows `LIVE · Python authority`.
+5. **Preview-only mutations refused in live mode.** Node-only routes return
+   `501 live_mode_unsupported` instead of touching live state:
+   - `POST /api/memories/ingest/preview|commit`
+   - `POST /api/memories/media-summary/preview|commit`
+   - `POST /api/memories/recall-preview`
+   - `POST /api/sync/import`
+6. **Single source of truth for tools.** `npm run sync:tools`
+   (`web/scripts/sync-tools.mjs`) runs Python `greatsage tools list --json` and
+   writes `web/data/tools.json`. The real registry has **31 tools**
+   (`safe: 11, low: 5, medium: 11, high: 4, critical: 0`), not 66.
 
 ---
 
-## 4. Endpoint mapping (Web Observatory → `greatsage serve`)
+## 3. Endpoint mapping (Web Observatory → `greatsage serve`)
 
-| Web UI feature | Node route | Python backend authority (`127.0.0.1:8765`) |
+The Python control plane exposes `/api/state` (not `/api/overview`) and
+`/api/activity` (not `/api/audit`). The bridge maps only real Python routes:
+
+| Web UI feature | Node route | Python endpoint (`127.0.0.1:8765`) |
 |---|---|---|
-| Health & subsystems | `GET /api/overview`, `/api/system` | `GET /api/overview`, `/api/system` |
-| Tool catalog & risk levels | `GET /api/tools` | `GET /api/tools` (`ToolRegistry`, read-only) |
-| Dynamic tool routing | `POST /api/tools/route` | Local token-trimming preview (filters Python catalog; grants no authority) |
-| Agent runs & live timeline | `POST /api/agent/run`, `GET /api/agent/...` | `AgentOrchestrator` via `ToolService.execute` |
-| Approvals queue & decisions | `GET /api/approvals`, `POST /api/approvals/:id` | `ApprovalBroker` (pending-only, one-shot, `critical` denied) |
-| Plans & tasks | `/api/plans/*`, `/api/tasks/*` | Deterministic planner + `TaskRunner` (`READY` gate) |
-| Memory (metadata-first) | `/api/memory/*` | SQLite `memory.db` (content revealed only on explicit call) |
-| Audit log & runtime logs | `GET /api/audit`, `GET /api/logs` | Append-only redacted audit log + bounded log tail |
-| Voice / Vision / Scheduler / Delegation | `/api/services/*` | Python subsystem health + explicit ASK-gated actions |
+| State / HUD / health | `GET /api/state` | `GET /api/state` |
+| Tool catalog | `GET /api/tools` | `GET /api/tools` (reshaped to Node view) |
+| System / providers | `GET /api/system` | `GET /api/system` |
+| Services health | `GET /api/services` | `GET /api/services` |
+| Agent run / timeline | `POST /api/agent`, `GET /api/state` | `AgentOrchestrator` via `ToolService.execute` |
+| Approval decide | `POST /api/approvals/:id/approve|reject` | `ApprovalBroker` (pending-only, one-shot) |
+| Run cancel | `POST /api/agent/cancel` or `/api/run/cancel` | `POST /api/run/cancel` |
+| Runs history | `GET /api/runs`, `GET /api/runs/:id` | Metadata-only `sage-agent-runs.db` |
+| Plans | `GET/POST /api/plans`, `GET /api/plans/:id`, `POST .../approve|run` | Deterministic planner + `READY` gate |
+| Tasks | `GET /api/tasks`, `GET /api/tasks/:id`, `POST .../cancel|resume` | `TaskService` |
+| Workspaces | `GET /api/workspaces`, `POST /api/workspaces/scan` | `WorkspaceService` |
+| Memory | `GET/POST /api/memories`, `GET .../:id`, `POST .../update|delete|reindex` | SQLite memory (content reveal explicit) |
+| Activity / audit | `GET /api/activity` | Append-only redacted `sage-audit.log` |
+| Runtime logs | `GET /api/logs` | Bounded `sage.log` tail |
+| Voice / scheduler / delegation | `POST /api/voice/transcribe|speak`, `POST /api/schedules/tick`, `POST /api/delegation/:id/cancel` | Existing ASK-gated/loopback services |
+| Dynamic tool routing | `POST /api/tools/route` | Local trimming preview over Python catalog (grants no authority) |
+| Traces / evolution | `GET /api/traces/summary`, `GET /api/evolution` | Derived from live Python state/tools/runs |
+
+Node-only features that stay local in live mode: chat (tool-free), provider
+picker, attachment/doc preview, `/api/tools/route`, and
+`/api/vision/validate-bounds`.
 
 ---
 
-## 5. Implementation sequence (small, verifiable steps)
+## 4. Live verification (Windows, December 30, 2026)
 
-1. **Restore branch & verify green baselines**: Run Section 2 so both the
-   Python suite and `web/` `npm test` (32/32) pass on `integrate/python-engine-web`.
-2. **Add `GREATSAGE_PYTHON_URL` proxy module** (`lib/python-bridge.mjs`):
-   forwards `/api/*` state/tool/approval/audit/memory/plan/task requests to
-   `127.0.0.1:8765` with loopback validation, timeouts, secret redaction, and
-   fail-closed `503` handling.
-3. **Gate `executeSimulatedTool()`**: Throw/refuse whenever
-   `GREATSAGE_PYTHON_URL` is set; use it only in explicit demo/container mode.
-4. **Sync `data/tools.json` from Python**: Add a one-command script
-   (`greatsage tools list --json > web/data/tools.json`) so risk levels and
-   tool IDs match the real Python registry verbatim.
-5. **Run end-to-end verification on Windows**:
-   - Start `greatsage serve --port 8765`
-   - Start Observatory with `GREATSAGE_PYTHON_URL=http://127.0.0.1:8765 npm start`
-   - Verify a `safe` read returns real host data, a `medium`/`high` tool pauses
-     for a real one-shot approval card, a `critical` tool is denied, and every
-     event lands in the real Python audit log.
+Run with `greatsage serve --port 8765 --config config/sage.yaml` and
+`GREATSAGE_PYTHON_URL=http://127.0.0.1:8765 npm start` in `web/`. To prove
+the full approval/execution pipeline offline, the verification used an
+in-process fake NIM-compatible provider on loopback (`127.0.0.1:8799`) that
+scripted real tool proposals; **no external model or network was called**.
+The provider still went through Python's real `ToolService` pipeline.
+
+Observed evidence:
+
+- `GET /api/state` → `200`, `overall=HEALTHY`, `version=0.3.0`,
+  `bridge.mode=live`, `simulated=false`, memory total 6.
+- `GET /api/tools` → `31` tools, risks `safe:11, low:5, medium:11, high:4`.
+- `GET /api/system` → real Windows host/Python 3.13.10 data, NIM provider
+  `ready`, security mode/paths present.
+- Safe run (`system.info` via real agent loop) → completed, real tool executed
+  (`AgentToolCallCompleted:system.info`), final text carried the real host
+  result.
+- High-risk run (`shell.execute` `python --version`) → paused with a pending
+  approval card (`risk_level=high`, redacted argument preview); approving once
+  executed the command and returned `Python 3.13.10`.
+- A second high-risk run was rejected → tool call failed, never executed.
+- Forbidden command (`format C:`) → denied by policy
+  (`command class forbidden: format`), never reached approval or execution.
+- `/api/runs` and `/api/runs/:id` returned persisted metadata and tool ids.
+- Every task's events (`ToolRequested`, `ToolApprovalRequested`,
+  `ToolApproved`/`ToolRejected`/`ToolDenied`, `ToolStarted`,
+  `ToolCompleted`) appeared in `C:\GREATSAGE\data\sage-audit.log`.
+- `GET /api/services`, `/api/memories`, `/api/activity` all returned live
+  Python data; memory list content stayed hidden.
+- Bridge unit/integration tests prove unreachable Python returns `503` (no
+  simulation), preview mode marks `simulated: true`, non-loopback URL refuses
+  startup, and preview-only mutations return `501` in live mode.
+
+No critical tool is registered; `critical` risk remains denied in every mode
+by Python policy (covered by Python policy tests).
+
+---
+
+## 5. Verification commands
+
+```powershell
+# Python engine
+.\.venv\Scripts\python.exe -m pytest
+.\.venv\Scripts\python.exe -m ruff check greatsage tests nightly.py
+.\.venv\Scripts\python.exe -m mypy greatsage nightly.py
+.\.venv\Scripts\python.exe -m greatsage config validate --config config\sage.yaml
+
+# Web Observatory
+cd web
+npm test          # 41 tests
+npm run build
+npm run sync:tools
+```
+
+Last verified: Python suite green, `ruff` clean, `mypy` clean (187 files),
+config valid; web `41/41` tests passed, build/lint clean.
+
+---
+
+## 6. Remaining gates (separate from integration)
+
+- **Vision-only Clash of Clans session:** not yet proven; requires operator
+  consent, warm GPU grounding, a bounded run, and cleanup/watchdog close.
+- **30 green local days:** nightly proof restarted at `1/30` on Dec 30, 2026
+  after the previous streak broke; target through Jan 28, 2027.

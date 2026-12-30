@@ -1,7 +1,7 @@
 /**
  * Dynamic tool router & context budget optimizer.
  * Keeps LLM prompt windows lean by selecting only the top matching tools per prompt
- * instead of dumping all 66 definitions into every call.
+ * instead of dumping every registered tool definition into each call.
  */
 
 const CATEGORY_HINTS = Object.freeze({
