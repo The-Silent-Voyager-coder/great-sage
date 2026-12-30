@@ -22,7 +22,10 @@ htmlcov/
 secrets/
 
 # --- Great Sage runtime ---
-data/
+/data/
+web/data/*
+!web/data/tools.json
+node_modules/
 cache/
 logs/
 runtime/

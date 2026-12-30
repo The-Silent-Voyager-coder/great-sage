@@ -1,0 +1,398 @@
+{
+  "entities": {
+    "ChatSession": {
+      "title": "ChatSession",
+      "description": "Tool-free conversation transcript owned by one authenticated user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Short conversation title.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "turns": {
+          "type": "number",
+          "description": "Count of conversation turns."
+        },
+        "messages": {
+          "type": "array",
+          "description": "Bounded list of role/content message objects (max 100)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["ownerId", "title", "turns", "messages", "createdAt", "updatedAt"]
+    },
+    "Memory": {
+      "title": "Memory",
+      "description": "Deliberate user-saved memory item (never auto-populated from chat).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["working", "long_term", "episodic", "semantic"]
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8000
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "provenance": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "confidence": {
+          "type": "number"
+        },
+        "expiresAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "sessionId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "deleted": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "type", "content", "source", "provenance", "confidence", "deleted", "createdAt", "updatedAt"]
+    },
+    "Plan": {
+      "title": "Plan",
+      "description": "Deterministic multi-step plan with risk ratings and step dependencies.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "goal": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 600
+        },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "ready", "running", "completed", "failed", "cancelled"]
+        },
+        "workspaceId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "workspaceRoot": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "taskId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "stepCount": {
+          "type": "number"
+        },
+        "steps": {
+          "type": "array",
+          "description": "Ordered bounded plan steps (max 25)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "goal", "status", "stepCount", "steps", "createdAt", "updatedAt"]
+    },
+    "Task": {
+      "title": "Task",
+      "description": "Execution state of an approved plan running through the security pipeline.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "planId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "goal": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 600
+        },
+        "state": {
+          "type": "string",
+          "enum": ["pending", "running", "paused", "completed", "failed", "cancelled", "timed_out"]
+        },
+        "currentStep": {
+          "type": "number"
+        },
+        "totalSteps": {
+          "type": "number"
+        },
+        "completedSteps": {
+          "type": "number"
+        },
+        "failedSteps": {
+          "type": "number"
+        },
+        "error": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "stepResults": {
+          "type": "array",
+          "description": "Bounded per-step execution results (max 25)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "planId", "goal", "state", "currentStep", "totalSteps", "completedSteps", "failedSteps", "stepResults", "createdAt", "updatedAt"]
+    },
+    "AgentRun": {
+      "title": "AgentRun",
+      "description": "Metadata-only summary of a bounded agent run (no prompts or outputs).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "taskId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "state": {
+          "type": "string",
+          "enum": ["pending", "running", "completed", "failed", "cancelled", "timed_out", "limit_reached"]
+        },
+        "provider": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "steps": {
+          "type": "number"
+        },
+        "toolCalls": {
+          "type": "number"
+        },
+        "failedToolCalls": {
+          "type": "number"
+        },
+        "durationMs": {
+          "type": "number"
+        },
+        "promptTokens": {
+          "type": "number"
+        },
+        "completionTokens": {
+          "type": "number"
+        },
+        "totalTokens": {
+          "type": "number"
+        },
+        "toolIds": {
+          "type": "array",
+          "description": "Bounded ordered tool ids invoked (max 50)."
+        },
+        "contentLength": {
+          "type": "number"
+        },
+        "promptLength": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "taskId", "state", "provider", "model", "steps", "toolCalls", "failedToolCalls", "durationMs", "toolIds", "createdAt", "updatedAt"]
+    },
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Metadata snapshot of a scanned workspace directory.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "root": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "projectType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "entryPoints": {
+          "type": "number"
+        },
+        "totalFiles": {
+          "type": "number"
+        },
+        "totalDirs": {
+          "type": "number"
+        },
+        "scannedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "name", "root", "projectType", "entryPoints", "totalFiles", "totalDirs", "scannedAt", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Append-only redacted security and control-plane event entry.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "event": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "decision": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "riskLevel": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "toolId": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "event", "source", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/chatSessions/{sessionId}": {
+      "schema": { "$ref": "ChatSession" },
+      "description": "Private tool-free conversation transcripts owned by userId."
+    },
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": { "$ref": "Memory" },
+      "description": "Private deliberate memory items owned by userId."
+    },
+    "/users/{userId}/plans/{planId}": {
+      "schema": { "$ref": "Plan" },
+      "description": "Private deterministic plans owned by userId."
+    },
+    "/users/{userId}/tasks/{taskId}": {
+      "schema": { "$ref": "Task" },
+      "description": "Private plan execution tasks owned by userId."
+    },
+    "/users/{userId}/agentRuns/{runId}": {
+      "schema": { "$ref": "AgentRun" },
+      "description": "Private metadata-only agent run history owned by userId."
+    },
+    "/users/{userId}/workspaces/{workspaceId}": {
+      "schema": { "$ref": "Workspace" },
+      "description": "Private scanned workspace summaries owned by userId."
+    },
+    "/users/{userId}/auditLog/{entryId}": {
+      "schema": { "$ref": "AuditLog" },
+      "description": "Private append-only redacted audit log owned by userId."
+    }
+  }
+}

@@ -1,0 +1,3671 @@
+﻿===== __init__.py =====
+"""Interactive code terminal package (``greatsage code``).
+
+The terminal is a presentation layer over the existing controlled delegation
+system: it stores local session history, collects one-shot approvals through
+the Phase 4 ApprovalBroker, and never calls an executor tool directly. The
+full-screen Textual app (``app.py``/``widgets.py``) and the line-oriented
+fallback share ``CodeTerminal`` and the same security pipeline.
+"""
+
+from greatsage.code.terminal import CodeTerminal
+
+__all__ = ["CodeTerminal"]
+===== app.py =====
+"""Full-screen Textual UI for the interactive code terminal.
+
+The app is a presentation layer over the existing :class:`CodeTerminal`
+(delegation, security policy, approvals, and local session history already live
+there). A worker thread runs the terminal loop; this app marshals its
+structured view events into native widgets, shows one-shot permission gates as
+modals, and sends submitted lines back to the terminal. It adds no input
+parser, tool path, or approval authority of its own.
+
+Interactive terminals get this UI by default. ``--plain``, ``--no-color``,
+``NO_COLOR``, ``TERM=dumb``, and non-TTY streams keep the line-oriented mode;
+``greatsage code`` falls back to plain mode if Textual is unavailable.
+"""
+
+from __future__ import annotations
+
+import logging
+import queue
+import threading
+import time
+from collections.abc import Callable, Iterable
+from pathlib import Path
+from typing import Any
+
+from rich.text import Text
+from textual.app import App, ComposeResult, SystemCommand
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.screen import Screen
+from textual.theme import Theme
+from textual.timer import Timer
+from textual.widgets import ContentSwitcher, Input, Static
+
+from greatsage.agent.approval_broker import PendingApproval
+from greatsage.code.terminal import CodeTerminal
+from greatsage.code.theme import clean_terminal_text
+from greatsage.code.widgets import (
+    AMBER,
+    FAINT,
+    GOLD,
+    HOME_EXAMPLES,
+    MUTED,
+    SAGE,
+    TEXT,
+    ApprovalScreen,
+    AssistantMessage,
+    ExamplePrompt,
+    NoticeLine,
+    PanelBlock,
+    ProgressLine,
+    RawBlock,
+    ResultLine,
+    SageInput,
+    UserMessage,
+    WorkingLine,
+    logo_text,
+)
+from greatsage.delegation.models import DelegationResult
+
+log = logging.getLogger("greatsage.code.app")
+
+SAGE_THEME = Theme(
+    name="sage-observatory",
+    primary="#8fce9a",
+    secondary="#e6b566",
+    accent="#e6b566",
+    foreground="#e8ece7",
+    background="#0a0c0a",
+    surface="#111511",
+    panel="#141814",
+    success="#8fce9a",
+    warning="#f5a742",
+    error="#ef6c6c",
+    dark=True,
+)
+
+_PALETTE_COMMANDS: tuple[tuple[str, str, str], ...] = (
+    ("Code: help", "List the code-terminal slash commands", "/help"),
+    ("Code: status", "Show session, provider, model, limits, and history state", "/status"),
+    ("Code: new session", "Start a new local coding session", "/new"),
+    ("Code: saved sessions", "List local saved sessions", "/sessions"),
+    ("Code: last diff", "Show the last delegated diff", "/diff"),
+    ("Code: providers", "Show delegation providers", "/provider"),
+    ("Code: model", "Show or switch the model selector", "/model"),
+    ("Code: workspace", "Show the workspace and path limits", "/workspace"),
+)
+
+APP_CSS = """
+Screen {
+    background: #0a0c0a;
+    color: #e8ece7;
+}
+#topbar {
+    height: 1;
+    background: #101410;
+    padding: 0 1;
+}
+#brand {
+    width: 1fr;
+    height: 1;
+    content-align: left middle;
+}
+#status {
+    width: auto;
+    height: 1;
+    content-align: right middle;
+}
+#switcher {
+    height: 1fr;
+}
+#home {
+    height: 1fr;
+    align: center middle;
+    padding: 1 2;
+}
+#home-inner {
+    width: 100%;
+    max-width: 100%;
+    height: auto;
+    align-horizontal: center;
+}
+#logo {
+    width: 100%;
+    height: auto;
+    text-align: center;
+}
+#subtitle {
+    width: 100%;
+    height: auto;
+    text-align: center;
+    margin-top: 1;
+}
+#tagline {
+    width: 100%;
+    height: auto;
+    text-align: center;
+    margin-top: 1;
+}
+#try-label {
+    width: 100%;
+    height: auto;
+    text-align: center;
+    margin-top: 2;
+}
+#examples {
+    width: 100%;
+    height: auto;
+    align-horizontal: center;
+}
+.example {
+    width: auto;
+    max-width: 100%;
+    height: 1;
+    padding: 0 1;
+    background: transparent;
+    color: #cfd6cf;
+}
+.example:hover {
+    background: #141814;
+    color: #e8ece7;
+}
+#transcript {
+    height: 1fr;
+    padding: 1 3;
+    background: #0a0c0a;
+    align-horizontal: center;
+}
+.transcript-item {
+    width: 100%;
+    max-width: 112;
+    height: auto;
+}
+.user-message {
+    width: auto;
+    max-width: 92%;
+    background: #141814;
+    border-left: thick #e6b566;
+    padding: 0 2;
+    margin: 1 0 0 0;
+    color: #e8ece7;
+}
+.assistant-message {
+    margin: 1 0 0 0;
+    padding: 0 1;
+    background: transparent;
+    color: #e8ece7;
+}
+.notice, .progress, .result, .raw-line {
+    margin: 0;
+    padding: 0 1;
+}
+.result {
+    margin-top: 1;
+}
+.working-line {
+    height: 1;
+    margin: 1 0 0 0;
+    padding: 0 1;
+}
+.panel {
+    margin: 1 0 0 0;
+    padding: 0 1;
+    background: #0d110d;
+    border: round #2a332a;
+}
+.panel.tone-gold {
+    border: round #e6b566;
+}
+.panel.tone-sage {
+    border: round #8fce9a;
+}
+.panel.tone-warn {
+    border: round #f5a742;
+}
+.panel.tone-danger {
+    border: round #ef6c6c;
+}
+#composer {
+    height: auto;
+    min-height: 3;
+    background: #111511;
+    border-left: thick #8fce9a;
+    padding: 0 1;
+}
+#composer.busy {
+    border-left: thick #e6b566;
+}
+#prompt {
+    height: 1;
+    background: #111511;
+    border: none;
+    padding: 0 1;
+    color: #e8ece7;
+}
+#prompt:focus {
+    background: #111511;
+    border: none;
+}
+#prompt-meta {
+    height: 1;
+    background: #111511;
+    padding: 0 1;
+    color: #8a948a;
+}
+#bottom {
+    height: 1;
+    background: #0d100d;
+    padding: 0 1;
+}
+#hint {
+    width: 1fr;
+    height: 1;
+}
+#gate {
+    width: auto;
+    height: 1;
+}
+ApprovalScreen {
+    align: center middle;
+    background: #000000 72%;
+}
+#approval-card {
+    width: 72;
+    max-width: 94%;
+    height: auto;
+    max-height: 90%;
+    background: #141814;
+    border: round #e6b566;
+    padding: 1 2;
+}
+#approval-card.risk-high {
+    border: round #ef6c6c;
+}
+#approval-title {
+    height: auto;
+    color: #e6b566;
+}
+#approval-card.risk-high #approval-title {
+    color: #ef6c6c;
+}
+.approval-sub {
+    height: auto;
+    margin-bottom: 1;
+}
+.approval-row {
+    height: auto;
+}
+.approval-label {
+    width: 10;
+    height: auto;
+    color: #6f7a6f;
+}
+.approval-value {
+    width: 1fr;
+    height: auto;
+}
+.approval-warning {
+    height: auto;
+    margin-top: 1;
+}
+#approval-buttons {
+    height: auto;
+    margin-top: 1;
+    align-horizontal: right;
+}
+#approval-buttons Button {
+    min-width: 0;
+    height: 1;
+    margin-left: 1;
+    padding: 0 1;
+    border: none;
+    background: #1c241c;
+    color: #e8ece7;
+}
+#approval-buttons Button:hover {
+    background: #263126;
+}
+#approval-approve {
+    background: #e6b566;
+    color: #141814;
+    text-style: bold;
+}
+#approval-approve:hover {
+    background: #f0c67a;
+}
+.approval-hint {
+    height: auto;
+    margin-top: 1;
+}
+"""
+
+_PLACEHOLDER_READY = "Ask Sage to build, fix, or explainâ€¦"
+_PLACEHOLDER_BUSY = "Sage is working â€” Ctrl+C to cancel"
+
+
+def _display_path(value: str) -> str:
+    """Abbreviate the user's home directory in a workspace path."""
+    try:
+        home = str(Path.home())
+    except Exception:  # pragma: no cover - defensive for exotic platforms
+        return value
+    if home and value.lower().startswith(home.lower()):
+        return "~" + value[len(home) :]
+    return value
+
+
+def _shorten_plain(text: str, width: int) -> str:
+    if width <= 0:
+        return ""
+    cleaned = clean_terminal_text(text).replace("\n", " ").replace("\r", " ")
+    if len(cleaned) <= width:
+        return cleaned
+    if width == 1:
+        return cleaned[:1]
+    return cleaned[: width - 1] + "â€¦"
+
+
+class TextualCodeView:
+    """Thread-safe ``CodeView`` that marshals terminal events onto the UI."""
+
+    def __init__(self, app: SageCodeApp) -> None:
+        self._app = app
+
+    def _call(self, method: Callable[..., None], *args: Any) -> None:
+        if self._app.quitting:
+            return
+        try:
+            self._app.call_from_thread(method, *args)
+        except Exception:
+            log.debug("code TUI dropped a late UI update", exc_info=True)
+
+    def message(self, role: str, content: str) -> None:
+        self._call(self._app.ui_message, role, content)
+
+    def clear(self) -> None:
+        self._call(self._app.ui_clear)
+
+    def notice(self, text: str, tone: str = "muted") -> None:
+        self._call(self._app.ui_notice, text, tone)
+
+    def panel(self, title: str, lines: list[str], tone: str = "gold") -> None:
+        self._call(self._app.ui_panel, title, list(lines), tone)
+
+    def error(self, title: str, text: str) -> None:
+        self._call(self._app.ui_error, title, text)
+
+    def working(self) -> None:
+        self._call(self._app.ui_working)
+
+    def progress(self, text: str) -> None:
+        self._call(self._app.ui_progress, text)
+
+    def result(self, result: DelegationResult) -> None:
+        self._call(self._app.ui_result, result)
+
+    def approval(self, pending: PendingApproval) -> str:
+        app = self._app
+        if app.quitting:
+            raise KeyboardInterrupt
+        outcome: dict[str, bool] = {"approved": False}
+        done = threading.Event()
+
+        def on_dismiss(value: bool | None) -> None:
+            outcome["approved"] = bool(value)
+            done.set()
+
+        def show() -> None:
+            app.push_screen(ApprovalScreen(pending), on_dismiss)
+
+        try:
+            app.call_from_thread(show)
+        except Exception as exc:
+            raise KeyboardInterrupt from exc
+        while not done.wait(0.1):
+            if app.quitting or not app.is_running:
+                raise KeyboardInterrupt
+        return "y" if outcome["approved"] else "n"
+
+
+class SageCodeApp(App[int]):
+    """Full-screen Observatory coding terminal over ``CodeTerminal``."""
+
+    TITLE = "Great Sage Â· Code Observatory"
+    CSS = APP_CSS
+    BINDINGS = [
+        Binding("ctrl+c", "cancel_or_quit", "Cancel / quit", show=False, priority=True),
+    ]
+
+    def __init__(
+        self,
+        runtime: Any,
+        *,
+        workspace: str | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+        resume: str | None = None,
+        color: bool = True,
+    ) -> None:
+        super().__init__()
+        self.register_theme(SAGE_THEME)
+        self.theme = SAGE_THEME.name
+        self._runtime = runtime
+        self._busy = False
+        self._busy_since: float | None = None
+        self._cancelling = False
+        self._quitting = False
+        self._fresh_home = False
+        self._follow = True
+        self._wide_logo: bool | None = None
+        self._working: WorkingLine | None = None
+        self._history: list[str] = []
+        self._history_index = 0
+        self._input_queue: queue.Queue[str | None] = queue.Queue()
+        self._terminal_thread: threading.Thread | None = None
+        self._terminal_error: BaseException | None = None
+        self._snapshot: dict[str, str] = {}
+        self._timer: Timer | None = None
+        self._force_timer: Timer | None = None
+        self._view = TextualCodeView(self)
+        self._terminal = CodeTerminal(
+            runtime,
+            workspace=workspace,
+            provider=provider,
+            model=model,
+            resume=resume,
+            color=color,
+            input_func=self._ask_from_worker,
+            output_func=self._fallback_output,
+            store=None,
+            view=self._view,
+        )
+
+    # --- public surface for the CLI/tests --------------------------------
+
+    @property
+    def terminal(self) -> CodeTerminal:
+        return self._terminal
+
+    @property
+    def terminal_error(self) -> BaseException | None:
+        return self._terminal_error
+
+    @property
+    def quitting(self) -> bool:
+        return self._quitting
+
+    def shutdown_worker(self) -> None:
+        """Ensure the terminal worker stops and its session store closes."""
+        self._quitting = True
+        if self._timer is not None:
+            try:
+                self._timer.stop()
+            except Exception:
+                pass
+        self._input_queue.put(None)
+        self._terminal.request_cancel()
+        thread = self._terminal_thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=3.0)
+
+    # --- layout ----------------------------------------------------------
+
+    def compose(self) -> ComposeResult:
+        with Horizontal(id="topbar"):
+            yield Static(id="brand", markup=False)
+            yield Static(id="status", markup=False)
+        with ContentSwitcher(initial="home", id="switcher"):
+            with Vertical(id="home"):
+                with Vertical(id="home-inner"):
+                    yield Static(logo_text(True), id="logo", markup=False)
+                    yield Static(
+                        Text("C O D E   O B S E R V A T O R Y", style=f"bold {GOLD}"),
+                        id="subtitle",
+                        markup=False,
+                    )
+                    yield Static(
+                        Text(
+                            "Local-first coding. Every action is checked by policy before it runs.",
+                            style=MUTED,
+                        ),
+                        id="tagline",
+                        markup=False,
+                    )
+                    yield Static(
+                        Text("Try asking", style=FAINT),
+                        id="try-label",
+                        markup=False,
+                    )
+                    with Vertical(id="examples"):
+                        for example in HOME_EXAMPLES:
+                            yield ExamplePrompt(example)
+            with VerticalScroll(id="transcript"):
+                pass
+        with Vertical(id="composer"):
+            yield SageInput(placeholder=_PLACEHOLDER_READY, id="prompt")
+            yield Static(id="prompt-meta", markup=False)
+        with Horizontal(id="bottom"):
+            yield Static(id="hint", markup=False)
+            yield Static(Text("policy gates active", style=FAINT), id="gate", markup=False)
+
+    def on_mount(self) -> None:
+        self._snapshot = self._terminal.status_snapshot()
+        self._update_logo()
+        self._update_header()
+        self._update_composer_meta()
+        self._update_hint()
+        self._set_input_enabled(False)
+        self._timer = self.set_interval(0.5, self._tick)
+        self._terminal_thread = threading.Thread(
+            target=self._run_terminal,
+            name="greatsage-code-terminal",
+            daemon=True,
+        )
+        self._terminal_thread.start()
+
+    # --- worker bridge ---------------------------------------------------
+
+    def _run_terminal(self) -> None:
+        try:
+            self._terminal.run()
+        except BaseException as exc:
+            self._terminal_error = exc
+        finally:
+            try:
+                self.call_from_thread(self._terminal_finished)
+            except Exception:
+                pass
+
+    def _terminal_finished(self) -> None:
+        self._quitting = True
+        if self._timer is not None:
+            try:
+                self._timer.stop()
+            except Exception:
+                pass
+        self._stop_working()
+        self.exit()
+
+    def _ask_from_worker(self, prompt: str) -> str:
+        if self._quitting:
+            raise EOFError
+        try:
+            self.call_from_thread(self._prompt_ready)
+        except Exception as exc:
+            raise EOFError from exc
+        line = self._input_queue.get()
+        if line is None:
+            raise EOFError
+        return line
+
+    def _fallback_output(self, text: str) -> None:
+        if not self._quitting:
+            self._view._call(self._fallback_ui, text)
+
+    def _fallback_ui(self, text: str) -> None:
+        if self._quitting:
+            return
+        self._fresh_home = False
+        self._switch_chat()
+        self._mount_widget(RawBlock(text))
+
+    # --- structured view methods (UI thread) -----------------------------
+
+    def ui_message(self, role: str, content: str) -> None:
+        if self._quitting:
+            return
+        self._fresh_home = False
+        self._switch_chat()
+        widget: Any
+        if role == "assistant":
+            widget = AssistantMessage(content)
+        elif role == "user":
+            widget = UserMessage(content)
+        else:
+            widget = NoticeLine(content, "warn" if role == "notice" else "muted")
+        self._mount_widget(widget)
+
+    def ui_clear(self) -> None:
+        if self._quitting:
+            return
+        self._stop_working()
+        transcript = self.query_one("#transcript", VerticalScroll)
+        for child in list(transcript.children):
+            child.remove()
+        self._follow = True
+        self._fresh_home = True
+        self._switch_home()
+
+    def ui_notice(self, text: str, tone: str = "muted") -> None:
+        if self._quitting:
+            return
+        if self._fresh_home:
+            self._fresh_home = False
+            severity: Any = "information"
+            if tone in ("warn", "gold"):
+                severity = "warning"
+            elif tone == "danger":
+                severity = "error"
+            self.notify(
+                clean_terminal_text(text),
+                timeout=4,
+                severity=severity,
+                markup=False,
+            )
+            return
+        self._switch_chat()
+        self._mount_widget(NoticeLine(text, tone))
+
+    def ui_panel(self, title: str, lines: list[str], tone: str = "gold") -> None:
+        if self._quitting:
+            return
+        self._fresh_home = False
+        self._switch_chat()
+        self._mount_widget(PanelBlock(title, lines, tone))
+
+    def ui_error(self, title: str, text: str) -> None:
+        if self._quitting:
+            return
+        self._fresh_home = False
+        self._switch_chat()
+        self._mount_widget(PanelBlock(title, text.splitlines() or [text], "danger"))
+
+    def ui_working(self) -> None:
+        if self._quitting:
+            return
+        self._fresh_home = False
+        self._switch_chat()
+        self._stop_working()
+        working = WorkingLine()
+        self._working = working
+        self._mount_widget(working)
+
+    def ui_progress(self, text: str) -> None:
+        if self._quitting:
+            return
+        cleaned = " ".join(clean_terminal_text(text).split())
+        if not cleaned:
+            return
+        self._switch_chat()
+        self._mount_widget(ProgressLine(cleaned))
+
+    def ui_result(self, result: DelegationResult) -> None:
+        if self._quitting:
+            return
+        self._stop_working()
+        self._switch_chat()
+        self._mount_widget(ResultLine(result))
+
+    # --- transcript plumbing ---------------------------------------------
+
+    def _switch_chat(self) -> bool:
+        switcher = self.query_one("#switcher", ContentSwitcher)
+        if switcher.current == "transcript":
+            return False
+        switcher.current = "transcript"
+        return True
+
+    def _switch_home(self) -> None:
+        switcher = self.query_one("#switcher", ContentSwitcher)
+        switcher.current = "home"
+
+    def _mount_widget(self, widget: Any, *, force_scroll: bool = False) -> None:
+        transcript = self.query_one("#transcript", VerticalScroll)
+        switched = self._switch_chat()
+        follow = (
+            force_scroll
+            or switched
+            or transcript.is_vertical_scroll_end
+            or transcript.max_scroll_y <= 0
+        )
+        transcript.mount(widget)
+        self._follow = follow
+        if follow:
+            self.call_after_refresh(self.scroll_to_end)
+            self.set_timer(0.06, self.scroll_to_end)
+
+    def scroll_to_end(self) -> None:
+        if self._quitting or not self._follow:
+            return
+        try:
+            transcript = self.query_one("#transcript", VerticalScroll)
+            transcript.scroll_end(animate=False)
+        except Exception:
+            return
+
+    def _stop_working(self) -> None:
+        working = self._working
+        self._working = None
+        if working is None:
+            return
+        working.stop()
+        try:
+            working.remove()
+        except Exception:
+            pass
+
+    # --- submission / history --------------------------------------------
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        event.stop()
+        if self._busy or self._quitting:
+            return
+        line = event.value.strip()
+        if not line:
+            return
+        prompt = self.query_one("#prompt", SageInput)
+        prompt.value = ""
+        self._submit_line(line)
+
+    def _submit_line(self, line: str) -> None:
+        if self._busy or self._quitting:
+            return
+        self._history.append(line)
+        self._history_index = len(self._history)
+        if not line.startswith("/"):
+            self._fresh_home = False
+            self._switch_chat()
+            self._mount_widget(UserMessage(line), force_scroll=True)
+        self._busy = True
+        self._busy_since = time.monotonic()
+        self._cancelling = False
+        self._set_input_enabled(False)
+        self._update_header()
+        self._update_hint()
+        self._input_queue.put(line)
+
+    def history_previous(self, widget: Any) -> None:
+        if not self._history:
+            return
+        if self._history_index > len(self._history):
+            self._history_index = len(self._history)
+        self._history_index = max(0, self._history_index - 1)
+        widget.value = self._history[self._history_index]
+        widget.cursor_position = len(widget.value)
+
+    def history_next(self, widget: Any) -> None:
+        if not self._history:
+            return
+        if self._history_index < len(self._history) - 1:
+            self._history_index += 1
+            widget.value = self._history[self._history_index]
+            widget.cursor_position = len(widget.value)
+        else:
+            self._history_index = len(self._history)
+            widget.value = ""
+
+    def on_example_prompt_selected(self, message: ExamplePrompt.Selected) -> None:
+        if self._busy or self._quitting:
+            return
+        prompt = self.query_one("#prompt", SageInput)
+        prompt.value = message.prompt
+        prompt.cursor_position = len(message.prompt)
+        prompt.focus()
+
+    # --- prompt-ready / status -------------------------------------------
+
+    def _prompt_ready(self) -> None:
+        if self._quitting:
+            return
+        self._busy = False
+        self._busy_since = None
+        self._cancelling = False
+        self._stop_working()
+        self._refresh_ui()
+        self._set_input_enabled(True)
+
+    def _refresh_ui(self) -> None:
+        self._snapshot = self._terminal.status_snapshot()
+        self._update_header()
+        self._update_composer_meta()
+        self._update_hint()
+
+    def _tick(self) -> None:
+        if self._quitting:
+            return
+        self._update_logo()
+        self._refresh_ui()
+
+    def _update_logo(self) -> None:
+        wide = int(self.size.width or 80) >= 62
+        if wide == self._wide_logo:
+            return
+        self._wide_logo = wide
+        self.query_one("#logo", Static).update(logo_text(wide))
+
+    def _update_header(self) -> None:
+        snapshot = self._snapshot or self._terminal.status_snapshot()
+        width = max(40, int(self.size.width or 80))
+        status = Text()
+        if self._quitting:
+            status.append("â—‹ closing", style=f"bold {FAINT}")
+        elif self._busy:
+            elapsed = int(
+                max(0.0, time.monotonic() - (self._busy_since or time.monotonic()))
+            )
+            if self._cancelling:
+                status.append("â—‡ cancellingâ€¦", style=f"bold {AMBER}")
+            else:
+                status.append(f"â—‡ working {elapsed}s", style=f"bold {AMBER}")
+        else:
+            state = snapshot.get("provider_state") or "unknown"
+            color = SAGE if state == "ready" else AMBER
+            status.append(f"â— {state}", style=f"bold {color}")
+        if width >= 64:
+            status.append(f"  {snapshot.get('session', '')}", style=FAINT)
+
+        brand = Text()
+        brand.append("âœ¦ ", style=f"bold {GOLD}")
+        brand.append("GREAT SAGE", style=f"bold {SAGE}")
+        brand.append("  # ", style=f"bold {SAGE}")
+        workspace = snapshot.get("workspace", "")
+        name = (
+            (Path(workspace).name or workspace) if workspace else "(no workspace)"
+        )
+        display = _display_path(workspace) if workspace else ""
+        available = max(12, width - len(status.plain) - 2)
+        base_len = len(brand.plain)
+        full_len = base_len + len(name)
+        if display and display != name:
+            full_len += len(display) + 2
+        if full_len <= available:
+            brand.append(name, style=f"bold {TEXT}")
+            if display and display != name:
+                brand.append("  " + display, style=FAINT)
+        elif base_len + len(name) <= available:
+            brand.append(name, style=f"bold {TEXT}")
+        else:
+            brand.append(
+                _shorten_plain(name, max(4, available - base_len)),
+                style=f"bold {TEXT}",
+            )
+        self.query_one("#brand", Static).update(brand)
+        self.query_one("#status", Static).update(status)
+
+    def _update_composer_meta(self) -> None:
+        snapshot = self._snapshot or self._terminal.status_snapshot()
+        width = max(40, int(self.size.width or 80))
+        provider = snapshot.get("provider", "provider")
+        state = snapshot.get("provider_state", "unknown")
+        model = snapshot.get("model", "(provider default)")
+        prefix_len = len("Sage") + 2 + len(provider) + 3 + len(state) + 8
+        allowed = max(8, width - 4 - prefix_len)
+        meta = Text()
+        meta.append("Sage", style=f"bold {SAGE}")
+        meta.append(f"  {provider} Â· {state}", style=MUTED)
+        meta.append("   model ", style=FAINT)
+        meta.append(
+            _shorten_plain(model, allowed),
+            style=TEXT if model != "(provider default)" else MUTED,
+        )
+        self.query_one("#prompt-meta", Static).update(meta)
+
+    def _update_hint(self) -> None:
+        hint = Text()
+        if self._busy:
+            if self._cancelling:
+                hint.append("Cancelling â€” waiting for OpenCodeâ€¦", style=AMBER)
+            else:
+                hint.append("Sage is working", style=AMBER)
+                hint.append("  Â·  Ctrl+C cancel", style=MUTED)
+        else:
+            hint.append("/help", style=TEXT)
+            hint.append(" commands  Â·  ", style=FAINT)
+            hint.append("Ctrl+P", style=TEXT)
+            hint.append(" palette  Â·  ", style=FAINT)
+            hint.append("Enter", style=TEXT)
+            hint.append(" send", style=FAINT)
+        self.query_one("#hint", Static).update(hint)
+
+    def _set_input_enabled(self, enabled: bool) -> None:
+        prompt = self.query_one("#prompt", SageInput)
+        composer = self.query_one("#composer", Vertical)
+        prompt.disabled = not enabled
+        prompt.placeholder = _PLACEHOLDER_READY if enabled else _PLACEHOLDER_BUSY
+        if enabled:
+            composer.remove_class("busy")
+            prompt.focus()
+        else:
+            composer.add_class("busy")
+
+    # --- cancellation / quit ---------------------------------------------
+
+    def action_cancel_or_quit(self) -> None:
+        screen = self.screen
+        if isinstance(screen, ApprovalScreen):
+            self._cancelling = True
+            self._terminal.request_cancel()
+            screen.dismiss(False)
+            return
+        if self._copy_selection(screen):
+            return
+        if self._busy:
+            self._cancelling = True
+            self._terminal.request_cancel()
+            self._update_header()
+            self._update_hint()
+            return
+        self._begin_quit()
+
+    def _copy_selection(self, screen: Screen) -> int:
+        """Copy selected transcript or prompt text; return characters copied."""
+        selected = ""
+        try:
+            selected = screen.get_selected_text() or ""
+        except Exception:
+            selected = ""
+        if selected:
+            # Clear the highlight so the next Ctrl+C cancels or quits.
+            try:
+                screen.clear_selection()
+            except Exception:
+                pass
+        else:
+            candidate = getattr(self.focused, "selected_text", None)
+            if isinstance(candidate, str):
+                selected = candidate
+        if not selected:
+            return 0
+        self.copy_to_clipboard(selected)
+        message = f"Copied {len(selected)} character(s)"
+        if self._busy:
+            message += " Â· Ctrl+C again to cancel"
+        self.notify(message, timeout=2, markup=False)
+        return len(selected)
+
+    async def action_quit(self) -> None:
+        self._begin_quit()
+
+    def _begin_quit(self) -> None:
+        if self._quitting:
+            return
+        self._quitting = True
+        self._terminal.request_cancel()
+        self._input_queue.put(None)
+        screen = self.screen
+        if isinstance(screen, ApprovalScreen):
+            screen.dismiss(False)
+        if self._timer is not None:
+            try:
+                self._timer.stop()
+            except Exception:
+                pass
+        thread = self._terminal_thread
+        if thread is None or not thread.is_alive():
+            self.exit()
+            return
+        self._force_timer = self.set_timer(3.0, self._force_exit)
+
+    def _force_exit(self) -> None:
+        self.exit()
+
+    # --- command palette -------------------------------------------------
+
+    def get_system_commands(self, screen: Screen) -> Iterable[SystemCommand]:
+        yield from super().get_system_commands(screen)
+        for title, help_text, command in _PALETTE_COMMANDS:
+            yield SystemCommand(
+                title,
+                help_text,
+                lambda command=command: self._run_palette_command(command),
+            )
+
+    def _run_palette_command(self, command: str) -> None:
+        if self._busy or self._quitting:
+            return
+        self._submit_line(command)
+
+
+def run_code_tui(
+    runtime: Any,
+    *,
+    workspace: str | None = None,
+    provider: str | None = None,
+    model: str | None = None,
+    resume: str | None = None,
+    color: bool = True,
+) -> int:
+    """Run the full-screen Textual code UI and restore the terminal after."""
+    app = SageCodeApp(
+        runtime,
+        workspace=workspace,
+        provider=provider,
+        model=model,
+        resume=resume,
+        color=color,
+    )
+    try:
+        app.run()
+    finally:
+        app.shutdown_worker()
+    if app.terminal_error is not None:
+        raise app.terminal_error
+    print(app.terminal.farewell_text())
+    return 0
+===== cli.py =====
+"""CLI wiring for ``greatsage code``."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+from typing import Any
+
+from greatsage.code.terminal import CodeTerminal
+from greatsage.code.theme import enable_virtual_terminal, should_use_color
+from greatsage.code.validation import (
+    normalize_model_selector,
+    normalize_provider_name,
+    normalize_session_id,
+    resolve_workspace,
+)
+from greatsage.configuration.loader import load_config
+from greatsage.core.runtime import Runtime
+from greatsage.exceptions import (
+    CodeSessionError,
+    CodeValidationError,
+    ConfigurationError,
+    SageError,
+)
+
+_EXIT_OK = 0
+_EXIT_FAILURE = 1
+_EXIT_INVALID = 2
+
+
+def _use_fullscreen(args: Any) -> bool:
+    """Full-screen TUI only for an interactive, colored, ANSI terminal."""
+    if bool(getattr(args, "plain", False)) or bool(getattr(args, "no_color", False)):
+        return False
+    if os.environ.get("TERM", "").lower() == "dumb":
+        return False
+    if os.environ.get("NO_COLOR"):
+        return False
+    try:
+        return bool(sys.stdin.isatty() and sys.stdout.isatty())
+    except Exception:
+        return False
+
+
+def _validate_args(args: Any) -> None:
+    resolve_workspace(getattr(args, "workspace", None))
+    normalize_model_selector(getattr(args, "model", None))
+    provider = getattr(args, "provider", None)
+    if provider is not None and str(provider).strip():
+        normalize_provider_name(provider)
+    resume = getattr(args, "resume", None)
+    if resume is not None and str(resume).strip():
+        normalize_session_id(resume)
+
+
+def run_code_command(args: Any) -> int:
+    """Start the runtime, run the interactive code terminal, and stop cleanly."""
+    try:
+        _validate_args(args)
+    except CodeValidationError as exc:
+        print(f"greatsage code: {exc}", file=sys.stderr)
+        return _EXIT_INVALID
+
+    try:
+        loaded = load_config(getattr(args, "config", None))
+        runtime = Runtime(loaded.config)
+        asyncio.run(runtime.start())
+    except ConfigurationError as exc:
+        print(str(exc), file=sys.stderr)
+        return _EXIT_INVALID
+    except SageError as exc:
+        print(f"greatsage code: runtime startup failed: {exc}", file=sys.stderr)
+        return _EXIT_FAILURE
+
+    color = should_use_color(
+        sys.stdout, no_color=bool(getattr(args, "no_color", False))
+    )
+    if color:
+        enable_virtual_terminal(sys.stdout)
+
+    try:
+        if _use_fullscreen(args):
+            try:
+                from greatsage.code.app import run_code_tui
+            except Exception as exc:  # pragma: no cover - dependency missing
+                print(
+                    "greatsage code: full-screen TUI unavailable "
+                    f"({exc}); using plain mode.",
+                    file=sys.stderr,
+                )
+            else:
+                return run_code_tui(
+                    runtime,
+                    workspace=getattr(args, "workspace", None),
+                    provider=getattr(args, "provider", None),
+                    model=getattr(args, "model", None),
+                    resume=getattr(args, "resume", None),
+                    color=color,
+                )
+        terminal = CodeTerminal(
+            runtime,
+            workspace=getattr(args, "workspace", None),
+            provider=getattr(args, "provider", None),
+            model=getattr(args, "model", None),
+            resume=getattr(args, "resume", None),
+            color=color,
+            store=None,
+        )
+        return terminal.run()
+    except CodeValidationError as exc:
+        print(f"greatsage code: {exc}", file=sys.stderr)
+        return _EXIT_INVALID
+    except CodeSessionError as exc:
+        print(f"greatsage code: {exc}", file=sys.stderr)
+        return _EXIT_FAILURE
+    except KeyboardInterrupt:
+        print("\ngreatsage code: interrupted", file=sys.stderr)
+        return _EXIT_OK
+    finally:
+        try:
+            asyncio.run(runtime.stop())
+        except Exception as exc:  # shutdown must not mask the terminal result
+            print(f"greatsage code: runtime shutdown warning: {exc}", file=sys.stderr)
+
+
+__all__ = ["run_code_command"]
+===== interaction.py =====
+"""Interactive delegation runner for the code terminal.
+
+Runs one delegated coding task in a worker thread while the calling thread
+answers permission requests through the Phase 4 ``ApprovalBroker`` and prints
+bounded progress lines from the delegation event stream. Approval authority
+stays with the existing security pipeline: the broker only presents pending
+requests and records the operator's explicit yes/no; it never approves on its
+own, and it is restored/removed after the task finishes.
+"""
+
+from __future__ import annotations
+
+import queue
+import threading
+from collections.abc import Callable
+from typing import Any
+
+from greatsage.agent.approval_broker import ApprovalBroker
+from greatsage.agent.cancellation import CancellationToken
+from greatsage.code.theme import ObservatoryTheme
+from greatsage.code.view import DelegationHooks
+from greatsage.delegation.models import DelegationRequest, DelegationResult
+from greatsage.events.models import DELEGATION_PROGRESS, Event
+from greatsage.exceptions import DelegationError
+
+
+def _approval_wait_seconds(runtime: Any, override: float | None) -> float:
+    if override is not None:
+        return max(0.1, float(override))
+    try:
+        wall = float(runtime.config.delegation.max_wall_time_seconds)
+    except Exception:
+        wall = 300.0
+    return max(30.0, min(300.0, wall))
+
+
+def _drain_progress(progress: queue.Queue[str], emit: Callable[[str], None]) -> None:
+    while True:
+        try:
+            text = progress.get_nowait()
+        except queue.Empty:
+            return
+        emit(text)
+
+
+def run_delegation(
+    runtime: Any,
+    request: DelegationRequest,
+    *,
+    theme: ObservatoryTheme,
+    write: Callable[[str], None],
+    ask: Callable[[str], str],
+    wait_seconds: float | None = None,
+    hooks: DelegationHooks | None = None,
+    cancel_event: threading.Event | None = None,
+) -> DelegationResult | None:
+    """Run one delegation, answering approvals inline.
+
+    Returns the terminal ``DelegationResult``, or ``None`` when cancelled
+    (Ctrl+C, or ``cancel_event`` set by a presenter). When ``hooks`` is
+    provided, working/progress/approval/notice output is routed through it
+    instead of the line-oriented ``theme`` + ``write`` + ``ask`` path.
+    Exceptions from the delegation service propagate to the caller after
+    cleanup.
+    """
+    cancel_token = CancellationToken()
+    broker = ApprovalBroker(
+        wait_seconds=_approval_wait_seconds(runtime, wait_seconds),
+        cancel_token=cancel_token,
+    )
+    previous_approval = runtime.tools.approval
+    runtime.tools.approval = broker
+
+    results: list[DelegationResult] = []
+    failures: list[BaseException] = []
+
+    def worker() -> None:
+        try:
+            results.append(runtime.delegation.delegate(request))
+        except BaseException as exc:  # re-raised on the terminal thread below
+            failures.append(exc)
+
+    progress: queue.Queue[str] = queue.Queue()
+    task_id = request.task_id or request.request_id
+
+    def on_event(event: Event) -> None:
+        if event.type != DELEGATION_PROGRESS or event.task_id != task_id:
+            return
+        payload = event.payload if isinstance(event.payload, dict) else {}
+        text = payload.get("progress")
+        if isinstance(text, str) and text.strip():
+            progress.put(text)
+
+    def emit_working() -> None:
+        if hooks is not None:
+            hooks.working()
+        else:
+            write(theme.working())
+
+    def emit_progress(text: str) -> None:
+        if hooks is not None:
+            hooks.progress(text)
+            return
+        rendered = theme.progress_line(text)
+        if rendered:
+            write(rendered)
+
+    def emit_notice(text: str, tone: str = "muted") -> None:
+        if hooks is not None:
+            hooks.notice(text, tone)
+        else:
+            write(theme.notice(text, tone=tone))
+
+    def request_answer(pending: Any) -> str:
+        if hooks is not None:
+            return hooks.approval(pending)
+        write(theme.approval_card(pending))
+        return ask("  Approve this action? [y/N] ")
+
+    subscription: Any = None
+    try:
+        subscription = runtime.bus.subscribe(on_event, DELEGATION_PROGRESS)
+    except Exception:
+        subscription = None  # progress is optional; approvals still work
+
+    thread = threading.Thread(
+        target=worker, name="greatsage-code-delegation", daemon=True
+    )
+    thread.start()
+    emit_working()
+    cancelled = False
+    try:
+        while thread.is_alive():
+            if cancel_event is not None and cancel_event.is_set():
+                cancelled = True
+                break
+            _drain_progress(progress, emit_progress)
+            pending = broker.wait_for_pending(timeout=0.05)
+            if pending is None:
+                continue
+            try:
+                answer = request_answer(pending)
+            except EOFError:
+                broker.reject(pending.request_id)
+                emit_notice("no input for approval; denied", tone="warn")
+                continue
+            except KeyboardInterrupt:
+                cancelled = True
+                break
+            if answer.strip().lower() in ("y", "yes"):
+                if not broker.approve(pending.request_id):
+                    emit_notice("(request already expired)", tone="warn")
+            else:
+                if not broker.reject(pending.request_id):
+                    emit_notice("(request already expired)", tone="warn")
+    except KeyboardInterrupt:
+        cancelled = True
+    finally:
+        if cancelled:
+            # Request manager cancellation first so the monitor loop exits
+            # before the rejected permission could be followed by a result.
+            try:
+                runtime.delegation.cancel(task_id)
+            except Exception:
+                pass  # not registered yet / already finished; token still stops waits
+            cancel_token.cancel()
+            broker.reject_all()
+            thread.join(timeout=5.0)
+        else:
+            thread.join(timeout=5.0)
+        _drain_progress(progress, emit_progress)
+        if subscription is not None:
+            try:
+                runtime.bus.unsubscribe(subscription)
+            except Exception:
+                pass
+        runtime.tools.approval = previous_approval
+
+    if cancelled:
+        return None
+    if failures:
+        raise failures[0]
+    if not results:
+        raise DelegationError("delegated task ended without a result")
+    return results[0]
+===== sessions.py =====
+"""Local SQLite session history for the interactive code terminal.
+
+Code sessions are an operator convenience, not memory:
+
+- they live in ``core.data_dir/sage-code.db`` and are written only while the
+  interactive ``greatsage code`` terminal runs,
+- each session records its workspace, provider, model, title, and bounded
+  user/assistant/notice transcript so it can be resumed,
+- prompts, replies, and diffs are never published in events or written to
+  logs,
+- a newer schema is refused without touching the file, and a corrupt or
+  unavailable database is kept as-is (the terminal continues in memory).
+"""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+import threading
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from greatsage.chat_history import title_for
+from greatsage.exceptions import CodeSessionError
+from greatsage.tools.redaction import redact_secrets
+
+DATABASE_NAME = "sage-code.db"
+SCHEMA_VERSION = 1
+
+MAX_MESSAGE_CHARS = 65536
+MAX_TITLE_CHARS = 80
+MAX_LIST_LIMIT = 50
+MAX_TRANSCRIPT_MESSAGES = 2000
+MAX_LOAD_LIMIT = 200
+
+SESSION_ID_PATTERN = re.compile(r"^code_[A-Za-z0-9_-]{1,64}$")
+_VALID_ROLES = frozenset({"user", "assistant", "notice"})
+_MISSING = object()
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS code_sessions (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL DEFAULT '',
+    workspace TEXT NOT NULL,
+    provider TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    started_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    turns INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS code_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL REFERENCES code_sessions(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_code_messages_session
+    ON code_messages(session_id, id);
+"""
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _iso(value: datetime) -> str:
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(UTC).isoformat()
+
+
+def _bounded_title(text: str) -> str:
+    cleaned = title_for(text)
+    if len(cleaned) > MAX_TITLE_CHARS:
+        cleaned = cleaned[: MAX_TITLE_CHARS - 1].rstrip() + "â€¦"
+    return cleaned
+
+
+@dataclass(frozen=True)
+class CodeSessionInfo:
+    """Metadata for one stored code session (never the full transcript)."""
+
+    id: str
+    title: str
+    workspace: str
+    provider: str
+    model: str
+    started_at: str
+    updated_at: str
+    turns: int
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "title": redact_secrets(self.title) or "",
+            "workspace": self.workspace,
+            "provider": self.provider,
+            "model": self.model,
+            "started_at": self.started_at,
+            "updated_at": self.updated_at,
+            "turns": self.turns,
+        }
+
+
+@dataclass(frozen=True)
+class CodeMessage:
+    """One stored transcript entry (user, assistant, or notice)."""
+
+    role: str
+    content: str
+    created_at: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "role": self.role,
+            "content": self.content,
+            "created_at": self.created_at,
+        }
+
+
+class CodeSessionStore:
+    """SQLite-backed code-session store with failure isolation."""
+
+    def __init__(self, database_path: str | Path) -> None:
+        self._path = Path(database_path)
+        self._in_memory = str(database_path) == ":memory:"
+        self._lock = threading.RLock()
+        self._conn: sqlite3.Connection | None = None
+
+    @classmethod
+    def in_memory(cls) -> CodeSessionStore:
+        """An in-process store used only as the failure fallback."""
+        return cls(":memory:")
+
+    @property
+    def database_path(self) -> Path:
+        return self._path
+
+    def open(self) -> None:
+        """Create the parent directory, open the database, and migrate."""
+        if self._conn is not None:
+            return
+        conn: sqlite3.Connection | None = None
+        try:
+            target = ":memory:" if self._in_memory else str(self._path)
+            if not self._in_memory:
+                self._path.parent.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(target, timeout=5.0, check_same_thread=False)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys = ON")
+            conn.execute("PRAGMA busy_timeout = 5000")
+            version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            if version > SCHEMA_VERSION:
+                raise CodeSessionError(
+                    f"code session schema v{version} is newer than supported "
+                    f"v{SCHEMA_VERSION}: {self._path}"
+                )
+            with conn:
+                conn.executescript(_SCHEMA)
+                conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        except CodeSessionError:
+            if conn is not None:
+                conn.close()
+            raise
+        except (OSError, sqlite3.Error) as exc:
+            if conn is not None:
+                try:
+                    conn.close()
+                except sqlite3.Error:
+                    pass
+            raise CodeSessionError(f"code session history unavailable: {exc}") from exc
+        assert conn is not None
+        self._conn = conn
+
+    def close(self) -> None:
+        with self._lock:
+            if self._conn is not None:
+                try:
+                    self._conn.close()
+                except sqlite3.Error:
+                    pass
+                self._conn = None
+
+    def __enter__(self) -> CodeSessionStore:
+        self.open()
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
+
+    def _connection(self) -> sqlite3.Connection:
+        if self._conn is None:
+            self.open()
+        assert self._conn is not None
+        return self._conn
+
+    @staticmethod
+    def _validate_session_id(session_id: str) -> None:
+        if not SESSION_ID_PATTERN.fullmatch(session_id or ""):
+            raise CodeSessionError(f"invalid code session id: {session_id!r}")
+
+    def _query(self, sql: str, params: tuple[object, ...] = ()) -> list[sqlite3.Row]:
+        with self._lock:
+            try:
+                return list(self._connection().execute(sql, params))
+            except sqlite3.Error as exc:
+                raise CodeSessionError(f"code session database error: {exc}") from exc
+
+    def _write(self, sql: str, params: tuple[object, ...] = ()) -> int:
+        with self._lock:
+            try:
+                conn = self._connection()
+                with conn:
+                    cursor = conn.execute(sql, params)
+                return int(cursor.rowcount)
+            except sqlite3.Error as exc:
+                raise CodeSessionError(f"code session database error: {exc}") from exc
+
+    def start_session(
+        self,
+        session_id: str,
+        *,
+        workspace: str,
+        provider: str,
+        model: str = "",
+        title: str = "",
+        started_at: datetime | None = None,
+    ) -> None:
+        """Insert a new session row (idempotent for an existing id)."""
+        self._validate_session_id(session_id)
+        stamp = _iso(started_at or _utc_now())
+        self._write(
+            "INSERT OR IGNORE INTO code_sessions "
+            "(id, title, workspace, provider, model, started_at, updated_at, turns) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, 0)",
+            (
+                session_id,
+                _bounded_title(title) if title else "",
+                workspace or "",
+                provider or "",
+                model or "",
+                stamp,
+                stamp,
+            ),
+        )
+
+    def update_session(
+        self,
+        session_id: str,
+        *,
+        workspace: object = _MISSING,
+        provider: object = _MISSING,
+        model: object = _MISSING,
+        title: object = _MISSING,
+    ) -> None:
+        """Update session metadata fields; unknown ids raise."""
+        self._validate_session_id(session_id)
+        fields: list[str] = []
+        values: list[object] = []
+        if workspace is not _MISSING:
+            fields.append("workspace = ?")
+            values.append(str(workspace))
+        if provider is not _MISSING:
+            fields.append("provider = ?")
+            values.append(str(provider))
+        if model is not _MISSING:
+            fields.append("model = ?")
+            values.append("" if model is None else str(model))
+        if title is not _MISSING:
+            fields.append("title = ?")
+            values.append(_bounded_title(str(title)))
+        fields.append("updated_at = ?")
+        values.append(_iso(_utc_now()))
+        values.append(session_id)
+        changed = self._write(
+            f"UPDATE code_sessions SET {', '.join(fields)} WHERE id = ?",
+            tuple(values),
+        )
+        if changed == 0:
+            raise CodeSessionError(f"code session not found: {session_id}")
+
+    def append(
+        self,
+        session_id: str,
+        role: str,
+        content: str,
+        *,
+        created_at: datetime | None = None,
+    ) -> None:
+        """Append one transcript entry and refresh metadata."""
+        self._validate_session_id(session_id)
+        if role not in _VALID_ROLES:
+            raise CodeSessionError(f"invalid code message role: {role!r}")
+        text = content or ""
+        if not text.strip():
+            raise CodeSessionError("code message content is empty")
+        if len(text) > MAX_MESSAGE_CHARS:
+            text = text[:MAX_MESSAGE_CHARS] + "\n[truncated]"
+        stamp = _iso(created_at or _utc_now())
+        with self._lock:
+            try:
+                conn = self._connection()
+                with conn:
+                    exists = conn.execute(
+                        "SELECT title FROM code_sessions WHERE id = ?",
+                        (session_id,),
+                    ).fetchone()
+                    if exists is None:
+                        raise CodeSessionError(f"code session not found: {session_id}")
+                    conn.execute(
+                        "INSERT INTO code_messages "
+                        "(session_id, role, content, created_at) VALUES (?, ?, ?, ?)",
+                        (session_id, role, text, stamp),
+                    )
+                    if role == "assistant":
+                        conn.execute(
+                            "UPDATE code_sessions SET updated_at = ?, "
+                            "turns = turns + 1 WHERE id = ?",
+                            (stamp, session_id),
+                        )
+                    elif role == "user" and not exists["title"]:
+                        conn.execute(
+                            "UPDATE code_sessions SET updated_at = ?, title = ? "
+                            "WHERE id = ?",
+                            (stamp, _bounded_title(text), session_id),
+                        )
+                    else:
+                        conn.execute(
+                            "UPDATE code_sessions SET updated_at = ? WHERE id = ?",
+                            (stamp, session_id),
+                        )
+            except CodeSessionError:
+                raise
+            except sqlite3.Error as exc:
+                raise CodeSessionError(
+                    f"code session database error: {exc}"
+                ) from exc
+
+    def get_session(self, session_id: str) -> CodeSessionInfo | None:
+        self._validate_session_id(session_id)
+        rows = self._query(
+            "SELECT id, title, workspace, provider, model, started_at, "
+            "updated_at, turns FROM code_sessions WHERE id = ?",
+            (session_id,),
+        )
+        return _session_info(rows[0]) if rows else None
+
+    def latest_session(self) -> CodeSessionInfo | None:
+        rows = self._query(
+            "SELECT id, title, workspace, provider, model, started_at, "
+            "updated_at, turns FROM code_sessions "
+            "ORDER BY updated_at DESC, id DESC LIMIT 1"
+        )
+        return _session_info(rows[0]) if rows else None
+
+    def list_sessions(self, limit: int = MAX_LIST_LIMIT) -> list[CodeSessionInfo]:
+        bounded = max(1, min(int(limit), MAX_LIST_LIMIT))
+        rows = self._query(
+            "SELECT id, title, workspace, provider, model, started_at, "
+            "updated_at, turns FROM code_sessions "
+            "ORDER BY updated_at DESC, id DESC LIMIT ?",
+            (bounded,),
+        )
+        return [_session_info(row) for row in rows]
+
+    def load_messages(
+        self, session_id: str, *, limit: int = 40
+    ) -> list[CodeMessage]:
+        """Return the newest ``limit`` messages in chronological order."""
+        self._validate_session_id(session_id)
+        bounded = max(1, min(int(limit), MAX_LOAD_LIMIT))
+        rows = self._query(
+            "SELECT role, content, created_at FROM code_messages "
+            "WHERE session_id = ? ORDER BY id DESC LIMIT ?",
+            (session_id, bounded),
+        )
+        return [_message(row) for row in reversed(rows)]
+
+    def messages(self, session_id: str) -> list[CodeMessage]:
+        """Return the full (bounded) transcript in chronological order."""
+        self._validate_session_id(session_id)
+        rows = self._query(
+            "SELECT role, content, created_at FROM code_messages "
+            "WHERE session_id = ? ORDER BY id ASC LIMIT ?",
+            (session_id, MAX_TRANSCRIPT_MESSAGES),
+        )
+        return [_message(row) for row in rows]
+
+    def delete_session(self, session_id: str) -> bool:
+        self._validate_session_id(session_id)
+        return self._write("DELETE FROM code_sessions WHERE id = ?", (session_id,)) > 0
+
+    def clear(self) -> int:
+        """Delete every stored code session; return how many were removed."""
+        count = self.count()
+        self._write("DELETE FROM code_sessions")
+        return count
+
+    def count(self) -> int:
+        rows = self._query("SELECT COUNT(*) FROM code_sessions")
+        return int(rows[0][0]) if rows else 0
+
+
+def _session_info(row: sqlite3.Row) -> CodeSessionInfo:
+    return CodeSessionInfo(
+        id=str(row["id"]),
+        title=redact_secrets(str(row["title"])) or "",
+        workspace=str(row["workspace"]),
+        provider=str(row["provider"]),
+        model=str(row["model"]),
+        started_at=str(row["started_at"]),
+        updated_at=str(row["updated_at"]),
+        turns=int(row["turns"]),
+    )
+
+
+def _message(row: sqlite3.Row) -> CodeMessage:
+    return CodeMessage(
+        role=str(row["role"]),
+        content=str(row["content"]),
+        created_at=str(row["created_at"]),
+    )
+===== terminal.py =====
+"""Interactive code terminal (``greatsage code``).
+
+A local coding front door that delegates every coding request through the
+existing controlled delegation layer to OpenCode. The terminal owns only
+presentation, local saved-session history, and inline approval prompts:
+permissions are still evaluated by Great Sage's SecurityPolicy, critical
+actions remain denied, and no approval is ever remembered across requests.
+
+Conversation input is never sent to a model directly: plain prompts become
+``DelegationRequest`` values and every coding action still crosses
+``DelegationManager`` and its bounded polling/approval/audit pipeline.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import uuid
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from greatsage.code.interaction import run_delegation
+from greatsage.code.sessions import (
+    DATABASE_NAME,
+    CodeMessage,
+    CodeSessionInfo,
+    CodeSessionStore,
+)
+from greatsage.code.theme import ObservatoryTheme
+from greatsage.code.validation import (
+    normalize_model_selector,
+    normalize_prompt,
+    normalize_provider_name,
+    normalize_session_id,
+    resolve_workspace,
+)
+from greatsage.code.view import CodeView
+from greatsage.delegation.models import DelegationRequest, DelegationResult, DelegationState
+from greatsage.exceptions import (
+    CodeSessionError,
+    CodeValidationError,
+    DelegationUnavailableError,
+    DelegationValidationError,
+    ProviderCapabilityError,
+    ProviderUnavailableError,
+    SageError,
+)
+from greatsage.intelligence.provider import Capability
+from greatsage.tools.redaction import safe_text
+
+log = logging.getLogger("greatsage.code.terminal")
+
+_HELP_ENTRIES: list[tuple[str, str]] = [
+    ("/help", "show this command palette"),
+    ("/status", "session, provider, model, limits, and history state"),
+    ("/new", "start a new local session"),
+    ("/sessions", "list saved sessions"),
+    ("/resume [ID]", "resume a saved session (latest when ID is omitted)"),
+    ("/provider [NAME]", "show or switch the delegation provider"),
+    ("/model [SELECTOR]", "show or switch the model ('default' resets)"),
+    ("/workspace [PATH]", "show or change the workspace directory"),
+    ("/diff", "show the last delegated diff"),
+    ("/quit", "leave the Observatory (also /exit)"),
+]
+
+_DISABLED_HINT = (
+    "Enable `delegation.enabled` in config/sage.yaml, enable the "
+    "`opencode` provider, and start `opencode serve`."
+)
+_READY_HINT = (
+    "Start `opencode serve` (default http://127.0.0.1:4096), check "
+    "`OPENCODE_API_KEY` if the server uses a password, then try again. "
+    "Use /status for details."
+)
+
+
+class CodeTerminal:
+    """Interactive Observatory terminal over controlled delegation."""
+
+    def __init__(
+        self,
+        runtime: Any,
+        *,
+        workspace: Path | str | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+        resume: str | None = None,
+        color: bool = False,
+        input_func: Callable[[str], str] | None = None,
+        output_func: Callable[[str], None] | None = None,
+        store: CodeSessionStore | None = None,
+        view: CodeView | None = None,
+    ) -> None:
+        self._runtime = runtime
+        self._write = output_func if output_func is not None else print
+        self._input_func = input_func
+        self._theme = ObservatoryTheme(color=color)
+        self._view = view
+        self._cancel_event = threading.Event()
+        self._farewell: str | None = None
+        self._closing = False
+        self._last_diff: str | None = None
+        self._last_files_changed = 0
+        self._resume_messages: list[CodeMessage] = []
+        self._resume_warnings: list[str] = []
+
+        workspace_explicit = workspace is not None and str(workspace).strip() != ""
+        base_workspace = resolve_workspace(workspace)
+
+        explicit_provider: str | None = None
+        if provider is not None and str(provider).strip():
+            explicit_provider = normalize_provider_name(provider)
+            entry = self._provider_entry(explicit_provider)
+            if entry is None:
+                raise CodeValidationError(
+                    f"provider {explicit_provider!r} is not registered "
+                    f"(available: {', '.join(self._all_provider_names()) or 'none'})"
+                )
+            if not self._supports_delegation(entry):
+                raise CodeValidationError(
+                    f"provider {explicit_provider!r} does not support delegation"
+                )
+
+        explicit_model = normalize_model_selector(model)
+
+        self._session_id = f"code_{uuid.uuid4().hex[:16]}"
+        self._workspace = base_workspace
+        self._provider = explicit_provider or self._config().delegation.default_provider
+        self._model = explicit_model
+
+        self._store: CodeSessionStore | None = None
+        self._persistent = False
+        self._history_error: str | None = None
+        self._open_store(store)
+
+        resume_id: str | None = None
+        if resume is not None and str(resume).strip():
+            resume_id = normalize_session_id(resume)
+        try:
+            if resume_id is not None:
+                self._restore_session(
+                    resume_id,
+                    explicit_workspace=workspace_explicit,
+                    explicit_provider=explicit_provider,
+                    explicit_model=explicit_model,
+                    base_workspace=base_workspace,
+                )
+            self._persist_metadata()
+        except Exception:
+            self._close_store()
+            raise
+
+    # --- lifecycle -------------------------------------------------------
+
+    def run(self) -> int:
+        """Run the interactive loop until /quit, EOF, or Ctrl+C."""
+        if self._view is None:
+            self._write(
+                self._theme.banner(
+                    workspace=str(self._workspace),
+                    provider=self._provider,
+                    provider_state=self._provider_state_label(self._provider),
+                    model=self._model,
+                    session_id=self._session_id,
+                )
+            )
+        blocker = self._delegation_blocker()
+        if not self._persistent and self._history_error:
+            self._emit_notice(
+                f"Local session history unavailable ({self._history_error}); "
+                "continuing in memory.",
+                tone="warn",
+            )
+        if blocker is not None:
+            guidance = (
+                _DISABLED_HINT
+                if self._delegation_health().get("status") == "disabled"
+                else _READY_HINT
+            )
+            self._emit_error("DELEGATION NOT READY", f"{blocker}\n{guidance}")
+        for warning in self._resume_warnings:
+            self._emit_notice(warning, tone="warn")
+        if self._resume_messages:
+            self._emit_notice(
+                f"Resumed {self._session_id} Â· "
+                f"{len(self._resume_messages)} message(s)",
+                tone="sage",
+            )
+            for message in self._resume_messages:
+                self._emit_message(message.role, message.content)
+        if self._view is None:
+            self._write(
+                self._theme.paint(
+                    "  Type a coding request, or /help for commands.\n"
+                    "  Try: review this file Â· fix the failing tests Â· add a small feature",
+                    "muted",
+                )
+            )
+        try:
+            while not self._closing:
+                try:
+                    raw = self._ask(self._theme.prompt())
+                except EOFError:
+                    if self._view is None:
+                        self._write("")
+                    self._say_leaving()
+                    break
+                except KeyboardInterrupt:
+                    if self._view is None:
+                        self._write("")
+                    self._say_leaving()
+                    break
+                line = raw.strip()
+                if not line:
+                    continue
+                if line.startswith("/"):
+                    self._handle_command(line)
+                    continue
+                self._handle_prompt(line)
+        finally:
+            self._close_store()
+        return 0
+
+    def _say_leaving(self) -> None:
+        state = "saved" if self._persistent else "memory-only"
+        message = f"Leaving the Observatory. Session {self._session_id} ({state})."
+        self._farewell = self._theme.notice(message, tone="sage")
+        if self._view is None:
+            self._write(self._farewell)
+
+    def farewell_text(self) -> str:
+        """Rendered farewell line for the full-screen host after TUI exit."""
+        if self._farewell is not None:
+            return self._farewell
+        state = "saved" if self._persistent else "memory-only"
+        return self._theme.notice(
+            f"Leaving the Observatory. Session {self._session_id} ({state}).",
+            tone="sage",
+        )
+
+    # --- presentation sink (view or plain theme) -------------------------
+
+    def clear_view(self) -> None:
+        if self._view is not None:
+            self._view.clear()
+
+    def _emit_message(self, role: str, content: str) -> None:
+        if self._view is not None:
+            self._view.message(role, content)
+            return
+        if role == "assistant":
+            self._write(self._theme.sage_message(content))
+        else:
+            self._write(self._theme.transcript_entry(role, content))
+
+    def _emit_notice(self, text: str, *, tone: str = "muted") -> None:
+        if self._view is not None:
+            self._view.notice(text, tone)
+            return
+        self._write(self._theme.notice(text, tone=tone))
+
+    def _emit_panel(self, title: str, lines: list[str], *, tone: str = "gold") -> None:
+        if self._view is not None:
+            self._view.panel(title, lines, tone)
+            return
+        self._write(self._theme.panel(title, lines, tone=tone))
+
+    def _emit_error(self, title: str, text: str) -> None:
+        if self._view is not None:
+            self._view.error(title, text)
+            return
+        self._write(self._theme.error_card(title, text))
+
+    def _emit_working(self) -> None:
+        if self._view is not None:
+            self._view.working()
+            return
+        self._write(self._theme.working())
+
+    def _emit_progress(self, text: str) -> None:
+        if self._view is not None:
+            self._view.progress(text)
+            return
+        rendered = self._theme.progress_line(text)
+        if rendered:
+            self._write(rendered)
+
+    def _emit_result(self, result: DelegationResult) -> None:
+        if self._view is not None:
+            self._view.result(result)
+            return
+        self._write(self._theme.result_line(result))
+
+    def _emit_approval(self, pending: Any) -> str:
+        if self._view is not None:
+            return self._view.approval(pending)
+        self._write(self._theme.approval_card(pending))
+        return self._ask("  Approve this action? [y/N] ")
+
+    # ``DelegationHooks`` surface passed to ``run_delegation``.
+
+    def working(self) -> None:
+        self._emit_working()
+
+    def progress(self, text: str) -> None:
+        self._emit_progress(text)
+
+    def approval(self, pending: Any) -> str:
+        return self._emit_approval(pending)
+
+    def notice(self, text: str, tone: str = "muted") -> None:
+        self._emit_notice(text, tone=tone)
+
+    def request_cancel(self) -> None:
+        """Ask the active delegation (if any) to cancel on its next check."""
+        self._cancel_event.set()
+
+    # --- I/O helpers -----------------------------------------------------
+
+    def _ask(self, prompt: str) -> str:
+        if self._input_func is None:
+            return input(prompt)
+        return self._input_func(prompt)
+
+    def _config(self) -> Any:
+        return self._runtime.config
+
+    def _close_store(self) -> None:
+        if self._store is not None:
+            try:
+                self._store.close()
+            except Exception:
+                pass
+
+    # --- store with fail-safe RAM fallback ------------------------------
+
+    def _open_store(self, injected: CodeSessionStore | None) -> None:
+        if injected is not None:
+            store = injected
+        else:
+            store = CodeSessionStore(
+                self._config().core.data_dir / DATABASE_NAME
+            )
+        try:
+            store.open()
+        except CodeSessionError as exc:
+            try:
+                store.close()
+            except Exception:
+                pass
+            self._switch_to_memory(str(exc), announce=False)
+            return
+        self._store = store
+        self._persistent = store.database_path != Path(":memory:")
+        self._history_error = None
+
+    def _switch_to_memory(self, detail: str, *, announce: bool = True) -> None:
+        cleaned = safe_text(detail, 400) or "session history unavailable"
+        previous = self._store
+        if previous is not None:
+            try:
+                previous.close()
+            except Exception:
+                pass
+        store = CodeSessionStore.in_memory()
+        store.open()
+        self._store = store
+        self._persistent = False
+        self._history_error = cleaned
+        if announce:
+            self._emit_notice(
+                f"Local session history unavailable ({cleaned}); "
+                "continuing in memory.",
+                tone="warn",
+            )
+
+    def _store_call(self, operation: Callable[[CodeSessionStore], Any]) -> Any:
+        store = self._store
+        if store is None:
+            raise CodeSessionError("code session store is not open")
+        try:
+            return operation(store)
+        except CodeSessionError as exc:
+            self._switch_to_memory(str(exc))
+            return operation(self._store)  # type: ignore[arg-type]
+
+    def _ensure_row(self, store: CodeSessionStore) -> None:
+        if store.get_session(self._session_id) is None:
+            store.start_session(
+                self._session_id,
+                workspace=str(self._workspace),
+                provider=self._provider,
+                model=self._model or "",
+            )
+
+    def _persist_metadata(self) -> None:
+        # Never create an empty saved session just by launching the terminal
+        # or changing a setting: rows are created with the first transcript
+        # entry, and existing rows are updated in place.
+        def operation(store: CodeSessionStore) -> None:
+            if store.get_session(self._session_id) is None:
+                return
+            store.update_session(
+                self._session_id,
+                workspace=str(self._workspace),
+                provider=self._provider,
+                model=self._model or "",
+            )
+
+        try:
+            self._store_call(operation)
+        except CodeSessionError as exc:
+            self._emit_notice(
+                "Could not save session metadata: "
+                + (safe_text(str(exc), 200) or "storage error"),
+                tone="warn",
+            )
+
+    def _append_message(self, role: str, content: str) -> None:
+        def operation(store: CodeSessionStore) -> None:
+            self._ensure_row(store)
+            store.append(self._session_id, role, content)
+
+        try:
+            self._store_call(operation)
+        except CodeSessionError as exc:
+            self._emit_notice(
+                "Could not save transcript: "
+                + (safe_text(str(exc), 200) or "storage error"),
+                tone="warn",
+            )
+
+    def _restore_session(
+        self,
+        session_id: str,
+        *,
+        explicit_workspace: bool,
+        explicit_provider: str | None,
+        explicit_model: str | None,
+        base_workspace: Path,
+    ) -> None:
+        info: CodeSessionInfo | None = self._store_call(
+            lambda store: store.get_session(session_id)
+        )
+        if info is None:
+            raise CodeSessionError(f"code session not found: {session_id}")
+        self._session_id = info.id
+        if not explicit_workspace and info.workspace:
+            try:
+                self._workspace = resolve_workspace(info.workspace)
+            except CodeValidationError as exc:
+                self._workspace = base_workspace
+                self._resume_warnings.append(
+                    f"Saved workspace unavailable ({safe_text(str(exc), 200)}); "
+                    f"using {base_workspace}."
+                )
+        if explicit_provider is None and info.provider:
+            entry = self._provider_entry(info.provider)
+            if entry is not None and self._supports_delegation(entry):
+                self._provider = info.provider
+            else:
+                self._resume_warnings.append(
+                    f"Saved provider {info.provider!r} is not a registered "
+                    f"delegation provider; keeping {self._provider!r}."
+                )
+        if explicit_model is None and info.model:
+            try:
+                self._model = normalize_model_selector(info.model)
+            except CodeValidationError:
+                self._resume_warnings.append(
+                    f"Saved model selector {info.model!r} is invalid; using default."
+                )
+                self._model = None
+        try:
+            self._resume_messages = self._store_call(
+                lambda store: store.load_messages(session_id, limit=20)
+            )
+        except CodeSessionError:
+            self._resume_messages = []
+
+    # --- prompt handling -------------------------------------------------
+
+    def _handle_prompt(self, line: str) -> None:
+        try:
+            prompt = normalize_prompt(line)
+        except CodeValidationError as exc:
+            self._emit_error("INPUT", str(exc))
+            return
+        blocker = self._delegation_blocker()
+        if blocker is not None:
+            guidance = (
+                _DISABLED_HINT
+                if self._delegation_health().get("status") == "disabled"
+                else _READY_HINT
+            )
+            self._emit_error("DELEGATION NOT READY", f"{blocker}\n{guidance}")
+            return
+
+        self._append_message("user", prompt)
+        task_id = f"code_task_{uuid.uuid4().hex[:16]}"
+        request = DelegationRequest(
+            prompt=prompt,
+            working_directory=self._workspace,
+            task_id=task_id,
+            session_id=self._session_id,
+            provider=self._provider,
+            model=self._model,
+        )
+        self._cancel_event.clear()
+        try:
+            result = run_delegation(
+                self._runtime,
+                request,
+                theme=self._theme,
+                write=self._write,
+                ask=self._ask,
+                hooks=self,
+                cancel_event=self._cancel_event,
+            )
+        except DelegationValidationError as exc:
+            message = safe_text(str(exc), 600) or "delegation rejected the request"
+            self._emit_error("DELEGATION BLOCKED", message)
+            self._append_message("notice", f"Blocked: {message}")
+            return
+        except DelegationUnavailableError as exc:
+            message = safe_text(str(exc), 600) or "delegation is unavailable"
+            self._emit_error("DELEGATION UNAVAILABLE", message)
+            self._append_message("notice", f"Unavailable: {message}")
+            return
+        except (ProviderUnavailableError, ProviderCapabilityError, SageError) as exc:
+            message = safe_text(str(exc), 600) or "delegated task failed"
+            self._emit_error("DELEGATION FAILED", message)
+            self._append_message("notice", f"Failed: {message}")
+            return
+        except KeyboardInterrupt:
+            self._emit_notice(
+                "Cancelled. Your prompt is saved in this session.", tone="warn"
+            )
+            self._append_message("notice", "Cancelled by user.")
+            return
+        except Exception as exc:
+            message = safe_text(f"{type(exc).__name__}: {exc}", 400)
+            log.warning(
+                "code terminal delegation error: %s",
+                message,
+                extra={"component": "code", "session_id": self._session_id},
+            )
+            self._emit_error("DELEGATION FAILED", message or "unknown error")
+            self._append_message("notice", f"Failed: {message or 'unknown error'}")
+            return
+
+        if result is None:
+            self._emit_notice(
+                "Cancelled. Your prompt is saved in this session.", tone="warn"
+            )
+            self._append_message("notice", "Cancelled by user.")
+            return
+        self._show_result(result)
+
+    def _show_result(self, result: DelegationResult) -> None:
+        if result.state is DelegationState.COMPLETED:
+            summary = (result.summary or "").strip()
+            if not summary:
+                summary = "(executor finished without a summary)"
+            summary = safe_text(summary, 4000) or summary
+            self._emit_message("assistant", summary)
+            self._emit_result(result)
+            self._append_message("assistant", summary)
+            if result.diff_available and result.diff:
+                self._last_diff = result.diff
+                self._last_files_changed = result.files_changed
+                self._emit_notice(
+                    "Diff available â€” type /diff to review.", tone="muted"
+                )
+            else:
+                self._last_diff = None
+                self._last_files_changed = 0
+            return
+        error = result.error or result.reason or result.state.value
+        message = safe_text(error, 800) or "delegated task did not complete"
+        title = f"DELEGATION {result.state.value.upper()}"
+        self._emit_error(title, message)
+        self._emit_notice(
+            f"state: {result.state.value} Â· reason: {result.reason or 'unknown'}",
+            tone="warn",
+        )
+        self._append_message("notice", f"{result.state.value}: {message}")
+        self._last_diff = None
+        self._last_files_changed = 0
+
+    # --- slash commands --------------------------------------------------
+
+    def _handle_command(self, line: str) -> None:
+        parts = line.split(maxsplit=1)
+        command = parts[0].lower()
+        argument = parts[1].strip() if len(parts) > 1 else ""
+        handlers: dict[str, Callable[[str], None]] = {
+            "/help": self._cmd_help,
+            "/status": self._cmd_status,
+            "/new": self._cmd_new,
+            "/sessions": self._cmd_sessions,
+            "/resume": self._cmd_resume,
+            "/provider": self._cmd_provider,
+            "/model": self._cmd_model,
+            "/workspace": self._cmd_workspace,
+            "/diff": self._cmd_diff,
+            "/quit": self._cmd_quit,
+            "/exit": self._cmd_quit,
+        }
+        handler = handlers.get(command)
+        if handler is None:
+            self._emit_notice(
+                f"Unknown command {command}; type /help for commands.",
+                tone="warn",
+            )
+            return
+        handler(argument)
+
+    def _cmd_help(self, _argument: str) -> None:
+        width = max(len(command) for command, _ in _HELP_ENTRIES)
+        lines = [
+            f"{command.ljust(width)}  {description}"
+            for command, description in _HELP_ENTRIES
+        ]
+        self._emit_panel("COMMAND PALETTE", lines, tone="gold")
+
+    def _cmd_quit(self, _argument: str) -> None:
+        self._closing = True
+        self._say_leaving()
+
+    def _cmd_status(self, _argument: str) -> None:
+        health = self._delegation_health()
+        limits = health.get("limits")
+        if not isinstance(limits, dict):
+            delegation = self._config().delegation
+            limits = {
+                "max_wall_time_seconds": delegation.max_wall_time_seconds,
+                "max_output_bytes": delegation.max_output_bytes,
+                "max_permission_requests": delegation.max_permission_requests,
+                "max_session_count": delegation.max_session_count,
+            }
+        limit_line = (
+            f"wall {limits.get('max_wall_time_seconds')}s Â· "
+            f"output {limits.get('max_output_bytes')} bytes Â· "
+            f"permissions {limits.get('max_permission_requests')} Â· "
+            f"sessions {limits.get('max_session_count')}"
+        )
+        if self._persistent and self._store is not None:
+            history = f"saved to {self._store.database_path}"
+        elif self._history_error:
+            history = f"memory only ({self._history_error})"
+        else:
+            history = "memory only"
+        lines = [
+            f"session     {self._session_id}",
+            f"workspace   {self._workspace}",
+            f"provider    {self._provider} Â· {self._provider_state_label(self._provider)}",
+            f"model       {self._model or '(provider default)'}",
+            f"delegation  {health.get('status', 'unknown')} Â· "
+            f"{safe_text(health.get('detail') or '', 200)}",
+            f"limits      {limit_line}",
+            f"history     {history}",
+            f"last diff   {'available' if self._last_diff else 'none'}",
+            "gates       standard security policy Â· critical denied Â· "
+            "no standing approval",
+        ]
+        self._emit_panel("OBSERVATORY STATUS", lines, tone="sage")
+
+    def _cmd_new(self, _argument: str) -> None:
+        self._session_id = f"code_{uuid.uuid4().hex[:16]}"
+        self._last_diff = None
+        self._last_files_changed = 0
+        self._persist_metadata()
+        self.clear_view()
+        self._emit_notice(f"Started new session {self._session_id}.", tone="sage")
+
+    def _cmd_sessions(self, _argument: str) -> None:
+        try:
+            sessions = self._store_call(
+                lambda store: store.list_sessions(limit=20)
+            )
+        except CodeSessionError as exc:
+            self._emit_error("SESSIONS UNAVAILABLE", safe_text(str(exc), 300))
+            return
+        lines: list[str] = []
+        if not sessions:
+            lines.append("(no saved sessions yet)")
+        for info in sessions:
+            marker = "*" if info.id == self._session_id else " "
+            title = safe_text(info.title, 80) or "(untitled)"
+            workspace_name = Path(info.workspace).name or info.workspace
+            lines.append(
+                f"{marker} {info.id}  {info.turns} turn(s)  "
+                f"{info.provider or '-'}  {workspace_name}  {title}  "
+                f"[{info.updated_at[:19]}]"
+            )
+        if not self._persistent:
+            lines.append("(history is in memory only for this run)")
+        self._emit_panel("SAVED SESSIONS", lines, tone="sage")
+
+    def _cmd_resume(self, argument: str) -> None:
+        session_id = argument.strip()
+        if not session_id:
+            try:
+                latest = self._store_call(
+                    lambda store: store.latest_session()
+                )
+            except CodeSessionError as exc:
+                self._emit_error("RESUME UNAVAILABLE", safe_text(str(exc), 300))
+                return
+            if latest is None:
+                self._emit_notice("No saved sessions to resume.", tone="warn")
+                return
+            session_id = latest.id
+        try:
+            self._restore_for_command(session_id)
+        except CodeValidationError as exc:
+            self._emit_error("RESUME", str(exc))
+        except CodeSessionError as exc:
+            self._emit_error("RESUME", safe_text(str(exc), 300))
+
+    def _restore_for_command(self, session_id: str) -> None:
+        sid = normalize_session_id(session_id)
+        info: CodeSessionInfo | None = self._store_call(
+            lambda store: store.get_session(sid)
+        )
+        if info is None:
+            raise CodeSessionError(f"code session not found: {sid}")
+        self._session_id = sid
+        self._last_diff = None
+        self._last_files_changed = 0
+        warnings: list[str] = []
+        if info.workspace:
+            try:
+                self._workspace = resolve_workspace(info.workspace)
+            except CodeValidationError as exc:
+                warnings.append(
+                    f"Saved workspace unavailable ({safe_text(str(exc), 160)}); "
+                    f"keeping {self._workspace}."
+                )
+        if info.provider:
+            entry = self._provider_entry(info.provider)
+            if entry is not None and self._supports_delegation(entry):
+                self._provider = info.provider
+            else:
+                warnings.append(
+                    f"Saved provider {info.provider!r} is not registered; "
+                    f"keeping {self._provider!r}."
+                )
+        if info.model:
+            try:
+                self._model = normalize_model_selector(info.model)
+            except CodeValidationError:
+                warnings.append("Saved model selector is invalid; using default.")
+                self._model = None
+        else:
+            self._model = None
+        messages = self._store_call(
+            lambda store: store.load_messages(sid, limit=20)
+        )
+        self._persist_metadata()
+        self.clear_view()
+        self._emit_notice(
+            f"Resumed {sid} Â· workspace {self._workspace} Â· provider "
+            f"{self._provider} Â· model {self._model or '(provider default)'}",
+            tone="sage",
+        )
+        for warning in warnings:
+            self._emit_notice(warning, tone="warn")
+        if not messages:
+            self._emit_notice("(no messages in this session)")
+        for message in messages:
+            self._emit_message(message.role, message.content)
+
+    def _cmd_provider(self, argument: str) -> None:
+        if not argument:
+            names = self._delegation_provider_names()
+            lines = [f"current     {self._provider}"]
+            if not names:
+                lines.append("available   (none registered with delegation capability)")
+            for name in names:
+                marker = "*" if name == self._provider else " "
+                entry = self._provider_entry(name)
+                state = self._provider_state_label(name)
+                detail = ""
+                if entry is not None:
+                    detail = safe_text(getattr(entry, "detail", "") or "", 120)
+                lines.append(
+                    f"{marker} {name} Â· {state}"
+                    + (f" Â· {detail}" if detail else "")
+                )
+            self._emit_panel("PROVIDERS", lines, tone="sage")
+            return
+        try:
+            name = normalize_provider_name(argument)
+        except CodeValidationError as exc:
+            self._emit_notice(str(exc), tone="warn")
+            return
+        entry = self._provider_entry(name)
+        if entry is None:
+            self._emit_notice(
+                f"Provider {name!r} is not registered "
+                f"(available: {', '.join(self._all_provider_names()) or 'none'}).",
+                tone="warn",
+            )
+            return
+        if not self._supports_delegation(entry):
+            self._emit_notice(
+                f"Provider {name!r} does not support delegation.", tone="warn"
+            )
+            return
+        self._provider = name
+        self._persist_metadata()
+        state = self._provider_state_label(name)
+        self._emit_notice(
+            f"Provider set to {name} Â· {state}. Applies to the next task.",
+            tone="sage",
+        )
+        if state != "ready":
+            self._emit_notice(_READY_HINT, tone="warn")
+
+    def _cmd_model(self, argument: str) -> None:
+        if not argument:
+            lines = [f"current     {self._model or '(provider default)'}"]
+            if self._provider == "opencode":
+                configured = getattr(
+                    getattr(self._config().ai, "opencode", None), "model", ""
+                )
+                lines.append(
+                    "configured  " + (configured or "(OpenCode server default)")
+                )
+            lines.append(
+                "selector    provider/model#variant (example: "
+                "opencode/model-name#medium)"
+            )
+            lines.append("reset       /model default")
+            self._emit_panel("MODEL", lines, tone="sage")
+            return
+        if argument.strip().lower() in ("default", "reset", "-"):
+            self._model = None
+        else:
+            try:
+                self._model = normalize_model_selector(argument)
+            except CodeValidationError as exc:
+                self._emit_notice(str(exc), tone="warn")
+                return
+        self._persist_metadata()
+        self._emit_notice(
+            f"Model set to {self._model or '(provider default)'}. "
+            "Applies to the next task.",
+            tone="sage",
+        )
+
+    def _cmd_workspace(self, argument: str) -> None:
+        if not argument:
+            tools = self._config().tools
+            lines = [
+                f"current     {self._workspace}",
+                f"base        {tools.working_directory}",
+                "allowed     "
+                + (", ".join(str(root) for root in tools.allowed_roots) or "(none)"),
+                "denied      "
+                + (", ".join(str(root) for root in tools.denied_roots) or "(none)"),
+                "Each task still passes Great Sage path policy; a workspace "
+                "outside approved roots asks for approval.",
+            ]
+            self._emit_panel("WORKSPACE", lines, tone="sage")
+            return
+        try:
+            workspace = resolve_workspace(argument)
+        except CodeValidationError as exc:
+            self._emit_notice(str(exc), tone="warn")
+            return
+        self._workspace = workspace
+        self._persist_metadata()
+        self._emit_notice(
+            f"Workspace set to {workspace}. Path policy still applies "
+            "to every task.",
+            tone="sage",
+        )
+
+    def _cmd_diff(self, _argument: str) -> None:
+        if not self._last_diff:
+            self._emit_notice(
+                "No diff available in this session yet.", tone="muted"
+            )
+            return
+        text = safe_text(self._last_diff, 12000)
+        self._emit_panel(
+            f"LAST DIFF Â· {self._last_files_changed} file(s) changed",
+            text.splitlines() or [text],
+            tone="sage",
+        )
+
+    # --- presentation status --------------------------------------------
+
+    def status_snapshot(self) -> dict[str, str]:
+        """Safe current context for the full-screen header (no secrets)."""
+        return {
+            "workspace": str(self._workspace),
+            "provider": self._provider,
+            "provider_state": self._provider_state_label(self._provider),
+            "model": self._model or "(provider default)",
+            "session": self._session_id,
+        }
+
+    # --- delegation/provider helpers ------------------------------------
+
+    def _registry(self) -> Any:
+        try:
+            return self._runtime.intelligence.registry
+        except Exception:
+            return None
+
+    def _provider_entry(self, name: str) -> Any | None:
+        registry = self._registry()
+        if registry is None or not name:
+            return None
+        try:
+            if not registry.has(name):
+                return None
+            return registry.get(name)
+        except Exception:
+            return None
+
+    def _all_provider_names(self) -> list[str]:
+        registry = self._registry()
+        if registry is None:
+            return []
+        try:
+            return list(registry.ids())
+        except Exception:
+            return []
+
+    def _delegation_provider_names(self) -> list[str]:
+        names: list[str] = []
+        for name in self._all_provider_names():
+            entry = self._provider_entry(name)
+            if entry is not None and self._supports_delegation(entry):
+                names.append(name)
+        return names
+
+    @staticmethod
+    def _supports_delegation(provider: Any) -> bool:
+        try:
+            return bool(
+                provider.capabilities().supports(Capability.DELEGATION)
+            )
+        except Exception:
+            return False
+
+    def _provider_state_label(self, name: str) -> str:
+        entry = self._provider_entry(name)
+        if entry is None:
+            return "not registered"
+        if not self._supports_delegation(entry):
+            return "no delegation capability"
+        try:
+            state = getattr(entry.state, "value", str(entry.state))
+            return str(state)
+        except Exception:
+            return "unknown"
+
+    def _delegation_health(self) -> dict[str, Any]:
+        try:
+            health = self._runtime.delegation.health()
+            return health if isinstance(health, dict) else {}
+        except Exception as exc:
+            return {
+                "status": "unavailable",
+                "available": False,
+                "detail": safe_text(str(exc), 240),
+            }
+
+    def _delegation_blocker(self) -> str | None:
+        health = self._delegation_health()
+        status = health.get("status")
+        if status == "disabled":
+            return "delegation is disabled by configuration"
+        if status != "healthy" or not health.get("available", False):
+            detail = safe_text(health.get("detail") or f"status {status}", 300)
+            return detail or "delegation is not available"
+        entry = self._provider_entry(self._provider)
+        if entry is None:
+            available = ", ".join(self._delegation_provider_names()) or "none"
+            return (
+                f"provider {self._provider!r} is not registered "
+                f"(delegation providers: {available})"
+            )
+        if not self._supports_delegation(entry):
+            return f"provider {self._provider!r} does not support delegation"
+        state = self._provider_state_label(self._provider)
+        if state != "ready":
+            detail = safe_text(getattr(entry, "detail", "") or "", 200)
+            suffix = f" ({detail})" if detail else ""
+            return f"provider {self._provider!r} is {state}{suffix}"
+        return None
+===== theme.py =====
+"""Line-oriented Observatory theme for the Great Sage code CLI.
+
+Used by ``greatsage code --plain`` and the non-TTY/colorless fallback, and
+shared for control-character sanitization by the full-screen Textual app: a
+local, stdlib-only presentation layer â€” sage/green + gold on a dark
+terminal, ledger-style panels, and plain text fallback when color is
+disabled or stdout is not a TTY. It never performs I/O on its own; callers
+print the rendered strings. No ANSI styling is applied to untrusted text
+content (lines are only wrapped); color wraps fixed chrome/labels.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import sys
+import textwrap
+from typing import Any, TextIO
+
+ANSI_RESET = "\x1b[0m"
+_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def clean_terminal_text(text: Any) -> str:
+    """Strip terminal control characters from untrusted content.
+
+    Model summaries, progress lines, diffs, and executor descriptions are
+    untrusted text: an embedded escape sequence could otherwise clear the
+    screen, recolor prompts, or write to the clipboard. Newlines and tabs
+    survive; every other C0/C1 control character is removed.
+    """
+    return _CONTROL_CHARS.sub("", "" if text is None else str(text))
+
+_STYLES: dict[str, str] = {
+    "bold": "1",
+    "dim": "2",
+    "sage": "38;5;79",
+    "gold": "38;5;180",
+    "muted": "38;5;109",
+    "text": "38;5;252",
+    "warn": "38;5;215",
+    "danger": "38;5;210",
+    "ok": "38;5;114",
+}
+
+_MIN_WIDTH = 56
+_MAX_WIDTH = 84
+
+
+def _terminal_width() -> int:
+    try:
+        columns = shutil.get_terminal_size((88, 24)).columns
+    except OSError:  # pragma: no cover - defensive for exotic terminals
+        columns = 88
+    return max(_MIN_WIDTH, min(_MAX_WIDTH, columns - 4))
+
+
+def should_use_color(stream: TextIO | None = None, *, no_color: bool = False) -> bool:
+    """True only for an interactive TTY without an explicit color opt-out."""
+    target = stream if stream is not None else sys.stdout
+    if no_color or os.environ.get("NO_COLOR"):
+        return False
+    if os.environ.get("TERM", "").lower() == "dumb":
+        return False
+    isatty = getattr(target, "isatty", None)
+    try:
+        return bool(isatty and isatty())
+    except Exception:
+        return False
+
+
+def enable_virtual_terminal(stream: TextIO | None = None) -> None:
+    """Enable ANSI processing on a Windows console (best-effort)."""
+    target = stream if stream is not None else sys.stdout
+    if os.name != "nt":
+        return
+    try:
+        if not target.isatty():
+            return
+    except Exception:
+        return
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.GetStdHandle(-12 if target is sys.stderr else -11)
+        mode = ctypes.c_uint32()
+        if not kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            return
+        # ENABLE_VIRTUAL_TERMINAL_PROCESSING
+        kernel32.SetConsoleMode(handle, mode.value | 0x0004)
+    except Exception:
+        # Colors may degrade to raw codes on very old consoles; the caller
+        # only reaches here for TTYs and Windows 10+ supports ANSI.
+        return
+
+
+class ObservatoryTheme:
+    """Renders the code terminal's chrome with optional ANSI colors."""
+
+    def __init__(self, *, color: bool = False, width: int | None = None) -> None:
+        self.color = color
+        self.width = width if width is not None else _terminal_width()
+
+    # --- basic styling --------------------------------------------------
+
+    def paint(self, text: str, *styles: str) -> str:
+        if not self.color or not styles:
+            return text
+        codes = [_STYLES[style] for style in styles if style in _STYLES]
+        if not codes:
+            return text
+        return f"\x1b[{';'.join(codes)}m{text}{ANSI_RESET}"
+
+    def prompt(self) -> str:
+        return self.paint("you â€º ", "bold", "gold")
+
+    def _wrap(self, text: str, width: int | None = None) -> list[str]:
+        target = max(20, width if width is not None else self.width - 6)
+        lines: list[str] = []
+        for raw in clean_terminal_text(text).splitlines() or [""]:
+            if not raw.strip():
+                lines.append("")
+                continue
+            wrapped = textwrap.wrap(
+                raw,
+                width=target,
+                replace_whitespace=False,
+                drop_whitespace=True,
+                break_long_words=True,
+                break_on_hyphens=False,
+            )
+            lines.extend(wrapped or [""])
+        return lines
+
+    # --- chrome ---------------------------------------------------------
+
+    def rule(self, label: str = "") -> str:
+        if label:
+            head = f"â”€â”€ {label} "
+            body = "â”€" * max(0, self.width - len(head) - 2)
+            return self.paint(f"  {head}{body}", "gold")
+        return self.paint(f"  {'â”€' * (self.width - 2)}", "gold")
+
+    def banner(
+        self,
+        *,
+        workspace: str,
+        provider: str,
+        provider_state: str,
+        model: str | None,
+        session_id: str,
+    ) -> str:
+        model_label = clean_terminal_text(model) or "(provider default)"
+        lines = [
+            f"workspace   {clean_terminal_text(workspace)}",
+            f"provider    {clean_terminal_text(provider)} Â· "
+            f"{clean_terminal_text(provider_state)}",
+            f"model       {model_label}",
+            f"session     {clean_terminal_text(session_id)}",
+            "gate        Great Sage policy Â· approvals in place",
+        ]
+        return "\n".join(
+            [
+                "",
+                "  "
+                + self.paint("âœ¦", "gold")
+                + " "
+                + self.paint("GREAT SAGE", "bold", "sage")
+                + self.paint(" Â· CODE OBSERVATORY", "bold", "gold"),
+                self.rule(),
+                *[f"    {line}" for line in lines],
+                self.rule(),
+            ]
+        )
+
+    def status_card(self, lines: list[str]) -> str:
+        return self.panel("OBSERVATORY STATUS", lines, tone="sage")
+
+    def sessions_card(self, lines: list[str]) -> str:
+        return self.panel("SAVED SESSIONS", lines, tone="sage")
+
+    def help_panel(self, commands: list[tuple[str, str]]) -> str:
+        width = max(len(command) for command, _ in commands) if commands else 0
+        lines = [f"{command.ljust(width)}  {description}" for command, description in commands]
+        return self.panel("COMMAND PALETTE", lines, tone="gold")
+
+    def panel(self, title: str, lines: list[str], *, tone: str = "gold") -> str:
+        width = self.width
+        label = f"â”€ {title} "
+        top = "  â•­" + label + "â”€" * max(0, width - 4 - len(label)) + "â•®"
+        body: list[str] = []
+        for raw in lines:
+            for line in self._wrap(raw, width - 8):
+                body.append(
+                    "  "
+                    + self.paint("â”‚", tone)
+                    + " "
+                    + (self.paint(line, "muted") if not line.strip() else line)
+                )
+        bottom = "  â•°" + "â”€" * max(0, width - 4) + "â•¯"
+        return "\n".join(
+            [self.paint(top, tone), *body, self.paint(bottom, tone)]
+        )
+
+    def notice(self, text: str, *, tone: str = "muted") -> str:
+        glyph = "!" if tone in ("warn", "danger") else "Â·"
+        return "  " + self.paint(glyph, tone) + " " + self.paint(text, tone)
+
+    def error_card(self, title: str, text: str) -> str:
+        return self.panel(title, [text], tone="danger")
+
+    # --- conversation ---------------------------------------------------
+
+    def working(self) -> str:
+        return (
+            "  "
+            + self.paint("â—‡", "gold")
+            + " "
+            + self.paint("Sage is working with OpenCodeâ€¦ (Ctrl+C to stop)", "muted")
+        )
+
+    def progress_line(self, text: str) -> str:
+        cleaned = " ".join(clean_terminal_text(text).split())
+        if not cleaned:
+            return ""
+        if len(cleaned) > 1000:
+            cleaned = cleaned[:1000] + "... [truncated]"
+        return (
+            "  "
+            + self.paint("â†³", "sage")
+            + " "
+            + self.paint(cleaned, "muted")
+        )
+
+    def _block(self, label: str, text: str, style: str) -> str:
+        lines = self._wrap(text, self.width - 6)
+        gutter = self.paint("â–Œ", style)
+        body = [
+            "  " + gutter + " " + line if line else "  " + gutter
+            for line in lines
+        ]
+        return "\n".join(
+            [
+                "  " + gutter + " " + self.paint(label, "bold", style),
+                *body,
+            ]
+        )
+
+    def sage_message(self, text: str) -> str:
+        return self._block("sage", text, "sage")
+
+    def result_line(self, result: Any) -> str:
+        state = getattr(getattr(result, "state", None), "value", "unknown")
+        glyph, style = {
+            "completed": ("âœ“", "ok"),
+            "failed": ("âœ•", "danger"),
+            "cancelled": ("âŠ˜", "warn"),
+            "timed_out": ("â—·", "warn"),
+            "limit_reached": ("!", "warn"),
+        }.get(state, ("Â·", "muted"))
+        parts = [
+            f"{int(getattr(result, 'files_changed', 0) or 0)} file(s) changed",
+            f"{int(getattr(result, 'permission_requests', 0) or 0)} permission(s)",
+            f"{float(getattr(result, 'duration_ms', 0.0) or 0.0) / 1000.0:.1f}s",
+        ]
+        return (
+            "  "
+            + self.paint(glyph, style)
+            + " "
+            + self.paint(state, style)
+            + " "
+            + self.paint(" Â· ".join(parts), "muted")
+        )
+
+    def transcript_entry(self, role: str, content: str) -> str:
+        style = {"user": "gold", "assistant": "sage"}.get(role, "warn")
+        label = {"user": "you", "assistant": "sage", "notice": "note"}.get(role, role)
+        return self._block(label, content, style)
+
+    def approval_card(self, pending: Any) -> str:
+        lines = [
+            f"action   {clean_terminal_text(pending.tool_name)} "
+            f"({clean_terminal_text(pending.tool_id)})",
+        ]
+        description = clean_terminal_text(getattr(pending, "description", "") or "")
+        if description:
+            lines.append(f"request  {description}")
+        lines.extend(
+            [
+                f"risk     {clean_terminal_text(pending.risk_level)}",
+                f"reason   {clean_terminal_text(pending.reason) or '(policy requires approval)'}",
+            ]
+        )
+        if pending.arguments_preview:
+            lines.append(
+                f"details  {clean_terminal_text(pending.arguments_preview)}"
+            )
+        lines.append("Only approve an action you expected Sage to take.")
+        tone = "warn" if str(pending.risk_level) in ("high", "critical") else "gold"
+        return self.panel("PERMISSION GATE", lines, tone=tone)
+===== validation.py =====
+"""Input validation for the interactive code terminal.
+
+Workspace, model, provider, session, and prompt validation stays provider- and
+UI-independent so the CLI flags and slash commands share one contract.
+Security decisions are not made here; paths and permissions are still checked
+by the delegation layer on every run.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any
+
+from greatsage.code.sessions import SESSION_ID_PATTERN
+from greatsage.exceptions import CodeValidationError
+
+MAX_PROMPT_CHARS = 16000
+MAX_MODEL_CHARS = 200
+_PROVIDER_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def normalize_model_selector(value: Any) -> str | None:
+    """Validate an optional `provider/model#variant` model selector."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise CodeValidationError("model selector must be text")
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > MAX_MODEL_CHARS:
+        raise CodeValidationError(
+            f"model selector must be at most {MAX_MODEL_CHARS} characters"
+        )
+    if any(ch.isspace() or ord(ch) < 32 for ch in cleaned):
+        raise CodeValidationError(
+            "model selector must not contain spaces or control characters"
+        )
+    return cleaned
+
+
+def normalize_provider_name(value: Any) -> str:
+    """Validate a provider id (registry membership is checked separately)."""
+    if not isinstance(value, str):
+        raise CodeValidationError("provider name must be text")
+    cleaned = value.strip()
+    if not _PROVIDER_PATTERN.fullmatch(cleaned):
+        raise CodeValidationError(
+            "provider name must be 1-64 letters, digits, '_' or '-'"
+        )
+    return cleaned
+
+
+def resolve_workspace(value: Any, *, fallback: Path | None = None) -> Path:
+    """Resolve and validate an existing workspace directory."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        candidate = fallback if fallback is not None else Path.cwd()
+    elif isinstance(value, (str, Path)):
+        raw = str(value).strip()
+        if not raw:
+            candidate = fallback if fallback is not None else Path.cwd()
+        else:
+            candidate = Path(raw).expanduser()
+            if not candidate.is_absolute():
+                candidate = Path.cwd() / candidate
+    else:
+        raise CodeValidationError("workspace must be a path")
+    try:
+        resolved = candidate.resolve()
+    except OSError as exc:
+        raise CodeValidationError(f"workspace cannot be resolved: {exc}") from exc
+    if not resolved.exists():
+        raise CodeValidationError(f"workspace does not exist: {resolved}")
+    if not resolved.is_dir():
+        raise CodeValidationError(f"workspace is not a directory: {resolved}")
+    return resolved
+
+
+def normalize_prompt(value: Any) -> str:
+    """Validate one user prompt for a delegated coding task."""
+    if not isinstance(value, str):
+        raise CodeValidationError("prompt must be text")
+    cleaned = value.strip()
+    if not cleaned:
+        raise CodeValidationError("prompt must not be empty")
+    if len(cleaned) > MAX_PROMPT_CHARS:
+        raise CodeValidationError(
+            f"prompt must be at most {MAX_PROMPT_CHARS} characters"
+        )
+    return cleaned
+
+
+def normalize_session_id(value: Any) -> str:
+    """Validate a local code-session id."""
+    if not isinstance(value, str):
+        raise CodeValidationError("session id must be text")
+    cleaned = value.strip()
+    if not SESSION_ID_PATTERN.fullmatch(cleaned):
+        raise CodeValidationError("invalid code session id")
+    return cleaned
+===== view.py =====
+"""Structured presentation hooks for the interactive code terminal.
+
+The line-oriented terminal writes pre-rendered strings through
+``ObservatoryTheme``. The full-screen Textual app instead implements these
+protocols so messages, panels, notices, progress lines, results, and
+approval gates arrive as structured events and render as native widgets â€”
+no ANSI parsing and no duplicated terminal logic.
+
+This module carries no authority: every delegation, policy decision, and
+approval still happens in ``DelegationService`` / ``ApprovalBroker`` and the
+Phase 4 tool pipeline.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Protocol, runtime_checkable
+
+
+@runtime_checkable
+class DelegationHooks(Protocol):
+    """Output + approval callbacks used by ``run_delegation``."""
+
+    def working(self) -> None:
+        """The delegated task started."""
+        ...
+
+    def progress(self, text: str) -> None:
+        """One redacted progress line from the delegation event stream."""
+        ...
+
+    def approval(self, pending: Any) -> str:
+        """Present one pending permission gate and return the raw answer.
+
+        ``pending`` is an ``ApprovalBroker.PendingApproval`` snapshot with
+        redacted/bounded arguments. Returning a ``"y"``/``"yes"`` answer
+        approves that single request; anything else denies it. Raising
+        ``EOFError`` denies it, ``KeyboardInterrupt`` cancels the delegation.
+        """
+        ...
+
+    def notice(self, text: str, tone: str = "muted") -> None:
+        """A short status/notice line (tone: muted/sage/gold/warn/danger)."""
+        ...
+
+
+@runtime_checkable
+class CodeView(DelegationHooks, Protocol):
+    """Full presentation sink for ``CodeTerminal`` (the Textual app)."""
+
+    def message(self, role: str, content: str) -> None:
+        """One transcript message (user/assistant/notice)."""
+        ...
+
+    def clear(self) -> None:
+        """Clear the rendered transcript (new or resumed session)."""
+        ...
+
+    def panel(self, title: str, lines: list[str], tone: str = "gold") -> None:
+        """A titled information panel (help, status, sessions, diff, ...)."""
+        ...
+
+    def error(self, title: str, text: str) -> None:
+        """An error card (delegation blocked/failed, invalid input, ...)."""
+        ...
+
+    def result(self, result: Any) -> None:
+        """Terminal delegation summary line (state, files, permissions, time)."""
+        ...
+===== widgets.py =====
+"""Native Textual widgets for the Great Sage code TUI.
+
+Presentation only: widgets display already-redacted/bounded text and collect
+one-shot approval decisions. They hold no authority and never call a tool,
+provider, or delegation method directly.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+from rich.text import Text
+from textual import events
+from textual.app import ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal, VerticalScroll
+from textual.message import Message
+from textual.screen import ModalScreen
+from textual.widgets import Button, Input, Markdown, Static
+
+from greatsage.agent.approval_broker import PendingApproval
+from greatsage.code.theme import clean_terminal_text
+
+# Observatory palette (also referenced by ``app.APP_CSS``).
+BG = "#0a0c0a"
+SURFACE = "#101410"
+RAISED = "#141814"
+BORDER = "#2a332a"
+TEXT = "#e8ece7"
+MUTED = "#8a948a"
+FAINT = "#5c665c"
+SAGE = "#8fce9a"
+GOLD = "#e6b566"
+AMBER = "#f5a742"
+DANGER = "#ef6c6c"
+
+HOME_EXAMPLES: tuple[str, ...] = (
+    "Explain this codebase",
+    "Fix the failing tests",
+    "Review my latest changes",
+    "Add a small feature",
+)
+
+_LETTERS: dict[str, tuple[str, str, str]] = {
+    "G": ("â–ˆâ–€â–€â–€", "â–ˆ â–€â–ˆ", "â–€â–€â–€â–€"),
+    "R": ("â–ˆâ–€â–€â–„", "â–ˆâ–€â–€â–„", "â–€  â–€"),
+    "E": ("â–ˆâ–€â–€â–€", "â–ˆâ–€â–€ ", "â–€â–€â–€â–€"),
+    "A": ("â–„â–€â–€â–„", "â–ˆâ–€â–€â–ˆ", "â–€  â–€"),
+    "T": ("â–€â–€â–ˆâ–€â–€", "  â–ˆ  ", "  â–€  "),
+    "S": ("â–ˆâ–€â–€â–€", "â–€â–€â–€â–ˆ", "â–€â–€â–€â–€"),
+    " ": (" ", " ", " "),
+}
+_LOGO_WORD = "GREAT SAGE"
+_LOGO_LINES: tuple[str, ...] = tuple(
+    " ".join(_LETTERS[char][row] for char in _LOGO_WORD) for row in range(3)
+)
+
+
+def _rgb(value: str) -> tuple[int, int, int]:
+    raw = value.lstrip("#")
+    return int(raw[0:2], 16), int(raw[2:4], 16), int(raw[4:6], 16)
+
+
+def _hex(rgb: tuple[int, int, int]) -> str:
+    return f"#{rgb[0]:02x}{rgb[1]:02x}{rgb[2]:02x}"
+
+
+def _mix(
+    start: tuple[int, int, int], end: tuple[int, int, int], ratio: float
+) -> tuple[int, int, int]:
+    ratio = max(0.0, min(1.0, ratio))
+    return (
+        round(start[0] + (end[0] - start[0]) * ratio),
+        round(start[1] + (end[1] - start[1]) * ratio),
+        round(start[2] + (end[2] - start[2]) * ratio),
+    )
+
+
+def _append_gradient(
+    target: Text, word: str, start_hex: str, end_hex: str, *, bold: bool = True
+) -> None:
+    start, end = _rgb(start_hex), _rgb(end_hex)
+    for index, char in enumerate(word):
+        ratio = index / max(1, len(word) - 1)
+        weight = "bold " if bold else ""
+        target.append(char, style=f"{weight}{_hex(_mix(start, end, ratio))}")
+
+
+def logo_text(wide: bool = True) -> Text:
+    """Render the Great Sage block wordmark with a sage-to-gold gradient."""
+    text = Text()
+    if not wide:
+        text.append("âœ¦ ", style=f"bold {GOLD}")
+        _append_gradient(text, "GREAT SAGE", SAGE, GOLD)
+        return text
+    start, end = _rgb(SAGE), _rgb(GOLD)
+    width = max(len(line) for line in _LOGO_LINES)
+    for row_index, line in enumerate(_LOGO_LINES):
+        if row_index:
+            text.append("\n")
+        for column, char in enumerate(line):
+            if char == " ":
+                text.append(" ")
+                continue
+            ratio = column / max(1, width - 1)
+            rgb = _mix(start, end, ratio)
+            if char in "â–€â–„":
+                rgb = (
+                    round(rgb[0] * 0.8),
+                    round(rgb[1] * 0.8),
+                    round(rgb[2] * 0.8),
+                )
+            text.append(char, style=f"bold {_hex(rgb)}")
+    return text
+
+
+class UserMessage(Static):
+    """Raised dark panel with a gold accent bar for one user prompt."""
+
+    def __init__(self, content: str) -> None:
+        super().__init__(
+            Text(clean_terminal_text(content)),
+            markup=False,
+            classes="transcript-item user-message",
+        )
+
+
+class AssistantMessage(Markdown):
+    """Rendered Markdown reply. Links are display-only (never auto-opened)."""
+
+    def __init__(self, content: str) -> None:
+        super().__init__(
+            clean_terminal_text(content),
+            open_links=False,
+            classes="transcript-item assistant-message",
+        )
+
+    def on_resize(self, event: events.Resize) -> None:
+        callback = getattr(self.app, "scroll_to_end", None)
+        if callable(callback):
+            self.call_after_refresh(callback)
+
+
+class NoticeLine(Static):
+    """One status/notice line in the transcript."""
+
+    def __init__(self, text: str, tone: str = "muted") -> None:
+        colors = {"warn": AMBER, "danger": DANGER, "sage": SAGE, "gold": GOLD}
+        color = colors.get(tone, MUTED)
+        glyph = "!" if tone in ("warn", "danger") else "Â·"
+        rich = Text()
+        rich.append(f"{glyph} ", style=f"bold {color}")
+        rich.append(
+            clean_terminal_text(text),
+            style=color if tone in ("warn", "danger", "sage", "gold") else MUTED,
+        )
+        super().__init__(rich, markup=False, classes="transcript-item notice")
+
+
+class ProgressLine(Static):
+    """One bounded, redacted progress line from the delegation event stream."""
+
+    def __init__(self, text: str) -> None:
+        cleaned = " ".join(clean_terminal_text(text).split())
+        if len(cleaned) > 1000:
+            cleaned = cleaned[:1000] + "... [truncated]"
+        rich = Text()
+        rich.append("â†³ ", style=f"bold {SAGE}")
+        rich.append(cleaned, style=MUTED)
+        super().__init__(rich, markup=False, classes="transcript-item progress")
+
+
+class ResultLine(Static):
+    """Terminal delegation summary (state, files, permissions, duration)."""
+
+    def __init__(self, result: Any) -> None:
+        state = getattr(getattr(result, "state", None), "value", "unknown")
+        glyph, color = {
+            "completed": ("âœ“", SAGE),
+            "failed": ("âœ•", DANGER),
+            "cancelled": ("âŠ˜", AMBER),
+            "timed_out": ("â—·", AMBER),
+            "limit_reached": ("!", AMBER),
+        }.get(state, ("Â·", MUTED))
+        parts = [
+            f"{int(getattr(result, 'files_changed', 0) or 0)} file(s) changed",
+            f"{int(getattr(result, 'permission_requests', 0) or 0)} permission(s)",
+            f"{float(getattr(result, 'duration_ms', 0.0) or 0.0) / 1000.0:.1f}s",
+        ]
+        rich = Text()
+        rich.append(f"{glyph} ", style=f"bold {color}")
+        rich.append(state, style=f"bold {color}")
+        rich.append("  " + " Â· ".join(parts), style=MUTED)
+        super().__init__(rich, markup=False, classes="transcript-item result")
+
+
+class PanelBlock(Static):
+    """Native bordered panel with a title in the border."""
+
+    def __init__(self, title: str, lines: list[str], tone: str = "gold") -> None:
+        cleaned = [clean_terminal_text(line) for line in lines] or [""]
+        body = Text("\n".join(cleaned), style=TEXT)
+        super().__init__(
+            body,
+            markup=False,
+            classes=f"transcript-item panel tone-{tone}",
+        )
+        self.border_title = clean_terminal_text(title)
+
+
+class RawBlock(Static):
+    """Fallback for pre-rendered ANSI output (kept for defensive isolation)."""
+
+    def __init__(self, ansi: str) -> None:
+        try:
+            rich = Text.from_ansi(ansi)
+        except Exception:
+            rich = Text(clean_terminal_text(ansi))
+        super().__init__(rich, markup=False, classes="transcript-item raw-line")
+
+
+class WorkingLine(Static):
+    """Animated spinner shown while OpenCode is working on a delegated task."""
+
+    FRAMES: tuple[str, ...] = ("â ‹", "â ™", "â ¹", "â ¸", "â ¼", "â ´", "â ¦", "â §", "â ‡", "â ")
+
+    def __init__(self) -> None:
+        super().__init__(Text(), markup=False, classes="transcript-item working-line")
+        self._started = time.monotonic()
+        self._frame = 0
+        self._timer: Any = None
+
+    def on_mount(self) -> None:
+        self._render_frame()
+        self._timer = self.set_interval(0.12, self._advance)
+
+    def _advance(self) -> None:
+        self._frame += 1
+        self._render_frame()
+
+    def _render_frame(self) -> None:
+        elapsed = time.monotonic() - self._started
+        rich = Text()
+        rich.append(f"{self.FRAMES[self._frame % len(self.FRAMES)]} ", style=AMBER)
+        rich.append("Sage is working with OpenCode", style=TEXT)
+        rich.append(f"  {elapsed:.0f}s", style=FAINT)
+        rich.append("   Ctrl+C to stop", style=FAINT)
+        self.update(rich)
+
+    def stop(self) -> None:
+        if self._timer is not None:
+            try:
+                self._timer.stop()
+            except Exception:
+                pass
+            self._timer = None
+
+
+class ExamplePrompt(Static):
+    """Clickable home-screen example prompt."""
+
+    class Selected(Message):
+        """Posted when the operator clicks an example prompt."""
+
+        def __init__(self, prompt: str) -> None:
+            super().__init__()
+            self.prompt = prompt
+
+    def __init__(self, prompt: str) -> None:
+        rich = Text()
+        rich.append("â€º ", style=f"bold {GOLD}")
+        rich.append(prompt, style="#cfd6cf")
+        super().__init__(rich, markup=False, classes="example")
+        self._prompt = prompt
+
+    def on_click(self, event: events.Click) -> None:
+        event.stop()
+        self.post_message(self.Selected(self._prompt))
+
+
+class SageInput(Input):
+    """Prompt input with Up/Down history recall."""
+
+    BINDINGS = [
+        Binding("up", "history_previous", "Previous prompt", show=False),
+        Binding("down", "history_next", "Next prompt", show=False),
+    ]
+
+    def action_history_previous(self) -> None:
+        callback = getattr(self.app, "history_previous", None)
+        if callable(callback):
+            callback(self)
+
+    def action_history_next(self) -> None:
+        callback = getattr(self.app, "history_next", None)
+        if callable(callback):
+            callback(self)
+
+
+class ApprovalScreen(ModalScreen[bool]):
+    """One-shot permission gate. Approve once or reject; nothing is remembered."""
+
+    BINDINGS = [
+        Binding("y", "approve", "Approve once", show=False),
+        Binding("n", "reject", "Reject", show=False),
+        Binding("escape", "reject", "Reject", show=False),
+    ]
+
+    def __init__(self, pending: PendingApproval) -> None:
+        super().__init__()
+        self._pending = pending
+
+    def compose(self) -> ComposeResult:
+        pending = self._pending
+        risk = clean_terminal_text(pending.risk_level).lower() or "unknown"
+        risk_color = (
+            DANGER if risk in ("high", "critical") else AMBER if risk == "medium" else SAGE
+        )
+        high_risk = "risk-high" if risk in ("high", "critical") else "risk-normal"
+        tool_name = clean_terminal_text(pending.tool_name) or pending.tool_id
+        tool_id = clean_terminal_text(pending.tool_id)
+        description = clean_terminal_text(
+            getattr(pending, "description", "") or ""
+        )
+        reason = clean_terminal_text(pending.reason) or "(policy requires approval)"
+        preview = clean_terminal_text(pending.arguments_preview)
+        with VerticalScroll(id="approval-card", classes=high_risk):
+            yield Static(
+                Text("PERMISSION GATE", style=f"bold {GOLD}"),
+                id="approval-title",
+                markup=False,
+            )
+            yield Static(
+                Text("Sage wants to run an action. Review it before deciding.", style=MUTED),
+                classes="approval-sub",
+                markup=False,
+            )
+            with Horizontal(classes="approval-row"):
+                yield Static(
+                    Text("action", style=FAINT), classes="approval-label", markup=False
+                )
+                action = Text(tool_name, style=f"bold {TEXT}")
+                action.append(f"  ({tool_id})", style=MUTED)
+                yield Static(action, classes="approval-value", markup=False)
+            if description:
+                with Horizontal(classes="approval-row"):
+                    yield Static(
+                        Text("request", style=FAINT),
+                        classes="approval-label",
+                        markup=False,
+                    )
+                    yield Static(
+                        Text(description, style=TEXT),
+                        classes="approval-value",
+                        markup=False,
+                    )
+            with Horizontal(classes="approval-row"):
+                yield Static(Text("risk", style=FAINT), classes="approval-label", markup=False)
+                yield Static(
+                    Text(risk, style=f"bold {risk_color}"),
+                    classes="approval-value",
+                    markup=False,
+                )
+            with Horizontal(classes="approval-row"):
+                yield Static(Text("reason", style=FAINT), classes="approval-label", markup=False)
+                yield Static(
+                    Text(reason, style=TEXT), classes="approval-value", markup=False
+                )
+            if preview:
+                with Horizontal(classes="approval-row"):
+                    yield Static(
+                        Text("details", style=FAINT), classes="approval-label", markup=False
+                    )
+                    yield Static(
+                        Text(preview, style=MUTED), classes="approval-value", markup=False
+                    )
+            yield Static(
+                Text(
+                    "Only approve an action you expected Sage to take. "
+                    "This decision applies to this request once and is not remembered.",
+                    style=MUTED,
+                ),
+                classes="approval-warning",
+                markup=False,
+            )
+            with Horizontal(id="approval-buttons"):
+                yield Button("Reject", id="approval-reject")
+                yield Button("Approve once", id="approval-approve", variant="primary")
+            yield Static(
+                Text("y approve once  Â·  n / Esc reject", style=FAINT),
+                classes="approval-hint",
+                markup=False,
+            )
+
+    def on_mount(self) -> None:
+        # Default focus on the safe choice; Enter rejects unless the operator
+        # explicitly moves to "Approve once" or presses y.
+        self.query_one("#approval-reject", Button).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        self.dismiss(event.button.id == "approval-approve")
+
+    def action_approve(self) -> None:
+        self.dismiss(True)
+
+    def action_reject(self) -> None:
+        self.dismiss(False)

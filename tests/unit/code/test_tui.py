@@ -84,6 +84,14 @@ async def _submit(pilot: Any, app: SageCodeApp, text: str) -> None:
 async def _close_app(pilot: Any, app: SageCodeApp) -> None:
     """Quit an idle app so Textual's test context tears down promptly."""
     if app.is_running and not app.quitting:
+        # Ctrl+C clears a non-empty composer first; clear it for teardown so
+        # the next Ctrl+C exits immediately.
+        try:
+            prompt = app.query_one("#prompt", SageInput)
+            if prompt.value:
+                prompt.value = ""
+        except Exception:
+            pass
         await pilot.press("ctrl+c")
         await _wait_for(pilot, lambda: not app.is_running, timeout=5.0)
 
@@ -140,7 +148,7 @@ def test_logo_text_wide_and_compact() -> None:
     wide = logo_text(True).plain
     assert "█" in wide
     assert wide.count("\n") == 2
-    assert logo_text(False).plain == "✦ GREAT SAGE"
+    assert logo_text(False).plain == "GREAT SAGE"
 
 
 # --- app flows ----------------------------------------------------------------
@@ -158,25 +166,26 @@ def test_home_screen_examples_meta_and_click_fill(tmp_path: Path) -> None:
                     switcher = app.query_one("#switcher", ContentSwitcher)
                     assert switcher.current == "home"
                     assert "GREAT SAGE" in _screen_text(app, "#brand")
-                    assert "workspace" in _screen_text(app, "#brand")
+                    assert "workspace" in _screen_text(app, "#home-cwd")
                     assert "● ready" in _screen_text(app, "#status")
                     assert "█" in _render_text(app.query_one("#logo"))
-                    assert "C O D E   O B S E R V A T O R Y" in _screen_text(
-                        app, "#subtitle"
-                    )
-                    assert "Try asking" in _screen_text(app, "#try-label")
+                    home_keys = _screen_text(app, "#home-keys")
+                    assert "shift+tab" in home_keys and "mode" in home_keys
+                    assert "ctrl+t" in home_keys and "variant" in home_keys
+                    assert "ctrl+p" in home_keys and "commands" in home_keys
                     examples = list(app.query(ExamplePrompt))
                     assert len(examples) == len(HOME_EXAMPLES)
                     meta = _screen_text(app, "#prompt-meta")
-                    assert "Sage" in meta
-                    assert "opencode · ready" in meta
+                    assert "Build" in meta
+                    assert "opencode" in meta
                     assert "(provider default)" in meta
                     hint = _screen_text(app, "#hint")
-                    assert "/help" in hint and "commands" in hint
-                    assert "Ctrl+P" in hint and "palette" in hint
-                    assert "policy gates active" in _screen_text(app, "#gate")
+                    assert "/status" in hint
+                    assert "opencode" in hint and "ready" in hint
+                    gate = _screen_text(app, "#gate")
+                    assert "policy gates" in gate
                     prompt = app.query_one("#prompt", SageInput)
-                    assert prompt.placeholder == "Ask Sage to build, fix, or explain…"
+                    assert "Ask anything" in prompt.placeholder
                     assert app.focused is prompt
 
                     assert await pilot.click(examples[1]) is True
@@ -199,7 +208,7 @@ def test_small_terminal_uses_compact_logo(tmp_path: Path) -> None:
             try:
                 async with app.run_test(size=(52, 22)) as pilot:
                     await _wait_ready(pilot, app)
-                    assert "✦ GREAT SAGE" in _render_text(app.query_one("#logo"))
+                    assert "GREAT SAGE" in _render_text(app.query_one("#logo"))
                     assert "● ready" in _screen_text(app, "#status")
                     # Session id is omitted in narrow headers.
                     header = _screen_text(app, "#status")
@@ -240,7 +249,7 @@ def test_prompt_delegates_renders_markdown_result_and_history(tmp_path: Path) ->
                     await _wait_ready(pilot, app)
                     assert app.query_one(
                         "#switcher", ContentSwitcher
-                    ).current == "transcript"
+                    ).current == "workspace-pane"
                     types = _transcript_types(app)
                     assert UserMessage in types
                     assert AssistantMessage in types
@@ -252,14 +261,16 @@ def test_prompt_delegates_renders_markdown_result_and_history(tmp_path: Path) ->
                     assert "bold" in str(assistant.source)
                     assert "print('hi')" in str(assistant.source)
                     result_text = _render_text(result)
-                    assert "completed" in result_text
-                    assert "file(s) changed" in result_text
+                    assert "Build" in result_text
+                    assert "opencode" in result_text
+                    assert "failed" not in result_text
                     assert primary.prompted == [
                         ("sess-opencode-1", "fix tests", str(Path(tmp_path) / "workspace"))
                     ]
                     assert _screen_text(app, "#status").startswith("● ready")
-                    assert "/help" in _screen_text(app, "#hint")
-                    assert "Sage is working" not in _screen_text(app, "#hint")
+                    hint = _screen_text(app, "#hint")
+                    assert "/status" in hint
+                    assert "Sage is working" not in hint
 
                     prompt = app.query_one("#prompt", SageInput)
                     await pilot.press("up")
@@ -680,7 +691,7 @@ def test_notice_and_error_panels_render_through_view(tmp_path: Path) -> None:
                     await pilot.pause(0.1)
                     assert app.query_one(
                         "#switcher", ContentSwitcher
-                    ).current == "transcript"
+                    ).current == "workspace-pane"
                     notice = app.query_one(NoticeLine)
                     assert "heads up" in _render_text(notice)
                     panel = app.query_one(PanelBlock)
@@ -727,7 +738,7 @@ def test_resume_renders_saved_messages_and_warnings(tmp_path: Path) -> None:
                     await _wait_ready(pilot, app)
                     assert app.query_one(
                         "#switcher", ContentSwitcher
-                    ).current == "transcript"
+                    ).current == "workspace-pane"
                     types = _transcript_types(app)
                     assert UserMessage in types
                     assert AssistantMessage in types
@@ -832,7 +843,16 @@ def test_ctrl_c_copies_selected_input_text_instead_of_quitting(
                     assert app.clipboard == "copy"
                     assert app.quitting is False
                     prompt.selection = (4, 4)
-                    await _close_app(pilot, app)
+                    # With no selection left, Ctrl+C clears a non-empty prompt
+                    # before a subsequent Ctrl+C quits.
+                    await pilot.press("ctrl+c")
+                    await pilot.pause(0.2)
+                    assert app.is_running is True
+                    assert app.quitting is False
+                    assert prompt.value == ""
+                    await pilot.press("ctrl+c")
+                    await _wait_for(pilot, lambda: not app.is_running, timeout=5.0)
+                    assert app.quitting is True
             finally:
                 app.shutdown_worker()
 
